@@ -60,7 +60,7 @@
 use std::path::{Path, PathBuf};
 
 /// Which agent program to start.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
 pub enum Harness {
     Claude,
     Codex,
@@ -105,38 +105,8 @@ impl Harness {
         Harness::ALL.into_iter().find(|h| h.label() == word)
     }
 
-    /// The models this window offers for the harness.
-    ///
-    /// A short list on purpose. The full set changes under us and a stale menu
-    /// that silently starts the wrong model is worse than a short one — the
-    /// escape hatch is the terminal, which is right there.
-    pub fn models(self) -> &'static [Model] {
-        match self {
-            Harness::Claude => &[
-                Model {
-                    id: "opus",
-                    label: "opus",
-                },
-                Model {
-                    id: "sonnet",
-                    label: "sonnet",
-                },
-                Model {
-                    id: "haiku",
-                    label: "haiku",
-                },
-            ],
-            Harness::Local => &[Model {
-                id: "local-config",
-                label: "local-agent.toml",
-            }],
-            // Codex owns its account-specific model catalogue and configuration.
-            // A pinned model here can be retired while the CLI remains current.
-            Harness::Codex => &[Model {
-                id: "configured",
-                label: "Codex default",
-            }],
-        }
+    pub fn models(self, cwd: &Path) -> crate::model_catalog::Snapshot {
+        crate::model_catalog::snapshot(self, cwd, None)
     }
 
     /// The effort levels this harness actually accepts, lowest first.
@@ -187,15 +157,6 @@ impl Harness {
             .copied()
             .unwrap_or(offered[0])
     }
-}
-
-/// One entry in a harness's model menu.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub struct Model {
-    /// What the flag is given.
-    pub id: &'static str,
-    /// What the chip says.
-    pub label: &'static str,
 }
 
 /// How hard to think — the union of the levels the harnesses take, ordered.
@@ -545,8 +506,8 @@ pub fn here_line(recipe_line: &str, from: Option<&Path>, to: &Path) -> String {
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Recipe {
     pub harness: Harness,
-    pub model: &'static str,
-    pub effort: Effort,
+    pub model: Option<String>,
+    pub effort: Option<String>,
     /// How far the agent may reach without asking. See [`Reach`].
     pub reach: Reach,
     /// The directory the terminal starts in.
@@ -568,10 +529,14 @@ impl Recipe {
         let mut parts: Vec<String> = vec![self.harness.binary().to_string()];
         match self.harness {
             Harness::Claude => {
-                parts.push("--model".into());
-                parts.push(self.model.to_string());
-                parts.push("--effort".into());
-                parts.push(self.effort.id().into());
+                if let Some(model) = &self.model {
+                    parts.push("--model".into());
+                    parts.push(argument(model));
+                }
+                if let Some(effort) = &self.effort {
+                    parts.push("--effort".into());
+                    parts.push(argument(effort));
+                }
                 parts.extend(self.reach.flags(self.harness));
                 if let Some(path) = briefing {
                     parts.push("--append-system-prompt".into());
@@ -582,13 +547,15 @@ impl Recipe {
                 }
             }
             Harness::Codex => {
-                if self.model != "configured" {
+                if let Some(model) = &self.model {
                     parts.push("--model".into());
-                    parts.push(self.model.to_string());
+                    parts.push(argument(model));
                 }
                 parts.extend(self.reach.flags(self.harness));
-                parts.push("-c".into());
-                parts.push(format!("model_reasoning_effort={}", self.effort.id()));
+                if let Some(effort) = &self.effort {
+                    parts.push("-c".into());
+                    parts.push(argument(&format!("model_reasoning_effort={effort}")));
+                }
             }
             Harness::Local => unreachable!("local launches use command_line_with_adapter"),
         }
@@ -663,6 +630,18 @@ impl Recipe {
 /// A persistent host can predate the desktop login. Carry the launching
 /// window's display connection to the agent, including into an existing shell.
 /// Missing values remain absent; never invent a display or forward unrelated env.
+fn argument(value: &str) -> String {
+    if !value.is_empty()
+        && value
+            .chars()
+            .all(|character| character.is_ascii_alphanumeric() || "-_.=".contains(character))
+    {
+        value.to_string()
+    } else {
+        shell_quote(value)
+    }
+}
+
 fn with_desktop_environment(line: &str, read: impl Fn(&str) -> Option<String>) -> String {
     let assignments: Vec<_> = [
         "DISPLAY",
@@ -849,8 +828,8 @@ mod tests {
     fn recipe(harness: Harness, effort: Effort) -> Recipe {
         Recipe {
             harness,
-            model: harness.models()[0].id,
-            effort,
+            model: (harness == Harness::Claude).then(|| "opus".to_string()),
+            effort: Some(effort.id().into()),
             reach: Reach::Anywhere,
             cwd: PathBuf::from("/home/parker/Work/terminal-delight"),
             opener: None,
@@ -1327,18 +1306,17 @@ mod tests {
     }
 
     #[test]
-    fn every_harness_offers_at_least_one_model_and_they_are_distinct() {
-        for harness in Harness::ALL {
-            let models = harness.models();
-            assert!(!models.is_empty(), "{harness:?} offers nothing");
-            for m in models {
-                assert!(!m.id.is_empty() && !m.label.is_empty());
-            }
+    fn agent_default_omits_both_overrides_for_each_builtin_harness() {
+        for harness in [Harness::Claude, Harness::Codex] {
+            let mut recipe = recipe(harness, Effort::High);
+            recipe.model = None;
+            recipe.effort = None;
+            let line = recipe.command_line(None);
+            assert!(!line.contains("--model"), "{line}");
+            assert!(!line.contains("--effort"), "{line}");
+            assert!(!line.contains("model_reasoning_effort"), "{line}");
         }
-        assert_ne!(
-            Harness::Claude.models()[0].id,
-            Harness::Codex.models()[0].id
-        );
+        assert_eq!(crate::model_catalog::Model::agent_default().id, None);
     }
 
     #[test]

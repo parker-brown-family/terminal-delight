@@ -61,9 +61,11 @@ impl Prefs {
     /// `None` covers both *nobody chose* and *the choice belongs to the other
     /// harness* — `gpt-5-codex` under Claude is not a Claude model, and the
     /// honest answer is to fall back rather than to index a different list.
-    pub fn model_ix(&self, h: Harness) -> Option<usize> {
+    pub fn model_ix(&self, models: &[crate::model_catalog::Model]) -> Option<usize> {
         let want = self.model.as_deref()?;
-        h.models().iter().position(|m| m.id == want)
+        models
+            .iter()
+            .position(|model| model.id.as_deref() == Some(want))
     }
 
     /// The effort level the panel opens on, already clamped to what `h` takes.
@@ -112,6 +114,23 @@ fn save_to(path: &Path, p: &Prefs) {
 mod tests {
     use super::*;
 
+    fn models(harness: Harness) -> Vec<crate::model_catalog::Model> {
+        let ids = match harness {
+            Harness::Claude => ["opus", "sonnet"],
+            Harness::Codex => ["gpt-6.1-sol", "gpt-6-astra"],
+            Harness::Local => ["local", "local"],
+        };
+        ids.into_iter()
+            .map(|id| crate::model_catalog::Model {
+                id: Some(id.into()),
+                label: id.into(),
+                resolved_id: None,
+                efforts: None,
+                default_effort: None,
+            })
+            .collect()
+    }
+
     /// The branch that runs on every machine that has never opened the card.
     /// All three unset — NOT claude/opus/high, which is what a struct of
     /// concrete defaults would have made indistinguishable from a decision.
@@ -120,7 +139,7 @@ mod tests {
         let missing = PathBuf::from("/nonexistent/terminal-delight/launch.toml");
         let p = load_from(&missing);
         assert_eq!(p.harness(), None);
-        assert_eq!(p.model_ix(Harness::Claude), None);
+        assert_eq!(p.model_ix(&models(Harness::Claude)), None);
         assert_eq!(p.effort(Harness::Claude), None);
     }
 
@@ -133,13 +152,13 @@ mod tests {
             &path,
             &Prefs {
                 harness: Some("codex".into()),
-                model: Some("gpt-5".into()),
+                model: Some("gpt-6-astra".into()),
                 effort: Some("high".into()),
             },
         );
         let back = load_from(&path);
         assert_eq!(back.harness(), Some(Harness::Codex));
-        assert_eq!(back.model_ix(Harness::Codex), Some(1));
+        assert_eq!(back.model_ix(&models(Harness::Codex)), Some(1));
         assert_eq!(back.effort(Harness::Codex), Some(Effort::High));
         std::fs::remove_dir_all(&dir).ok();
     }
@@ -161,11 +180,11 @@ mod tests {
     #[test]
     fn a_model_from_the_other_harness_reads_as_unset_here() {
         let p = Prefs {
-            model: Some("gpt-5-codex".into()),
+            model: Some("gpt-6.1-sol".into()),
             ..Prefs::default()
         };
-        assert_eq!(p.model_ix(Harness::Codex), Some(0));
-        assert_eq!(p.model_ix(Harness::Claude), None);
+        assert_eq!(p.model_ix(&models(Harness::Codex)), Some(0));
+        assert_eq!(p.model_ix(&models(Harness::Claude)), None);
     }
 
     /// A hand-edited word nothing answers to is unset, not the first row.
@@ -177,7 +196,7 @@ mod tests {
             effort: Some("standard".into()),
         };
         assert_eq!(p.harness(), None);
-        assert_eq!(p.model_ix(Harness::Claude), None);
+        assert_eq!(p.model_ix(&models(Harness::Claude)), None);
         assert_eq!(p.effort(Harness::Claude), None);
     }
 
@@ -188,7 +207,7 @@ mod tests {
         let path = dir.join("launch.toml");
         std::fs::write(&path, "model = \"sonnet\"\n").unwrap();
         let p = load_from(&path);
-        assert_eq!(p.model_ix(Harness::Claude), Some(1));
+        assert_eq!(p.model_ix(&models(Harness::Claude)), Some(1));
         assert_eq!(p.harness(), None, "an omitted field is unanswered");
         assert_eq!(p.effort(Harness::Claude), None);
         std::fs::remove_dir_all(&dir).ok();
