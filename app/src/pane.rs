@@ -12040,7 +12040,7 @@ impl Render for TerminalView {
                         grid_paint::GridPaint::replace_if_changed(
                             &mut self.grid_paint,
                             grid_paint::Snapshot {
-                                lines,
+                                lines: std::rc::Rc::new(lines),
                                 glyphs,
                                 cell_h: self.cell_h,
                                 cell_w: self.cell_w,
