@@ -1,0 +1,11 @@
+   Compiling terminal-delight v0.4.0-rc.3 (/home/parker/Work/td-authority-lab/brief-comment-autosave/app)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 2m 03s
+warning: the following packages contain code that will be rejected by a future version of Rust: proc-macro-error2 v2.0.1
+note: to see what the problems were, use the option `--future-incompat-report`, or run `cargo report future-incompatibilities --id 1`
+     Running unittests src/main.rs (/home/parker/Work/td-authority-lab/daily-target/debug/deps/terminal_delight-d0b31d40af54f88b)
+
+running 1 test
+test pane::behaviour::a_failed_submission_keeps_its_error_after_an_older_confirmation ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 2828 filtered out; finished in 1.99s
+

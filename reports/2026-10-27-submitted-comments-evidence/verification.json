@@ -2,12 +2,12 @@
   "shared_skill": "131d85d",
   "native_tests": {
     "default": {
-      "passed": 2817,
+      "passed": 2818,
       "failed": 0,
       "ignored": 11
     },
     "alternate": {
-      "passed": 2764,
+      "passed": 2765,
       "failed": 0,
       "ignored": 11
     },
@@ -49,7 +49,16 @@
     "console_errors": 0
   },
   "installation": {
-    "live_window": "previous build",
-    "next_launch": null
-  }
+    "live_window": "previous build; restart required",
+    "next_launch": "/home/parker/.local/lib/terminal-delight/td-ef3c1ec5-brief-autosave",
+    "sha256": "4205257f381c71d7390ca106e188381b9b66cdbb4eb2fc5b1bf90d3bccc88976",
+    "previous_launcher": "/home/parker/.local/lib/terminal-delight/td-3cfff825-0.5-agents-toolbar",
+    "source_commit": "ef3c1ec5"
+  },
+  "regressions": [
+    "immediate close and reopen",
+    "send does not write",
+    "failed save retains pending note",
+    "a stale confirmation cannot hide a later failed write"
+  ]
 }
