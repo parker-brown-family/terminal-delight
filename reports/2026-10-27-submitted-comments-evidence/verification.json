@@ -60,5 +60,16 @@
     "send does not write",
     "failed save retains pending note",
     "a stale confirmation cannot hide a later failed write"
-  ]
+  ],
+  "release": {
+    "branch": "dev/0.5.0",
+    "milestone": "0.5.0",
+    "pr": "https://github.com/parker-brown-family/terminal-delight/pull/1162",
+    "merged_at": "2026-10-27T18:22:20Z",
+    "merge_commit": "f86cf153769840bf74a0a621f3f409de98ddf651",
+    "machine_update_owner": {
+      "value": "RESEARCH! agent after Threshing Floor work",
+      "provenance": "asserted by Parker in this conversation"
+    }
+  }
 }
