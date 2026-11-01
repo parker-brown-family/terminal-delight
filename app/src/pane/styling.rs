@@ -23,6 +23,66 @@ pub(super) struct Memo {
     pub key: Key,
     pub lines: std::rc::Rc<Lines>,
     pub glyphs: std::rc::Rc<Lines>,
+    pub bands: std::rc::Rc<Bands>,
+}
+
+/// What one viewport row carries of an agent's tinted surfaces, in grid
+/// columns. An agent marks your own turn, its composer and a few small pills
+/// by painting cells a shade of the background it was told about. Where a
+/// skin owns that background, TD draws those shades as lines instead of
+/// fills: `rule` is a band across the row, ruled above and below like
+/// Claude's own input box, and each of `notes` is a short run boxed by a
+/// hairline, like a sticky note.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(super) struct BandRow {
+    pub rule: Option<(usize, usize)>,
+    pub notes: Vec<(usize, usize)>,
+}
+
+pub(super) type Bands = Vec<BandRow>;
+
+/// Whether `c`, a background an agent painted, is a shade of `field` rather
+/// than a colour of its own: grey, or the field moved evenly on every channel,
+/// and not far from it. A diff's red or green moves the channels unevenly and
+/// stays a fill.
+pub(super) fn is_field_tint(c: Hsla, field: Hsla) -> bool {
+    let (a, b) = (c.to_rgb(), field.to_rgb());
+    let d = [a.r - b.r, a.g - b.g, a.b - b.b];
+    let mean = (d[0] + d[1] + d[2]) / 3.;
+    let spread = d.iter().copied().fold(f32::MIN, f32::max) - d.iter().copied().fold(f32::MAX, f32::min);
+    let near = mean.abs() < 0.3;
+    let grey = c.s < 0.12;
+    let even = spread <= 0.08 + 0.6 * mean.abs();
+    near && (grey || even)
+}
+
+/// One row's tinted columns, sorted, as bands: a run covering nine tenths of
+/// the row or more is the row's rule, and every other run of two or more
+/// cells is a note.
+pub(super) fn band_row(tinted: &[usize], cols: usize) -> BandRow {
+    let mut row = BandRow::default();
+    if tinted.is_empty() || cols == 0 {
+        return row;
+    }
+    if tinted.len() * 10 >= cols * 9 {
+        row.rule = Some((tinted[0], tinted[tinted.len() - 1] + 1));
+        return row;
+    }
+    let mut start = tinted[0];
+    let mut prev = start;
+    for &c in &tinted[1..] {
+        if c != prev + 1 {
+            if prev > start {
+                row.notes.push((start, prev + 1));
+            }
+            start = c;
+        }
+        prev = c;
+    }
+    if prev > start {
+        row.notes.push((start, prev + 1));
+    }
+    row
 }
 
 #[cfg(test)]
