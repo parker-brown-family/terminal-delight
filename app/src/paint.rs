@@ -544,7 +544,7 @@ pub fn face_el(face: &Face, th: &Theme, sk: &Skin) -> AnyElement {
                         .right(px(1.))
                         .text_size(sk.text_px(7.))
                         .text_color(chips[0])
-                        .child(sk.control("☀", "light")),
+                        .child(sk.control("☀", crate::lang::current().strings().parts.ctl_light)),
                 )
             })
             .into_any_element(),
@@ -635,7 +635,7 @@ pub fn tile(e: &Entry, th: &Theme, sk: &Skin) -> Div {
                     .right(px(4.))
                     .text_size(sk.text_px(8.))
                     .text_color(acc)
-                    .child(sk.control("★", "score")),
+                    .child(sk.control("★", crate::lang::current().strings().parts.ctl_score)),
             )
         })
         // Face and name sit in FIXED-height boxes so every tile is the same
