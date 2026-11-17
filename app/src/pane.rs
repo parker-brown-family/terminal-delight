@@ -3518,6 +3518,7 @@ pub struct TerminalView {
     /// a hand over a chip and still leave the chip looking exactly as dead as
     /// the label beside it.
     wb_hover: Option<crate::workbench::Hit>,
+    wb_key_focus: Option<crate::workbench::Hit>,
     /// Whether a dragged file is over the composer right now, so the box can
     /// say it will take it. Set from the same un-bent hover that decides the
     /// pointer, and cleared when the drag leaves the window — which arrives
@@ -5912,6 +5913,7 @@ impl TerminalView {
             wb_bench_rect: std::rc::Rc::new(std::cell::RefCell::new(None)),
             wb_pointer: crate::workbench::Pointer::Arrow,
             wb_hover: None,
+            wb_key_focus: None,
             wb_drop: false,
             wb_mirror: false,
             wb_live_q: None,
@@ -7262,6 +7264,7 @@ impl TerminalView {
         }
         out |= self.note_hover.take().is_some();
         out |= self.wb_hover.take().is_some();
+        out |= self.wb_key_focus.take().is_some();
         out |= std::mem::take(&mut self.wb_drop);
         out |= std::mem::take(&mut self.wb_pointer) != crate::workbench::Pointer::Arrow;
         let float_doc = self.float.as_ref().map(|f| f.view.clone());
@@ -8103,7 +8106,7 @@ impl TerminalView {
             // `ctrl+c` reach a working agent from the face that is showing you
             // its turn.
             crate::keylayer::Layer::Bench => {
-                if self.bench_key(ks, cx) {
+                if self.bench_key(ks, _window, cx) {
                     Handled::Consumed
                 } else {
                     self.terminal_key(&k, ks, cx)

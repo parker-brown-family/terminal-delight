@@ -617,6 +617,7 @@ impl TerminalView {
         // A click is on a pane that is on screen, whatever the sweep last
         // said: the sweep runs once a second and a tab can have changed since.
         self.wb_on_screen = true;
+        self.wb_key_focus = None;
         match hit {
             Hit::Choose(i) => self.bench_choose(i, cx),
             Hit::PressNav(at) => self.bench_press_nav(at, cx),
@@ -906,7 +907,79 @@ impl TerminalView {
     /// window's chords: `keylayer` routes those to the workspace without asking.
     /// Nor does it stop propagation — `on_key` does that in one place, from what
     /// this returns.
-    pub(super) fn bench_key(&mut self, ks: &Keystroke, cx: &mut Context<Self>) -> bool {
+    fn bench_control_key(
+        &mut self,
+        key: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        use crate::workbench::Hit;
+        if matches!(key, "pageup" | "pagedown") {
+            let scroll = &self.wb_card_scroll;
+            let at = scroll.offset();
+            let page = f32::from(scroll.bounds().size.height) * 0.9;
+            let delta = if key == "pageup" { page } else { -page };
+            let y = crate::workbench::wheel_offset(
+                f32::from(at.y),
+                delta,
+                f32::from(scroll.max_offset().y),
+            );
+            scroll.set_offset(gpui::point(at.x, px(y)));
+            self.wb_key_focus = None;
+            cx.notify();
+            return true;
+        }
+        if !matches!(key, "left" | "right" | "enter")
+            || (key == "enter" && self.wb_key_focus.is_none())
+        {
+            return false;
+        }
+        let zones = self.wb_zones.borrow();
+        let controls: Vec<_> = zones
+            .iter()
+            .filter(|z| {
+                z.w > 0.
+                    && z.h > 0.
+                    && !matches!(z.hit, Hit::Arm | Hit::Nothing)
+                    && self.wb_dial.is_none_or(
+                        |dial| matches!(z.hit, Hit::Dial(d) | Hit::DialPick(d, _) if d == dial),
+                    )
+            })
+            .collect();
+        let current = controls
+            .iter()
+            .position(|z| Some(&z.hit) == self.wb_key_focus.as_ref());
+        if key == "enter" {
+            let selected = current.map(|i| (*controls[i]).clone());
+            drop(zones);
+            if let Some(z) = selected {
+                self.bench_hit(
+                    z.hit,
+                    gpui::point(px(z.x + z.w / 2.), px(z.y + z.h / 2.)),
+                    window,
+                    cx,
+                );
+            }
+        } else if !controls.is_empty() {
+            let count = controls.len();
+            let next = match (key, current) {
+                ("left", Some(i)) => (i + count - 1) % count,
+                ("left", None) => count - 1,
+                (_, Some(i)) => (i + 1) % count,
+                (_, None) => 0,
+            };
+            self.wb_key_focus = Some(controls[next].hit.clone());
+        }
+        cx.notify();
+        true
+    }
+
+    pub(super) fn bench_key(
+        &mut self,
+        ks: &Keystroke,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
         // ALT+<n> LANDS ON A SHELF, above everything that could swallow a digit.
         //
         // Above `reading_key` in particular, which reads a bare digit as
@@ -1073,6 +1146,12 @@ impl TerminalView {
             cx.notify();
             return true;
         }
+        if ks.modifiers == gpui::Modifiers::default()
+            && ks.key.as_str() != "right" && self.bench_control_key(ks.key.as_str(), window, cx)
+        {
+            return true;
+        }
+        self.wb_key_focus = None;
         // The rules themselves are a table in `workbench`, so they can be
         // asserted without a render.
         let answerable = match self.bench.selected().map(|s| &s.kind) {
@@ -2928,7 +3007,7 @@ impl TerminalView {
             })
     }
 
-    pub(super) fn bench_verbs(&mut self, sk: &crate::skin::Skin, th: &Theme) -> Option<gpui::Div> {
+    pub(super) fn bench_verbs(&self, sk: &crate::skin::Skin, th: &Theme) -> Option<gpui::Div> {
         let surface = self.bench.selected()?;
         let actions = surface.actions.clone();
         let hunks: Vec<String> = match &surface.kind {
@@ -4171,6 +4250,7 @@ impl TerminalView {
             .map(|t| t.id.clone())
             .or_else(|| showing_id.clone());
         if self.wb_card_at != room_id {
+            self.wb_key_focus = None;
             self.wb_card_scroll
                 .set_offset(gpui::point(gpui::px(0.), gpui::px(0.)));
             self.wb_card_at = room_id.clone();
@@ -4272,7 +4352,8 @@ impl TerminalView {
                         zones: self.wb_zones.clone(),
                         submit: can_submit,
                     };
-                    let drawn = crate::benchdraw::body(surface, how, Some(&picks), sk, th);
+                    let verbs = self.bench_verbs(sk, th);
+                    let drawn = crate::benchdraw::body(surface, how, verbs, Some(&picks), sk, th);
                     // A question opened from the rail is still a question, so it
                     // gets the chips the inline block gets. Built before the verb
                     // row because both borrow `self`.
@@ -4281,7 +4362,6 @@ impl TerminalView {
                         _ => None,
                     };
                     let answers = asked.map(|q| self.answer_chips(&q, sk, th));
-                    let verbs = self.bench_verbs(sk, th);
                     // One title, not two. The card drew `kind · title` here and
                     // then [`benchdraw::body`] drew its own heading directly
                     // underneath — the same two strings twice, six pixels apart,
@@ -4294,8 +4374,8 @@ impl TerminalView {
                             .relative()
                             .flex()
                             .flex_col()
-                            .gap(px(12.))
-                            .p(px(16.))
+                            .gap(px(if full { 12. } else { 6. }))
+                            .p(px(if full { 16. } else { 8. }))
                             .bg(th.surface)
                             .border_l(px(3.))
                             // The card's edge goes to the accent for the moment
@@ -4319,8 +4399,12 @@ impl TerminalView {
                                 .top(px(8.))
                                 .text_size(px(sk.pt(Step::Lead)))
                                 .text_color(sk.ink.ink_faint)
-                                .child("\u{2715}")
-                                .relative()
+                                .px(px(3.))
+                                .h(px(22.))
+                                .child(sk.control(
+                                    "\u{2715}",
+                                    crate::lang::current().strings().parts.ctl_close,
+                                ))
                                 .child(crate::benchdraw::zone(
                                     self.wb_zones.clone(),
                                     crate::workbench::Hit::CloseCard,
@@ -4329,7 +4413,6 @@ impl TerminalView {
                     })
                     .child(drawn)
                     .children(answers)
-                    .children(verbs)
                 }
                 // No card: the conversation.
                 None => {
@@ -4918,6 +5001,34 @@ impl TerminalView {
             // card's and win the lookup — last painted wins. Before the
             // gallery, which is a modal and must win over both.
             .children(dial_list)
+            .when_some(self.wb_key_focus.clone(), |root, focus| {
+                let zones = self.wb_zones.clone();
+                let color = sk.ink.focus;
+                root.child(
+                    gpui::canvas(
+                        |_, _, _| {},
+                        move |_, _, window, _| {
+                            if let Some(z) = zones
+                                .borrow()
+                                .iter()
+                                .find(|z| z.hit == focus && z.w > 0. && z.h > 0.)
+                            {
+                                let bounds = gpui::Bounds::new(
+                                    gpui::point(px(z.x), px(z.y)),
+                                    gpui::size(px(z.w), px(z.h)),
+                                );
+                                window.paint_quad(gpui::outline(
+                                    bounds,
+                                    color,
+                                    gpui::BorderStyle::Solid,
+                                ));
+                            }
+                        },
+                    )
+                    .absolute()
+                    .inset_0(),
+                )
+            })
             // Last, so its hitbox and its cursor request are painted after
             // every control's — see the hook for why that order is the rule.
             .child(self.pointer_hook(weak))

@@ -5705,3 +5705,70 @@ fn workbench_decision_keeps_its_question_and_costs_in_a_tiled_pane(cx: &mut Test
         );
     }
 }
+
+fn open_bench_fixture(pane: &mut Pane, doc: &serde_json::Value) {
+    pane.view.update(pane.cx, |v, cx| {
+        let id = v.bench.apply(crate::surface::parse(doc, 1).unwrap()).unwrap();
+        v.bench.select(&id);
+        v.set_face(Face::Workbench, cx);
+    });
+    pane.redraw();
+    pane.redraw();
+}
+
+#[gpui::test]
+fn workbench_evidence_survives_the_tiled_layout(cx: &mut TestAppContext) {
+    let mut pane = Pane::running(cx, "exec cat");
+    let mut docs = crate::surfacefeed::demo_surfaces();
+    docs.push(("markdown", serde_json::json!({
+        "td":"0.4", "kind":"markdown", "id":"long-doc", "title":"Review",
+        "model":{"body":"# Evidence\n\none\n\ntwo\n\nthree\n\nEnd of handoff"}
+    })));
+    for width in [600., 1600.] {
+        pane.cx.simulate_resize(gpui::size(px(width), px(950.)));
+        for (name, needle) in [
+            ("02-architecture", "one JSON document"), ("03-changeset", "(0.0, 0.0)"),
+            ("04-report","Eleven figures"), ("05-table","what it needs"),
+            ("06-unclassified","spin"), ("07-response","the effort row"), ("markdown","End of handoff")
+        ] {
+            open_bench_fixture(&mut pane, &docs.iter().find(|(id, _)| *id == name).unwrap().1);
+            let text = pane.read(|v| v.wb_atoms.borrow().0.iter().map(|a| a.text.clone()).collect::<Vec<_>>().join(" "));
+            assert!(text.to_lowercase().contains(&needle.to_lowercase()), "{name} at {width}: {text}");
+        }
+    }
+}
+
+#[gpui::test]
+fn workbench_keys_review_the_named_hunk_and_open_evidence(cx: &mut TestAppContext) {
+    use crate::workbench::Hit;
+    let mut pane = Pane::running(cx, "exec cat");
+    pane.cx.simulate_resize(gpui::size(px(600.), px(950.)));
+    let docs = crate::surfacefeed::demo_surfaces();
+    for name in ["03-changeset","07-response"] {
+        open_bench_fixture(&mut pane, &docs.iter().find(|(id, _)| *id == name).unwrap().1);
+        for _ in 0..70 {
+            pane.keys("right");
+            pane.redraw();
+            let wanted = pane.read(|v| match &v.wb_key_focus {
+                Some(Hit::Verb {action:crate::surface::Action::RejectPart,target:Some(id)}) => id == "pane.rs#body",
+                Some(Hit::PickTab {group:crate::surface::Group::Evidence,..}) => true,
+                _ => false,
+            });
+            if wanted {break}
+        }
+        assert!(pane.read(|v| matches!(v.wb_key_focus, Some(Hit::Verb {..} | Hit::PickTab {..}))), "no target on {name}");
+        pane.keys("enter");
+        pane.redraw();
+        pane.read(|v| {
+            let surface = v.bench.selected().unwrap();
+            match &surface.kind {
+                crate::surface::Kind::Changeset(c) => {
+                    assert_eq!(c.hunks[0].verdict,crate::surface::Verdict::Undecided);
+                    assert_eq!(c.hunks[1].verdict,crate::surface::Verdict::Rejected);
+                }
+                crate::surface::Kind::Response(_) => assert_eq!(v.bench.picked_tab(&surface.id), Some(crate::surface::Group::Evidence)),
+                _ => unreachable!()
+            }
+        });
+    }
+}
