@@ -28250,7 +28250,14 @@ impl Workspace {
                                         .bg(col),
                                 ),
                         )
-                        .when(show_clocks, |d| d.child(clock(t.clone(), 5.0, 0.7))),
+                        // A model limit that resets with the week has no clock of
+                        // its own: the cell stays, blank, so the bars still line
+                        // up. A dash here would say "reset unknown", which is
+                        // the opposite of what is known.
+                        .when(show_clocks, |d| match t {
+                            Some(_) => d.child(clock(t.clone(), 5.0, 0.7)),
+                            None => d.child(div().flex_none().w(px(clock_w * s))),
+                        }),
                 );
             }
             lines = lines.child(
