@@ -483,8 +483,10 @@ pub struct Chrome {
     /// The two-character chip naming a usage window under an hour-count, in the
     /// left bar's allowance cards ("5H" for a five-hour window).
     pub(crate) slot_chip_hours: &'static str,
-    /// The chip for a window counted in days ("7D" for a weekly window).
+    /// The chip for a window counted in days ("30D"), other than a week.
     pub(crate) slot_chip_days: &'static str,
+    /// The chip for a weekly window. Parker, 2026-11-30: "7d should be 'W'".
+    pub(crate) slot_chip_week: &'static str,
     /// Hover-card line: share of a usage window already spent, with how old that reading is ({age} is a short duration like '3m' from slot.rs).
     pub(crate) slot_spent_stale: &'static str,
     /// Hover-card line: share of a usage window already spent, fresh reading.
@@ -1370,6 +1372,7 @@ pub const EN: Chrome = Chrome {
     slot_no_reading: "{named}: no reading",
     slot_chip_hours: "{n}H",
     slot_chip_days: "{n}D",
+    slot_chip_week: "W",
     slot_spent_stale: "{named}: {pct}% spent, {age} old",
     slot_spent: "{named}: {pct}% spent",
     bar_menu_promote: "Promote",
@@ -2004,6 +2007,7 @@ pub const ES: Chrome = Chrome {
     slot_no_reading: "{named}: sin lectura",
     slot_chip_hours: "{n}H",
     slot_chip_days: "{n}D",
+    slot_chip_week: "S",
     slot_spent_stale: "{named}: {pct}% usado, dato de hace {age}",
     slot_spent: "{named}: {pct}% gastado",
     bar_menu_promote: "Subir prioridad",
@@ -2638,6 +2642,7 @@ pub const DE: Chrome = Chrome {
     slot_no_reading: "{named}: kein Messwert",
     slot_chip_hours: "{n}S",
     slot_chip_days: "{n}T",
+    slot_chip_week: "W",
     slot_spent_stale: "{named}: {pct}% verbraucht, {age} alt",
     slot_spent: "{named}: {pct}% verbraucht",
     bar_menu_promote: "Höher gewichten",
@@ -3272,6 +3277,7 @@ pub const FR: Chrome = Chrome {
     slot_no_reading: "{named} : aucune mesure",
     slot_chip_hours: "{n}H",
     slot_chip_days: "{n}J",
+    slot_chip_week: "S",
     slot_spent_stale: "{named} : {pct}% dépensé, relevé datant de {age}",
     slot_spent: "{named} : {pct}% dépensé",
     bar_menu_promote: "Priorité accrue",
@@ -3906,6 +3912,7 @@ pub const RU: Chrome = Chrome {
     slot_no_reading: "{named}: нет данных",
     slot_chip_hours: "{n}Ч",
     slot_chip_days: "{n}Д",
+    slot_chip_week: "Н",
     slot_spent_stale: "{named}: израсходовано {pct}%, давность {age}",
     slot_spent: "{named}: израсходовано {pct}%",
     bar_menu_promote: "Выше приоритет",
@@ -4540,6 +4547,7 @@ pub const ZH: Chrome = Chrome {
     slot_no_reading: "{named}：无读数",
     slot_chip_hours: "{n}时",
     slot_chip_days: "{n}天",
+    slot_chip_week: "周",
     slot_spent_stale: "{named}：已用 {pct}%，数据距今 {age}",
     slot_spent: "{named}：已用 {pct}%",
     bar_menu_promote: "提高优先级",
@@ -5174,6 +5182,7 @@ pub const JA: Chrome = Chrome {
     slot_no_reading: "{named}: 計測値なし",
     slot_chip_hours: "{n}時",
     slot_chip_days: "{n}日",
+    slot_chip_week: "週",
     slot_spent_stale: "{named}: {pct}% 使用済み、{age}前の計測値",
     slot_spent: "{named}: {pct}% 使用済み",
     bar_menu_promote: "優先度を上げる",
@@ -5808,6 +5817,7 @@ pub const KO: Chrome = Chrome {
     slot_no_reading: "{named}: 측정값 없음",
     slot_chip_hours: "{n}시",
     slot_chip_days: "{n}일",
+    slot_chip_week: "주",
     slot_spent_stale: "{named}: {pct}% 사용, {age} 전 측정값",
     slot_spent: "{named}: {pct}% 사용",
     bar_menu_promote: "우선순위 높이기",
@@ -6442,6 +6452,7 @@ pub const HI: Chrome = Chrome {
     slot_no_reading: "{named}: रीडिंग नहीं",
     slot_chip_hours: "{n}H",
     slot_chip_days: "{n}D",
+    slot_chip_week: "W",
     slot_spent_stale: "{named}: {pct}% खर्च, {age} पुराना डेटा",
     slot_spent: "{named}: {pct}% खर्च",
     bar_menu_promote: "प्राथमिकता बढ़ाएँ",

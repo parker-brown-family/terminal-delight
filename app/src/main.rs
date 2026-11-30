@@ -28147,20 +28147,33 @@ impl Workspace {
                 out
             };
 
-            let lines_h = week_h + extras.len() as f32 * (sub_h + line_gap) + line_gap + sess_h;
+            // The short window's line is drawn only when the subscription has
+            // one, or when the whole record is unknown (then its hatch is the
+            // honest picture). A live record that simply reports no five-hour
+            // window, as Claude does when idle, gets no line: Parker,
+            // 2026-11-30, on the empty chip and hatched bar it drew, "seems
+            // like it should go away as it isn't helpful".
+            let show_session = !row.session_label.is_empty() || row.week.is_unknown();
+            let lines_h = week_h
+                + extras.len() as f32 * (sub_h + line_gap)
+                + if show_session { line_gap + sess_h } else { 0.0 };
             let row_h = mark_row_h.max(lines_h + 4.0 * s);
             total_h += row_h + 6.0 * s;
             let ui = self.lang.strings().ui;
             let chip = |label: &str| {
                 let txt = slot::chip_window(label).map(|(n, days)| {
-                    lang::fill(
-                        if days {
-                            ui.slot_chip_days
-                        } else {
-                            ui.slot_chip_hours
-                        },
-                        &[("n", &n.to_string())],
-                    )
+                    if days && n == 7 {
+                        ui.slot_chip_week.to_string()
+                    } else {
+                        lang::fill(
+                            if days {
+                                ui.slot_chip_days
+                            } else {
+                                ui.slot_chip_hours
+                            },
+                            &[("n", &n.to_string())],
+                        )
+                    }
                 });
                 div()
                     .flex_none()
@@ -28260,19 +28273,21 @@ impl Workspace {
                         }),
                 );
             }
-            lines = lines.child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .h(px(sess_h))
-                    .gap(px(3.0 * s))
-                    .child(chip(&row.session_label))
-                    .child(div().flex_1().min_w(px(0.)).child(session))
-                    .when(show_clocks, |d| {
-                        d.child(clock(session_clock.clone(), 5.5, 0.75))
-                    }),
-            );
+            lines = lines.when(show_session, |l| {
+                l.child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .h(px(sess_h))
+                        .gap(px(3.0 * s))
+                        .child(chip(&row.session_label))
+                        .child(div().flex_1().min_w(px(0.)).child(session))
+                        .when(show_clocks, |d| {
+                            d.child(clock(session_clock.clone(), 5.5, 0.75))
+                        }),
+                )
+            });
 
             let line = div()
                 .flex()
