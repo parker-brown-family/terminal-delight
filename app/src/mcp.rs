@@ -839,6 +839,13 @@ pub struct Snapshot {
     /// an org reaches whoever the org holds right now, so the membership is
     /// read live beside the chart rather than baked into the line.
     pub orgs: crate::threshing_floor::Orgs,
+    /// The seats a person promoted to orchestrator: the panes wearing them may
+    /// start a team of their own. A separate fact from the chart: the role
+    /// `floor_position` names is what a seat's lines make it, and a promoted
+    /// seat with no lines yet is still "alone" by its lines. Without this an
+    /// agent could learn it was promoted only by calling `start_team`, which
+    /// starts agents when it succeeds (issue 1539).
+    pub promoted: std::collections::BTreeSet<crate::threshing_floor::SeatId>,
     /// The wakes this window remembers: an agent's old shell pid, and the pid
     /// of the pane it woke in. Read only to tell a caller holding an old pid
     /// where its agent went ([`Snapshot::moved_answer`]), never to re-aim a
@@ -1304,6 +1311,7 @@ impl Snapshot {
             documents: vec![],
             chart: crate::threshing_floor::Chart::default(),
             orgs: crate::threshing_floor::Orgs::default(),
+            promoted: Default::default(),
             moved: vec![],
             far: vec![],
         }
@@ -2218,7 +2226,7 @@ fn tool_defs() -> Value {
         },
         {
             "name": "floor_position",
-            "description": "Where you stand on the Threshing Floor, read now: whether a person has seated your pane, your org and role, the panes you reach along a line and how far (see, read, ask or prompt), and the panes that reach you, including ones you cannot see. A person draws every line, so this changes while you run: read it again before you rely on it. Read-only.",
+            "description": "Where you stand on the Threshing Floor, read now: whether a person has seated your pane, your org and role, whether a person promoted you to orchestrator (`promoted`: you may start a team with start_team; your role says only what your lines make you, so a promoted pane with no team yet is still \"alone\"), the panes you reach along a line and how far (see, read, ask or prompt), and the panes that reach you, including ones you cannot see. A person draws every line, so this changes while you run: read it again before you rely on it. Read-only.",
             "annotations": { "readOnlyHint": true },
             "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false }
         },
@@ -2910,7 +2918,7 @@ fn floor_position(snap: &Snapshot) -> Value {
                     the Threshing Floor (the agent counter, top right).";
         return tool_ok(
             text.to_string(),
-            json!({ "seated": false, "role": null, "org": null,
+            json!({ "seated": false, "role": null, "org": null, "promoted": false,
                     "lines_out": [], "lines_in": [] }),
         );
     };
@@ -2983,10 +2991,28 @@ fn floor_position(snap: &Snapshot) -> Value {
         Some(name) => format!(" in the org \"{name}\""),
         None => String::new(),
     };
+    // The promotion is said apart from the role: the role is what the lines
+    // make the seat, and a person promotes a seat whether or not any line runs.
+    let promoted = snap.promoted.contains(&seat);
+    let promotion = match (promoted, snap.config.team) {
+        (true, true) => {
+            " A person promoted you to orchestrator: you may start a team of your own with \
+             start_team."
+        }
+        (true, false) => {
+            " A person promoted you to orchestrator, but High trust agentic is off in this \
+             window, so start_team will refuse until a person switches it on."
+        }
+        (false, _) => {
+            " You have not been promoted to orchestrator, so start_team will refuse; a \
+             person promotes a pane from its right-click menu or its card on the Threshing \
+             Floor."
+        }
+    };
     let text = format!(
         "You are seated on the Threshing Floor{org_text}, as {role_word}. \
          You may: {}. These may reach you: {}. A person draws every line; \
-         a prompt to you opens with a header naming its sender.",
+         a prompt to you opens with a header naming its sender.{promotion}",
         list(&out),
         list(&inbound),
     );
@@ -2996,6 +3022,7 @@ fn floor_position(snap: &Snapshot) -> Value {
             "seated": true,
             "role": role,
             "org": org,
+            "promoted": promoted,
             "lines_out": out.iter().map(|(p, r)| ident(p, *r)).collect::<Vec<_>>(),
             "lines_in": inbound.iter().map(|(p, r)| ident(p, *r)).collect::<Vec<_>>(),
         }),
@@ -5720,6 +5747,7 @@ mod tests {
             documents: vec![],
             chart: crate::threshing_floor::Chart::default(),
             orgs: crate::threshing_floor::Orgs::default(),
+            promoted: Default::default(),
             moved: vec![],
             far: vec![],
         }
@@ -6222,6 +6250,61 @@ mod tests {
             json!({ "machine": "farbox", "agent": "seat:22", "question": "x", "copy": true }),
         );
         assert!(copy.to_string().contains("not offered across machines"));
+    }
+
+    /// The promotion is a person's grant to a seat, said apart from the role
+    /// its lines make it. Before issue 1539 a promoted pane with no team read
+    /// "alone" and nothing else, so an agent that checked before starting one
+    /// concluded it had not been promoted and worked without a team.
+    #[test]
+    fn floor_position_says_a_promotion_apart_from_the_role() {
+        use crate::threshing_floor::SeatId;
+        let mut me = agent_pane(100, true);
+        me.seat = Some(SeatId(1));
+        let mut s = snap(true, true, vec![me, agent_pane(200, true)]);
+        s.caller = Some(Caller {
+            session: "s".into(),
+            pane: Some(u64::from(100u32 % 97)),
+        });
+        let read = |s: &Snapshot, tool: &str| {
+            let r = call(s, tool, json!({}));
+            assert_ne!(r["isError"], true, "{r}");
+            let text = r["content"][0]["text"].as_str().unwrap().to_string();
+            (r["structuredContent"].clone(), text)
+        };
+
+        let (data, text) = read(&s, "floor_position");
+        assert_eq!(data["role"], "alone");
+        assert_eq!(data["promoted"], false);
+        assert!(text.contains("have not been promoted"), "{text}");
+
+        // Promoted, with no line drawn: still alone by its lines, and told so
+        // plainly that it was promoted. The window's switch is off.
+        s.promoted.insert(SeatId(1));
+        let (data, text) = read(&s, "floor_position");
+        assert_eq!(data["role"], "alone", "the role still says only the lines");
+        assert_eq!(data["promoted"], true);
+        assert!(text.contains("promoted you to orchestrator"), "{text}");
+        assert!(text.contains("High trust agentic is off"), "{text}");
+
+        s.config.team = true;
+        let (data, text) = read(&s, "floor_position");
+        assert_eq!(data["promoted"], true);
+        assert!(text.contains("you may start a team"), "{text}");
+        // whoami answers from the same reading.
+        let (who, _) = read(&s, "whoami");
+        assert_eq!(who["promoted"], true);
+
+        // Another seat's promotion is not the caller's.
+        s.promoted.clear();
+        s.promoted.insert(SeatId(2));
+        assert_eq!(read(&s, "floor_position").0["promoted"], false);
+
+        // An unseated pane cannot carry a promotion: it is kept by seat.
+        s.panes[0].seat = None;
+        let (data, _) = read(&s, "floor_position");
+        assert_eq!(data["seated"], false);
+        assert_eq!(data["promoted"], false);
     }
 
     #[test]

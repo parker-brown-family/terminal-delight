@@ -489,6 +489,33 @@ mod tests {
         ws.update(cx, |ws, _| assert!(ws.team.orchestrators.is_empty()));
     }
 
+    /// What the menu's row grants reaches the snapshot an agent's
+    /// `floor_position` is answered from, so the agent can read its own
+    /// promotion without calling start_team to find out (issue 1539).
+    #[gpui::test]
+    fn a_promotion_reaches_the_snapshot_agents_read(cx: &mut gpui::TestAppContext) {
+        let _warp = crate::warp::WARP_SERIAL
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let (ws, cx) = window(cx);
+        let lead = ws.update(cx, |ws, cx| leaf_of(ws, SeatId(100), cx));
+        let promoted = |ws: &Entity<Workspace>, cx: &mut gpui::VisualTestContext| {
+            ws.update(cx, |ws, cx| {
+                crate::mcp_transport::snapshot_of(ws, cx).promoted
+            })
+        };
+        assert!(promoted(&ws, cx).is_empty());
+        lead.update(cx, |_, cx| cx.emit(pane::PromoteOrchestrator(true)));
+        cx.run_until_parked();
+        assert_eq!(
+            promoted(&ws, cx).into_iter().collect::<Vec<_>>(),
+            vec![SeatId(100)]
+        );
+        lead.update(cx, |_, cx| cx.emit(pane::PromoteOrchestrator(false)));
+        cx.run_until_parked();
+        assert!(promoted(&ws, cx).is_empty());
+    }
+
     /// A pane nobody seated is given a seat when a person promotes it,
     /// because a promotion is kept by seat and must outlive the pane's
     /// number. Demoting a pane with no seat does nothing.
