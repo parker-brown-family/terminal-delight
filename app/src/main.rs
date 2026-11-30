@@ -11938,10 +11938,72 @@ impl Workspace {
                     )
             };
 
+            // ---- the reset countdown: the panel's headline -------------------
+            // Parker, 2026-11-30: "the time to reset is really what we want to
+            // focus on here." The bars and the pace are context; the clock is
+            // the answer. One big countdown for the ceiling closest to full —
+            // its reset is the one that frees the plan — always named, so it is
+            // plain which window the clock belongs to ("which one does this
+            // pertain to?"). The words around the time come from the
+            // language's own "resets in {duration}", split at the duration, so
+            // a language that puts the time first still reads in its order.
+            let headline = usage::headline_reset(&rec.limits, now, self.lang);
+            if let Some((hl, ref t)) = headline {
+                let (pre, post) = ui
+                    .use_resets_in
+                    .split_once("{duration}")
+                    .unwrap_or((ui.use_resets_in, ""));
+                let acc = th.accent;
+                let words = |w: &str| {
+                    div()
+                        .text_size(sk.text_px(9.5))
+                        .font_weight(gpui::FontWeight::BOLD)
+                        .text_color(th.text.alpha(0.7))
+                        .child(w.trim().to_string())
+                };
+                body = body.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_0p5()
+                        .px_3()
+                        .py_1p5()
+                        .rounded_md()
+                        .border_1()
+                        .border_color(acc.alpha(0.6))
+                        .bg(acc.alpha(0.12))
+                        .child(
+                            div()
+                                .text_size(sk.text_px(8.5))
+                                .text_color(th.text.alpha(0.6))
+                                .child(hl.label.clone()),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .flex_row()
+                                .items_baseline()
+                                .gap_2()
+                                .when(!pre.trim().is_empty(), |d| d.child(words(pre)))
+                                .child(
+                                    div()
+                                        .text_size(sk.text_px(24.))
+                                        .font_weight(gpui::FontWeight::EXTRA_BOLD)
+                                        .text_color(brighten(acc, 1.35))
+                                        .child(t.clone()),
+                                )
+                                .when(!post.trim().is_empty(), |d| d.child(words(post))),
+                        ),
+                );
+            }
+            let headline_t = headline.map(|(_, t)| t);
+
             let mut list = div().flex().flex_col().gap_1p5();
             for l in &rec.limits {
                 let col = pressure(l.percent);
+                // Said once, in the card above, when it is the same clock.
                 let resets = usage::until_in(&l.resets_at, now, self.lang)
+                    .filter(|t| Some(t) != headline_t.as_ref())
                     .map(|t| lang::fill(ui.use_resets_in, &[("duration", &t)]))
                     .unwrap_or_default();
                 list = list.child(
@@ -27823,15 +27885,25 @@ impl Workspace {
         let track = text.alpha(0.10);
         let rail_h = 4.0 * SLOT_RAIL_GROWTH * s;
         let tick_h = 3.0 * SLOT_RAIL_GROWTH * s;
-        // Tall enough for the mark, which is now the row's tallest thing.
-        let row_h = (SLOT_MARK_PT + 4.0) * s;
+        // Tall enough for the mark: the floor of every card's height.
+        let mark_row_h = (SLOT_MARK_PT + 4.0) * s;
         let mark_w = SLOT_MARK_PT;
-        let val_w = 30.0;
+        // Option M of the reset-timer workshop (Parker, 2026-11-30: "wins -
+        // build it"). Each card's lines are chip, rail, clock. The clock cell
+        // took the trailing percentage's place: the reset timer "is more
+        // important than the percentage spent because the spent percentage is
+        // obviously visible". It is wide enough for "6.2 days".
+        let clock_w = 52.0;
+        let chip_w = 14.0;
+        let week_h = 15.0 * s;
+        let sub_h = 9.0 * s;
+        let sess_h = 11.0 * s;
+        let line_gap = 2.0 * s;
 
         // What the rail itself gets, once the gutters, the mark and the value
         // cell have taken theirs. This is the number the degradation ladder is
         // resolved against, not the bar's own width.
-        let rail_w = (self.left_bar_w - mark_w - val_w - 22.0).max(8.0);
+        let rail_w = (self.left_bar_w - mark_w - clock_w - chip_w - 26.0).max(8.0);
         let remaining_mode = self.slot_remaining;
         // Under a pip skin both windows are COUNTED rather than estimated: the
         // long window as a row of tall pips, the short one as short pips, one
@@ -27895,6 +27967,8 @@ impl Workspace {
             .px(px(6.0 * s))
             .pb(px(5.0 * s));
 
+        // Rows are as tall as their lines, so the stack sums what it drew.
+        let mut total_h = 0.0f32;
         for (rec, row) in self.slot_records().zip(&rows) {
             let deg = slot::Degrade::resolve(self.left_bar_w, rail_w, row.session_ticks);
 
@@ -27986,22 +28060,41 @@ impl Workspace {
                     }
                 });
 
-            // The trailing cell: a percentage, an age, or an em dash. Never a
-            // zero standing in for a number nobody has — which is why every
-            // branch here comes from asking the reading what it is, and none
-            // of them ends in a default.
-            let (val, val_alpha) = if row.week.is_unknown() {
-                ("\u{2014}".to_string(), 0.40)
-            } else if let Some(age) = row.week.age() {
-                (age.to_string(), 0.45)
-            } else if let Some(shown) = if remaining_mode {
-                row.week.remaining()
+            // The clocks: each window's own reset, in the format a person
+            // plans with ("6.2 days", "14 hours", "8h 21m"). A window whose reset
+            // the vendor did not say, that has already rolled over, or that has
+            // no reading at all shows an em dash, never a zero, which would claim
+            // a refill is happening now.
+            let clock_of = |label: &str| {
+                rec.limits
+                    .iter()
+                    .find(|l| !label.is_empty() && l.label == label)
+                    .and_then(|l| usage::until_in(&l.resets_at, now, self.lang))
+            };
+            let week_clock = clock_of(&row.week_label);
+            let session_clock = clock_of(&row.session_label);
+            // A stale reading keeps its clock (a reset time does not go stale)
+            // but dims it with the rails, so the card reads as old at a glance.
+            let dim = if row.week.is_stale() { 0.55 } else { 1.0 };
+
+            // Model-scoped limits, such as "Fable Weekly": neither of the two
+            // windows the rails draw. Each becomes a thin bar under the week,
+            // named by its model (Parker: "it's the fable sub-element that makes
+            // me happy"). Its clock shows only when it resets at a different
+            // time from the week. A muted record has no extras: its limits are
+            // not readings.
+            let extras: Vec<(String, f32, Option<String>)> = if row.week.is_unknown() {
+                Vec::new()
             } else {
-                row.week.spent()
-            } {
-                (format!("{}%", (shown * 100.0).round() as i64), 0.62)
-            } else {
-                ("\u{2014}".to_string(), 0.40)
+                rec.limits
+                    .iter()
+                    .filter(|l| l.label != row.week_label && l.label != row.session_label)
+                    .map(|l| {
+                        let clock = usage::until_in(&l.resets_at, now, self.lang)
+                            .filter(|t| Some(t) != week_clock.as_ref());
+                        (slot::model_of(&l.label), l.percent, clock)
+                    })
+                    .collect()
             };
 
             // The mark is a shorthand for the vendor's own words, never a
@@ -28026,23 +28119,155 @@ impl Workspace {
                         label
                     };
                     let pct = |p: f32| ((p * 100.).round() as i64).to_string();
-                    out.push(match reading {
-                        slot::Reading::Unknown => {
-                            lang::fill(ui.slot_no_reading, &[("named", named)])
-                        }
-                        slot::Reading::Stale { spent, age } => lang::fill(
-                            ui.slot_spent_stale,
-                            &[("named", named), ("pct", &pct(*spent)), ("age", age)],
-                        ),
-                        slot::Reading::Fresh(p) => {
-                            lang::fill(ui.slot_spent, &[("named", named), ("pct", &pct(*p))])
-                        }
-                    });
+                    // The clock goes beside the spend (Parker, 2026-11-30): the
+                    // hover is where a person checks which window refills when.
+                    let resets = clock_of(label)
+                        .map(|t| {
+                            format!(
+                                " \u{b7} {}",
+                                lang::fill(ui.use_resets_in, &[("duration", &t)])
+                            )
+                        })
+                        .unwrap_or_default();
+                    out.push(
+                        match reading {
+                            slot::Reading::Unknown => {
+                                lang::fill(ui.slot_no_reading, &[("named", named)])
+                            }
+                            slot::Reading::Stale { spent, age } => lang::fill(
+                                ui.slot_spent_stale,
+                                &[("named", named), ("pct", &pct(*spent)), ("age", age)],
+                            ),
+                            slot::Reading::Fresh(p) => {
+                                lang::fill(ui.slot_spent, &[("named", named), ("pct", &pct(*p))])
+                            }
+                        } + &resets,
+                    );
                 }
                 out
             };
 
-            let mut line = div()
+            let lines_h = week_h + extras.len() as f32 * (sub_h + line_gap) + line_gap + sess_h;
+            let row_h = mark_row_h.max(lines_h + 4.0 * s);
+            total_h += row_h + 6.0 * s;
+            let ui = self.lang.strings().ui;
+            let chip = |label: &str| {
+                let txt = slot::chip_window(label).map(|(n, days)| {
+                    lang::fill(
+                        if days {
+                            ui.slot_chip_days
+                        } else {
+                            ui.slot_chip_hours
+                        },
+                        &[("n", &n.to_string())],
+                    )
+                });
+                div()
+                    .flex_none()
+                    .w(px(chip_w * s))
+                    .h(px(9.0 * s))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(rad)
+                    .border(sk.box_border(1.))
+                    .border_color(text.alpha(0.28))
+                    .text_size(sk.text_px(4.5 * SLOT_RAIL_GROWTH * s))
+                    .text_color(text.alpha(0.62))
+                    .children(txt)
+            };
+            let clock = |t: Option<String>, size: f32, alpha: f32| {
+                div()
+                    .flex_none()
+                    .w(px(clock_w * s))
+                    .flex()
+                    .justify_end()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_size(sk.text_px(size * SLOT_RAIL_GROWTH * s))
+                    .font_weight(gpui::FontWeight::BOLD)
+                    .map(|d| sk.data(d))
+                    .text_color(text.alpha(if t.is_some() { alpha * dim } else { 0.40 }))
+                    .child(t.unwrap_or_else(|| "\u{2014}".to_string()))
+            };
+            let show_clocks = deg.show_pct;
+            let mut lines = div()
+                .flex_1()
+                .min_w(px(0.))
+                .flex()
+                .flex_col()
+                .gap(px(line_gap))
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .h(px(week_h))
+                        .gap(px(3.0 * s))
+                        .child(chip(&row.week_label))
+                        .child(div().flex_1().min_w(px(0.)).child(week))
+                        .when(show_clocks, |d| {
+                            d.child(clock(week_clock.clone(), 7.5, 0.95))
+                        }),
+                );
+            for (name, frac, t) in &extras {
+                let col = pressure(*frac).alpha(slot::intensity(*frac) * dim);
+                lines = lines.child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .h(px(sub_h))
+                        .gap(px(3.0 * s))
+                        .child(div().flex_none().w(px(chip_w * s)))
+                        .child(
+                            div()
+                                .flex_none()
+                                .max_w(px(28.0 * s))
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .text_size(sk.text_px(4.5 * SLOT_RAIL_GROWTH * s))
+                                .text_color(text.alpha(0.55))
+                                .child(name.clone()),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w(px(0.))
+                                .h(px(2.0 * SLOT_RAIL_GROWTH * s))
+                                .rounded(pill)
+                                .bg(track)
+                                .overflow_hidden()
+                                .child(
+                                    div()
+                                        .h_full()
+                                        .w(gpui::relative(if *frac > 0.0 {
+                                            frac.max(0.02)
+                                        } else {
+                                            0.0
+                                        }))
+                                        .rounded(pill)
+                                        .bg(col),
+                                ),
+                        )
+                        .when(show_clocks, |d| d.child(clock(t.clone(), 5.0, 0.7))),
+                );
+            }
+            lines = lines.child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .h(px(sess_h))
+                    .gap(px(3.0 * s))
+                    .child(chip(&row.session_label))
+                    .child(div().flex_1().min_w(px(0.)).child(session))
+                    .when(show_clocks, |d| {
+                        d.child(clock(session_clock.clone(), 5.5, 0.75))
+                    }),
+            );
+
+            let line = div()
                 .flex()
                 .flex_row()
                 .items_center()
@@ -28111,27 +28336,7 @@ impl Workspace {
                         })
                     },
                 )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w(px(0.))
-                        .flex()
-                        .flex_col()
-                        .gap(px(3.0 * s))
-                        .child(week)
-                        .child(session),
-                );
-            if deg.show_pct {
-                line = line.child(
-                    div()
-                        .flex_none()
-                        .w(px(val_w * s))
-                        .text_size(sk.text_px(8.5 * SLOT_RAIL_GROWTH * s))
-                        .map(|d| sk.data(d))
-                        .text_color(text.alpha(val_alpha))
-                        .child(val),
-                );
-            }
+                .child(lines);
             let acc = th.accent;
             let row_id = row.id.clone();
             stack = stack.child(
@@ -28173,7 +28378,7 @@ impl Workspace {
             // a pixel more, so a busy day cannot push it out of the bar. The
             // `6.0` is the stack's own gap between components, counted once
             // per row; the `5.0` is its bottom padding.
-            stack.h(px(rows.len() as f32 * (row_h + 6.0 * s) + 5.0 * s)),
+            stack.h(px(total_h + 5.0 * s)),
         )
     }
 

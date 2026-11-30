@@ -62,7 +62,10 @@ impl Reading {
         matches!(self, Reading::Stale { .. })
     }
 
-    /// The age string a stale reading carries, if any.
+    /// The age string a stale reading carries, if any. The allowance cards no
+    /// longer print it (their clock took the trailing cell, and a stale card
+    /// dims instead); the hover still says the age, through the reading itself.
+    #[cfg(test)]
     pub fn age(&self) -> Option<&str> {
         match self {
             Reading::Stale { age, .. } => Some(age.as_str()),
@@ -291,6 +294,42 @@ pub fn window_hours(label: &str) -> Option<f32> {
         }
     }
     None
+}
+
+/// The chip a window wears in the allowance cards: its length as a count and
+/// whether that count is days (`true`) or hours. "Weekly (7-day)" is `(7,
+/// true)`, "Session (5-hour)" `(5, false)`. Codex's "5h window" names its hours
+/// with a bare letter, which [`window_hours`] does not read, so a leading count
+/// followed by `h` or `d` is read here too. `None` when the label says nothing
+/// countable: the chip then draws empty rather than guessing a window.
+pub fn chip_window(label: &str) -> Option<(u32, bool)> {
+    let hours = window_hours(label).or_else(|| {
+        let low = label.trim().to_ascii_lowercase();
+        let digits: String = low.chars().take_while(|c| c.is_ascii_digit()).collect();
+        let n: f32 = digits.parse().ok()?;
+        match low[digits.len()..].chars().next()? {
+            'h' => Some(n),
+            'd' => Some(n * 24.0),
+            _ => None,
+        }
+    })?;
+    if hours >= 24.0 {
+        Some(((hours / 24.0).round() as u32, true))
+    } else {
+        Some((hours.round().max(1.0) as u32, false))
+    }
+}
+
+/// The model a scoped limit belongs to: "Fable Weekly" is "Fable". The
+/// collector titles a model's window as the model's name plus the window word,
+/// so the window word is what comes off; a label without one is kept whole.
+pub fn model_of(label: &str) -> String {
+    for w in [" Weekly", " Session", " Monthly"] {
+        if let Some(name) = label.strip_suffix(w) {
+            return name.to_string();
+        }
+    }
+    label.to_string()
 }
 
 impl ProviderRow {
@@ -830,6 +869,25 @@ mod tests {
         assert_eq!(window_hours("Weekly (7-day)"), Some(168.0));
         assert_eq!(window_hours("Weekly"), Some(168.0));
         assert_eq!(window_hours("Prepaid balance"), None);
+        // the cards' window chips
+        assert_eq!(chip_window("Weekly (7-day)"), Some((7, true)));
+        assert_eq!(chip_window("Session (5-hour)"), Some((5, false)));
+        assert_eq!(
+            chip_window("5h window"),
+            Some((5, false)),
+            "Codex's own label"
+        );
+        assert_eq!(
+            chip_window("Prepaid balance"),
+            None,
+            "nothing countable, no chip"
+        );
+        assert_eq!(model_of("Fable Weekly"), "Fable");
+        assert_eq!(
+            model_of("Opus 5 (1M context) Session"),
+            "Opus 5 (1M context)"
+        );
+        assert_eq!(model_of("Astra"), "Astra");
     }
 
     #[test]
