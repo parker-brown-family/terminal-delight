@@ -5047,6 +5047,16 @@ struct Workspace {
     /// a window context: queued by the window-less ctl ticker, drained by
     /// render() via defer_in.
     pending_adopts: Vec<ctl::AdoptReq>,
+    /// A tab somebody outside the window asked for (`ctl request-tab`, e.g. the
+    /// Folio launcher), drawn as a question until a person answers it. One at a
+    /// time and never replaced: a second request that arrives while this one is
+    /// up is dropped, so what the person is reading cannot change under their
+    /// finger before they press Enter.
+    tab_request: Option<(ctl::TabRequestReq, std::time::Instant)>,
+    /// After a person dismisses a tab request, the window takes no other until
+    /// this moment, so a caller in a loop cannot put the question straight back
+    /// over what they were typing. `None` when nothing has been dismissed.
+    tab_request_quiet_until: Option<std::time::Instant>,
     /// Pointer events from `ctl bench click|hover`, parked for a Window.
     pending_pointer: Vec<(ctl::PointerReq, std::sync::mpsc::Sender<String>)>,
     /// The 🧩 plugins panel overlay is open (MCP plugin host — see [`plugins`]).
@@ -7049,6 +7059,8 @@ impl Workspace {
             dead_menu: false,
             dead_filter: None,
             pending_adopts: Vec::new(),
+            tab_request: None,
+            tab_request_quiet_until: None,
             pending_pointer: Vec::new(),
             plugins_menu: false,
             notif_menu: false,
@@ -10555,6 +10567,72 @@ impl Workspace {
             };
             let _ = reply.send(said);
         }
+    }
+
+    /// A tab request arrived over the socket. It opens nothing: it waits on
+    /// the screen as a question. A request that arrives while one is already
+    /// up is dropped rather than queued or swapped in (see [`Self::tab_request`]).
+    pub(crate) fn queue_tab_request(&mut self, r: ctl::TabRequestReq, cx: &mut Context<Self>) {
+        let now = std::time::Instant::now();
+        let quiet = self.tab_request_quiet_until.is_some_and(|t| now < t);
+        if self.tab_request.is_none() && !quiet {
+            self.tab_request = Some((r, now));
+            cx.notify();
+        }
+    }
+
+    /// A person's answer to the tab request on screen.
+    ///
+    /// **Reached only from the dialog's own buttons and its Enter and Esc**,
+    /// all of them a hand on this window. Nothing in `mcp.rs` or `ctl.rs` may
+    /// name this function, and `access::tests::no_agent_facing_surface_can_answer_an_ask`
+    /// keeps it so: a caller that could reach it could ask and answer itself.
+    /// Yes opens the tab where an adoption would, under UNFILED: the request
+    /// came from outside, and filing it into the branch on screen would put a
+    /// stranger's terminal inside somebody's project.
+    fn answer_tab_request(&mut self, open: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((r, _)) = self.tab_request.take() else {
+            return;
+        };
+        if open {
+            self.adopt_pane(Some(r.cwd), r.run, Seat::Loose, window, cx);
+        } else {
+            self.tab_request_quiet_until = Some(std::time::Instant::now() + TAB_REQUEST_QUIET);
+        }
+        cx.notify();
+    }
+
+    /// The tab request's keys, in the capture phase: while it is up it owns
+    /// the keyboard, so nothing typed reaches a terminal behind it. Esc
+    /// dismisses. Enter opens, but only once the card has been on screen for
+    /// [`tab_request_armed`]'s delay, so a return already on its way to a shell
+    /// cannot answer a question that appeared under it.
+    fn tab_request_key(
+        &mut self,
+        ks: &gpui::Keystroke,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some((_, at)) = &self.tab_request else {
+            return false;
+        };
+        let m = &ks.modifiers;
+        match ks.key.as_str() {
+            "escape" => self.answer_tab_request(false, window, cx),
+            // Early, it is eaten: a return already on its way to a shell
+            // cannot answer a question that appeared under it.
+            "enter"
+                if !m.control
+                    && !m.alt
+                    && !m.shift
+                    && !m.platform
+                    && tab_request_armed(*at, std::time::Instant::now()) =>
+            {
+                self.answer_tab_request(true, window, cx)
+            }
+            _ => {}
+        }
+        true
     }
 
     pub(crate) fn queue_adopt(&mut self, a: ctl::AdoptReq, cx: &mut Context<Self>) {
@@ -14139,7 +14217,40 @@ impl Workspace {
         confirm_btn: gpui::Div,
         cx: &mut Context<Self>,
     ) -> gpui::Div {
-        let danger = hsla(0., 0.72, 0.60, 1.);
+        Self::modal_panel(
+            sk,
+            th,
+            hsla(0., 0.72, 0.60, 1.),
+            (
+                "\u{26a0}",
+                crate::lang::current().strings().parts.ctl_warning,
+            ),
+            title,
+            body,
+            hint,
+            cancel_btn,
+            confirm_btn,
+            cx,
+        )
+    }
+
+    /// The chrome every modal question wears: a tinted banner with a glyph
+    /// and a title over a dark body, a line of text, a hint and two buttons.
+    /// [`Self::danger_panel`] is this in red with a warning sign; the tab
+    /// request is this in the theme's accent.
+    #[allow(clippy::too_many_arguments)]
+    fn modal_panel(
+        sk: &skin::Skin,
+        th: &theme::Theme,
+        danger: gpui::Hsla,
+        glyph: (&'static str, &'static str),
+        title: &str,
+        body: String,
+        hint: &str,
+        cancel_btn: gpui::Div,
+        confirm_btn: gpui::Div,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
         div()
             .w(px(400.))
             .rounded(sk.rad_raw(8.))
@@ -14166,10 +14277,11 @@ impl Workspace {
                     .flex_row()
                     .items_center()
                     .gap_2()
-                    .child(div().text_size(sk.text_px(18.)).child(sk.control(
-                        "\u{26a0}",
-                        crate::lang::current().strings().parts.ctl_warning,
-                    )))
+                    .child(
+                        div()
+                            .text_size(sk.text_px(18.))
+                            .child(sk.control(glyph.0, glyph.1)),
+                    )
                     .child(
                         div()
                             .text_size(sk.text_px(15.))
@@ -22773,6 +22885,7 @@ impl Workspace {
             || self.renaming.is_some()
             || self.bar_rename.is_some()
             || self.confirm_close.is_some()
+            || self.tab_request.is_some()
             || self.confirm_delete.is_some()
             || self.bar_menu.is_some()
             || self.eng_table
@@ -31981,6 +32094,131 @@ fn keep_from_doc_grade(bounds: Bounds<Pixels>, window: &Window) {
     ]);
 }
 
+/// How long a tab request must be on screen before Enter answers it: long
+/// enough that a return already on its way to a shell cannot open a tab
+/// the person never saw, short enough not to feel like a wait.
+const TAB_REQUEST_ARM: std::time::Duration = std::time::Duration::from_millis(600);
+
+/// How long a dismissed tab request keeps the window from taking another.
+const TAB_REQUEST_QUIET: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// Whether a tab request that appeared at `at` may be answered by Enter `now`.
+fn tab_request_armed(at: std::time::Instant, now: std::time::Instant) -> bool {
+    now.saturating_duration_since(at) >= TAB_REQUEST_ARM
+}
+
+/// The folder a tab request names, as a person reads it: home as `~`.
+fn tab_request_dir(cwd: &str) -> String {
+    match std::env::var("HOME") {
+        Ok(home) if !home.is_empty() && (cwd == home || cwd.starts_with(&format!("{home}/"))) => {
+            format!("~{}", &cwd[home.len()..])
+        }
+        _ => cwd.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tab_request_rules {
+    use super::*;
+
+    #[test]
+    fn enter_answers_only_once_the_card_has_been_seen() {
+        let at = std::time::Instant::now();
+        assert!(!tab_request_armed(at, at));
+        assert!(!tab_request_armed(
+            at,
+            at + std::time::Duration::from_millis(599)
+        ));
+        assert!(tab_request_armed(at, at + TAB_REQUEST_ARM));
+    }
+
+    #[test]
+    fn the_folder_is_read_with_home_as_a_tilde() {
+        let Ok(home) = std::env::var("HOME") else {
+            return;
+        };
+        assert_eq!(tab_request_dir(&format!("{home}/Work/x")), "~/Work/x");
+        assert_eq!(tab_request_dir(&home), "~");
+        assert_eq!(tab_request_dir("/srv/x"), "/srv/x");
+        // A sibling that merely starts with the same letters is not home.
+        assert_eq!(tab_request_dir(&format!("{home}2/x")), format!("{home}2/x"));
+    }
+
+    /// The whole promise on a real window: a request opens nothing when it
+    /// arrives, a second one never replaces what the person is reading, Esc
+    /// and an early Enter open nothing, and only an armed Enter opens a tab.
+    #[gpui::test]
+    fn a_tab_request_waits_for_a_press_and_is_never_swapped(cx: &mut gpui::TestAppContext) {
+        let _warp = crate::warp::WARP_SERIAL
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        cx.executor().allow_parking();
+        cx.update(|cx| {
+            theme::init_embedded(cx, theme::house_outer());
+            skin::init_embedded(cx);
+        });
+        let seed = session::PaneRestore {
+            program: Some(("/bin/sh".into(), vec!["-c".into(), "exec /bin/cat".into()])),
+            ..Default::default()
+        };
+        let window = {
+            let _fork = crate::testsync::forks_and_locks();
+            cx.open_window(size(px(1200.), px(1000.)), |w, cx| {
+                Workspace::build(true, true, Some(seed), None, w, cx)
+            })
+        };
+        let ws = window.root(cx).unwrap();
+        let vcx = gpui::VisualTestContext::from_window(window.into(), cx).into_mut();
+        let req = |cwd: &str| ctl::TabRequestReq {
+            from: Some("Folio".into()),
+            cwd: cwd.into(),
+            run: None,
+        };
+        let enter = gpui::Keystroke::parse("enter").unwrap();
+        let escape = gpui::Keystroke::parse("escape").unwrap();
+        let letter = gpui::Keystroke::parse("x").unwrap();
+        vcx.update(|w, cx| {
+            ws.update(cx, |ws, cx| {
+                let tabs = ws.tabs.len();
+                ws.queue_tab_request(req("/tmp"), cx);
+                ws.queue_tab_request(req("/etc"), cx);
+                assert_eq!(
+                    ws.tab_request.as_ref().map(|(r, _)| r.cwd.as_str()),
+                    Some("/tmp"),
+                    "a second request never replaces the one on screen"
+                );
+                assert_eq!(ws.tabs.len(), tabs, "arriving opens nothing");
+                // While it is up it owns every key, so typing reaches no shell.
+                assert!(ws.tab_request_key(&letter, w, cx));
+                assert!(ws.tab_request_key(&enter, w, cx), "an early Enter is eaten");
+                assert!(ws.tab_request.is_some(), "an early Enter does not answer");
+                assert_eq!(ws.tabs.len(), tabs);
+                assert!(ws.tab_request_key(&escape, w, cx));
+                assert!(ws.tab_request.is_none(), "Esc dismisses");
+                assert_eq!(ws.tabs.len(), tabs, "dismissing opens nothing");
+                assert!(
+                    !ws.tab_request_key(&enter, w, cx),
+                    "with nothing up, keys pass"
+                );
+                ws.queue_tab_request(req("/tmp"), cx);
+                assert!(
+                    ws.tab_request.is_none(),
+                    "straight after a dismissal the window takes no new request"
+                );
+
+                ws.tab_request_quiet_until = None;
+                ws.queue_tab_request(req("/tmp"), cx);
+                if let Some((_, at)) = ws.tab_request.as_mut() {
+                    *at -= TAB_REQUEST_ARM;
+                }
+                assert!(ws.tab_request_key(&enter, w, cx));
+                assert!(ws.tab_request.is_none());
+                assert_eq!(ws.tabs.len(), tabs + 1, "an armed Enter opens one tab");
+            })
+        });
+    }
+}
+
 /// For a full-window click-catcher: the panels in it are what stands over the
 /// document, and the catcher itself draws nothing.
 fn keep_panels_from_doc_grade(panels: Vec<Bounds<Pixels>>, window: &mut Window, _cx: &mut App) {
@@ -33674,6 +33912,7 @@ impl Render for Workspace {
                 || self.dead_menu
                 || self.group_menu.is_some()
                 || self.confirm_close.is_some()
+                || self.tab_request.is_some()
                 || self.confirm_delete.is_some()
                 || self.bar_menu.is_some()
                 || self.help_open
@@ -39741,6 +39980,87 @@ impl Render for Workspace {
             )
         });
 
+        // ---- a tab somebody outside the window asked for. Drawn like the close
+        // dialog, in the theme's accent rather than danger red: nothing ends, and
+        // a person is being asked rather than warned.
+        let tab_request_overlay = self.tab_request.as_ref().map(|(r, _)| {
+            let ui = self.lang.strings().ui;
+            let from = r
+                .from
+                .clone()
+                .unwrap_or_else(|| ui.tabreq_from_unknown.to_string());
+            let dir = tab_request_dir(&r.cwd);
+            let body = match &r.run {
+                Some(run) => lang::fill(
+                    ui.tabreq_body_run,
+                    &[
+                        ("from", from.as_str()),
+                        ("dir", dir.as_str()),
+                        ("run", run.as_str()),
+                    ],
+                ),
+                None => lang::fill(
+                    ui.tabreq_body,
+                    &[("from", from.as_str()), ("dir", dir.as_str())],
+                ),
+            };
+            let tint = th.accent;
+            let open_btn = div()
+                .px_3()
+                .py_1()
+                .rounded(sk.radius())
+                .border(sk.box_border(1.))
+                .border_color(tint)
+                .bg(tint.alpha(0.22))
+                .text_color(white().alpha(0.96))
+                .text_size(sk.text_px(12.))
+                .font_weight(gpui::FontWeight::BOLD)
+                .cursor_pointer()
+                .hover(|s| s.bg(tint.alpha(0.4)))
+                .child(ui.tabreq_btn_open)
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|ws, _: &MouseDownEvent, window, cx| {
+                        cx.stop_propagation();
+                        ws.answer_tab_request(true, window, cx);
+                    }),
+                );
+            let dismiss_btn = Self::bezel_btn(&sk, ui.dlg_cancel, false).on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|ws, _: &MouseDownEvent, window, cx| {
+                    cx.stop_propagation();
+                    ws.answer_tab_request(false, window, cx);
+                }),
+            );
+            let panel = Self::modal_panel(
+                &sk,
+                &th,
+                tint,
+                ("+", crate::lang::current().strings().parts.ctl_add),
+                ui.tabreq_title,
+                body,
+                ui.tabreq_hint,
+                dismiss_btn,
+                open_btn,
+                cx,
+            );
+            div()
+                .absolute()
+                .inset_0()
+                .on_children_prepainted(keep_panels_from_doc_grade)
+                .bg(hsla(0., 0., 0., 0.62))
+                .flex()
+                .items_center()
+                .justify_center()
+                // A click outside the card does nothing: dismissing a question
+                // by accident is as wrong as answering it by accident.
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|_, _: &MouseDownEvent, _w, cx| cx.stop_propagation()),
+                )
+                .child(panel)
+        });
+
         // ---- deleting a branch: the same promise the close dialog makes, with
         // the one difference that matters — this one is reversible, and says so,
         // because a warning that overstates what it is about to do trains people
@@ -41991,6 +42311,12 @@ impl Render for Workspace {
             // when the pane it reads does not hold the keyboard, and otherwise by
             // that pane, which has to hear the Esc (`escape_closes_the_reader`).
             .capture_key_down(cx.listener(|ws, ev: &KeyDownEvent, window, cx| {
+                // A tab request is a question from outside the window, and it
+                // owns the keyboard ahead of everything else while it is up.
+                if ws.tab_request_key(&ev.keystroke, window, cx) {
+                    cx.stop_propagation();
+                    return;
+                }
                 if ws.hotkey_capture_key(&ev.keystroke, cx) {
                     cx.stop_propagation();
                     return;
@@ -42204,7 +42530,11 @@ impl Render for Workspace {
                     .children(self.render_paint_outer(cx))
                     // a tube going dark rides over everything: it is drawn on
                     // space that no longer belongs to any pane
-                    .children(shutdown_ghosts),
+                    .children(shutdown_ghosts)
+                    // A tab request is drawn last of all because its keys are
+                    // read first of all (the head of the capture chain): what
+                    // owns the keyboard must be what is on top.
+                    .children(tab_request_overlay),
             );
         if BADGES_MOVING.swap(false, std::sync::atomic::Ordering::Relaxed) && !self.badge_timer {
             self.badge_timer = true;

@@ -711,6 +711,10 @@ mod tests {
                 "answer_copy",
                 "start_copy",
                 "grant_bypass",
+                // A tab request is asked over ctl and answered only in the
+                // window; a socket that could name the answer could say yes.
+                "answer_tab_request",
+                "tab_request_key",
             ] {
                 assert!(
                     !code.contains(forbidden),

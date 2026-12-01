@@ -152,6 +152,14 @@ one marked: **Let agents see this pane**, **Read-only to agents** and
   shared daemon or an unknown caller gets no exception. Operator rigs must launch
   their own window with `TD_MCP_SCRIPTED=1`; those windows retain off-limits and
   read-only selection and dispatch checks.
+- One verb asks instead of acting, so an ordinary window takes it: `ctl
+  request-tab --cwd <dir> [--run <cmd>] [--from <name>]`. It answers `queued`,
+  opens nothing, and puts a question on the window: *Folio asks to open a tab in
+  ~/Work/x that runs: claude*. Only a person's Enter (after the card has been up
+  for 600 ms) or click opens the tab, under UNFILED; Esc or Cancel drops it. One
+  question at a time, never replaced while it is up; the socket takes at most
+  one request a second, and after a dismissal the window takes none for ten. This is how a launcher on the desktop reaches a
+  live window without the fence opening for anyone.
 - The MCP gate is `threshing_floor::reach` for reading and
   `threshing_floor::may_write` for writing; the idea is Splinterm's per-pane
   grant, with TD's own shape.

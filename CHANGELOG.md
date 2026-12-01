@@ -7,6 +7,11 @@ reaches 1.0. Until then, `0.x` minor bumps may include breaking changes.
 
 ## [Unreleased]
 
+- **A launcher can ask your window for a tab.** `terminal-delight ctl
+  request-tab --cwd <dir> [--run <cmd>] [--from <name>]` puts a question on the
+  window, such as *Folio asks to open a tab in ~/Work/x that runs: claude*.
+  Enter or Open makes the tab under UNFILED; Esc drops it. Nothing opens without
+  your press, which is why an ordinary window takes it when it refuses `adopt`.
 - **Typing cannot approve a page an agent opens.** A page an agent opens over its
   pane writes no note and no CONCUR stamp from the keyboard until you press ↑, ↓,
   PgUp, PgDn, Home or End, or use the pointer on it. The strip under the page says
