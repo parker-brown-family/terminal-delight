@@ -170,3 +170,100 @@ fn every_surface_that_takes_typing_keeps_it_from_the_shell(cx: &mut gpui::TestAp
         broken.join("\n  ")
     );
 }
+
+/// A tab request has no text field, but it owns the keyboard all the same:
+/// it is a question from outside the window, and while it is up nothing a
+/// person types may reach the shell behind it, Enter least of all. Typed
+/// through the real window from a focused pane, as a person would.
+#[gpui::test]
+fn a_tab_request_keeps_typing_from_the_shell(cx: &mut gpui::TestAppContext) {
+    let _warp = crate::warp::WARP_SERIAL
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    cx.executor().allow_parking();
+    cx.update(|cx| {
+        theme::init_embedded(cx, theme::house_outer());
+        skin::init_embedded(cx);
+    });
+    let seed = session::PaneRestore {
+        program: Some(("/bin/sh".into(), vec!["-c".into(), "exec /bin/cat".into()])),
+        ..Default::default()
+    };
+    let window = {
+        let _fork = crate::testsync::forks_and_locks();
+        cx.open_window(size(px(1400.), px(900.)), |w, cx| {
+            Workspace::build(true, true, Some(seed), None, w, cx)
+        })
+    };
+    let ws = window.root(cx).unwrap();
+    let vcx = gpui::VisualTestContext::from_window(window.into(), cx).into_mut();
+    let pane = ws.read_with(vcx, |ws, _| ws.every_view()[0].clone());
+    vcx.update(|w, cx| ws.update(cx, |ws, cx| ws.focus_active(w, cx)));
+    redraw(vcx);
+    let screen_has = |vcx: &mut gpui::VisualTestContext, text: &str, tries: usize| {
+        for _ in 0..tries {
+            redraw(vcx);
+            if pane.read_with(vcx, |v, _| v.fixture_screen_text().contains(text)) {
+                return true;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        false
+    };
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    vcx.simulate_keystrokes("a b");
+    assert!(screen_has(vcx, "ab", 1000), "the terminal takes typing");
+    let tabs = ws.read_with(vcx, |ws, _| ws.tabs.len());
+
+    vcx.update(|_, cx| {
+        ws.update(cx, |ws, cx| {
+            ws.queue_tab_request(
+                ctl::TabRequestReq {
+                    from: Some("Folio".into()),
+                    cwd: "/tmp".into(),
+                    run: Some("echo opened".into()),
+                },
+                cx,
+            )
+        })
+    });
+    redraw(vcx);
+    vcx.simulate_keystrokes("q z x enter");
+    redraw(vcx);
+    assert!(
+        !screen_has(vcx, MARK, 40),
+        "{MARK:?} reached the shell behind a tab request"
+    );
+    assert!(
+        ws.read_with(vcx, |ws, _| ws.tab_request.is_some()),
+        "an Enter typed straight after the request appeared answered it"
+    );
+    assert_eq!(
+        ws.read_with(vcx, |ws, _| ws.tabs.len()),
+        tabs,
+        "nothing opened"
+    );
+    vcx.simulate_keystrokes("escape");
+    redraw(vcx);
+    assert!(
+        ws.read_with(vcx, |ws, _| ws.tab_request.is_none()),
+        "Esc dismissed it"
+    );
+    assert_eq!(
+        ws.read_with(vcx, |ws, _| ws.tabs.len()),
+        tabs,
+        "dismissing opened nothing"
+    );
+    vcx.simulate_keystrokes("c d");
+    assert!(
+        screen_has(vcx, "cd", 1000),
+        "with the request gone, the shell has its keys back"
+    );
+
+    let stops: Vec<_> = ws
+        .read_with(vcx, |ws, _| ws.every_view())
+        .into_iter()
+        .map(|p| p.read_with(vcx, |v, _| v.fixture_shutdown()))
+        .collect();
+    stops.into_iter().for_each(|s| s());
+}

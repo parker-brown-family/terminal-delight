@@ -92,6 +92,17 @@ expressible request that writes into a session already running. The socket itsel
 `0700` directory keyed to the owning pid, so the caller is already this user — and a process running
 as this user can execute commands without asking a terminal emulator to do it.
 
+**Since 2026-11-30, `ctl request-tab` reaches site #8 only through a person.** The fence refuses
+`adopt` on every live window, so a launcher outside the window asks instead: `request-tab
+{"cwd","run","from"}` travels `TabRequestReq` → `Workspace::queue_tab_request`, which only stores it
+and draws it as a question. The tab is made by `answer_tab_request` → `adopt_pane`, and the only
+callers of that are the card's own buttons and its Enter and Esc in the capture phase
+(`tab_request_key`), which `access::tests::no_agent_facing_surface_can_answer_an_ask` keeps out of
+`ctl.rs` and `mcp.rs`. What is shown is what runs: a payload with a control character or a command
+over 400 characters is refused, not tidied, a second request never replaces the one on screen, and
+Enter answers only after 600 ms, so a return already on its way to a shell cannot answer a question
+that appeared under it.
+
 **Corrected 2026-10-15: the socket also reaches an agent that is already running — through its
 bench.** `ctl bench say`, `ctl bench choose`, `ctl bench submit` and `ctl bench click` are the
 workbench's own gestures driven from outside (`click` presses whatever is under the point, pause and
