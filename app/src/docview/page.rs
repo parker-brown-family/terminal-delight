@@ -3773,15 +3773,23 @@ mod tests {
             assert_eq!(labels, ["01", "02", "03"], "the figure gets no pip");
             assert_eq!((p.reading_pips, p.reading_zones.len()), (3, 3));
             assert!(frame.list.is_none() && p.reading_cover.is_none());
-            // Every pip is inside the strip that opens the list, so the
-            // pointer cannot reach one without the list coming with it.
+            // Every pip is inside the strip that holds an open list, so the
+            // pointer crosses them from the rail to the list without it
+            // shutting; and outside the rail, so a pip alone does not open it.
             for (b, _) in &frame.pips {
                 assert!(f32::from(b.origin.x) >= 1200. - sections::EDGE, "{b:?}");
+                assert!(f32::from(b.origin.x) < 1200. - sections::OPEN_EDGE, "{b:?}");
             }
 
             // Mid-page: still shut.
             p.hover(Some(point(px(600.), px(450.))), cx);
             assert!(!p.reading_open);
+            // On a pip: lit, but the list stays shut, so whatever sits beside
+            // the pips (a note button, in a narrow pane) is still reachable.
+            let pip = frame.pips[0].0;
+            p.hover(Some(pip.center()), cx);
+            assert!(!p.reading_open);
+            assert_eq!(p.reading_hot, Some(0));
             // The right edge: open, with a row for every passage.
             p.hover(Some(point(px(1196.), px(450.))), cx);
             assert!(p.reading_open);
