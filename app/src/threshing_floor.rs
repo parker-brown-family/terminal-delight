@@ -796,6 +796,10 @@ fn ceiling(access: AgentAccess) -> Reach {
 /// capped by its position; no line, an unknown caller, or a rung word this
 /// build cannot read is hidden. `own` (the caller IS the target) skips the
 /// seat step so an agent never vanishes from its own census.
+///
+/// This is the LINE rule. What a census lists is [`census_reach`], which
+/// floors this at seen: no line hides what a line would read, never that the
+/// pane is there.
 pub fn reach(
     cfg: &McpConfig,
     chart: &Chart,
@@ -824,6 +828,41 @@ pub fn reach(
     match direct.into_iter().chain(via_org).max() {
         Some(rung) => Reach::from(rung).min(ceiling(target.access)),
         None => Reach::Hidden,
+    }
+}
+
+/// How far `caller` reaches `target` in the window's census: [`reach`], with
+/// one floor. Every pane the window shows and a person has not put off-limits
+/// is at least seen, seated or not, line or no line, known caller or not.
+///
+/// The Floor's lines decide what an agent may read, ask and prompt. They do
+/// not decide whether a pane exists. Parker, 2026-12-02, after the Halo
+/// Integrity Stage 0 agent, started by a team, vanished from every other
+/// agent's census while its menu said "Let agents see this pane": *"team
+/// members cannot vanish ... this software is built for a person, it is not
+/// built for agents ... if a person does a census, they can't have missing
+/// agents. And considering that a person would do a census through an agent,
+/// that agent would have to be able to gain visibility of all agents."*
+///
+/// Keep [`reach`] for anything that asks which lines run where (roles,
+/// `floor_position`'s lines out): this floor is a census, not a line.
+pub fn census_reach(
+    cfg: &McpConfig,
+    chart: &Chart,
+    orgs: &Orgs,
+    caller: Option<&Party>,
+    target: &Party,
+    own: bool,
+) -> Reach {
+    let r = reach(cfg, chart, orgs, caller, target, own);
+    if r == Reach::Hidden
+        && cfg.enabled
+        && !target.access.is_off_limits()
+        && policy_admits(cfg, target.is_agent)
+    {
+        Reach::Seen
+    } else {
+        r
     }
 }
 
@@ -2162,6 +2201,76 @@ mod tests {
             reach(&on(), &chart, &Orgs::default(), None, &target, false),
             Reach::Hidden,
             "an unknown caller"
+        );
+    }
+
+    /// Team members cannot vanish (Parker, 2026-12-02): the census lists a
+    /// seated pane to every caller, seated, unseated or unknown, line or no
+    /// line, and lists nothing more than that. A person's off-limits still
+    /// hides, and the line rule underneath is untouched.
+    ///
+    /// Mutation-tested: dropping the floor, or lifting it to `Read`, fails this.
+    #[test]
+    fn the_census_lists_a_seated_pane_with_no_line_and_reads_nothing() {
+        let chart = Chart::default();
+        let target = agent(Some(2), AgentAccess::Open);
+        let seated = agent(Some(1), AgentAccess::Open);
+        let unseated = agent(None, AgentAccess::Open);
+        for caller in [Some(&seated), Some(&unseated), None] {
+            let r = census_reach(&on(), &chart, &Orgs::default(), caller, &target, false);
+            assert_eq!(r, Reach::Seen, "listed, for caller {caller:?}");
+            assert!(!may_write(&on(), r, &target, false), "seen is not written");
+            assert_eq!(
+                reach(&on(), &chart, &Orgs::default(), caller, &target, false),
+                Reach::Hidden,
+                "the line rule itself is unchanged"
+            );
+        }
+        let read_only = agent(Some(2), AgentAccess::ReadOnly);
+        assert_eq!(
+            census_reach(
+                &on(),
+                &chart,
+                &Orgs::default(),
+                Some(&seated),
+                &read_only,
+                false
+            ),
+            Reach::Seen
+        );
+        let off = agent(Some(2), AgentAccess::OffLimits);
+        assert_eq!(
+            census_reach(&on(), &chart, &Orgs::default(), Some(&seated), &off, false),
+            Reach::Hidden,
+            "a person's off-limits still hides"
+        );
+        let mut off_cfg = on();
+        off_cfg.enabled = false;
+        assert_eq!(
+            census_reach(
+                &off_cfg,
+                &chart,
+                &Orgs::default(),
+                Some(&seated),
+                &target,
+                false
+            ),
+            Reach::Hidden,
+            "MCP off shows nothing"
+        );
+        let mut line_chart = Chart::default();
+        line(&mut line_chart, 1, 2, Rung::Ask);
+        assert_eq!(
+            census_reach(
+                &on(),
+                &line_chart,
+                &Orgs::default(),
+                Some(&seated),
+                &target,
+                false
+            ),
+            Reach::Ask,
+            "a line above the floor keeps its rung"
         );
     }
 
