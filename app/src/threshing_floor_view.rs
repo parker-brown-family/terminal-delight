@@ -11000,9 +11000,9 @@ mod tests {
             "{seen:?}"
         );
         assert_eq!(
-            reach_of(stranger_pid, &seen),
-            None,
-            "an agent the lead has no line to is not in its census: {seen:?}"
+            reach_of(stranger_pid, &seen).as_deref(),
+            Some("seen"),
+            "an agent the lead has no line to is listed and nothing more: {seen:?}"
         );
         assert!(matches!(prompt(worker_pid, cx), mcp::AskReply::Refused(_)));
         assert!(matches!(

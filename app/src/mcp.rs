@@ -1036,9 +1036,26 @@ impl Snapshot {
         self.caller.as_ref().and_then(|c| c.pane)
     }
 
-    /// How far the caller reaches `p`. An unknown caller is no seat: it still
-    /// reads a pane nobody seated, and reaches no seated pane at all.
+    /// How far the caller reaches `p`, census included: a pane the window
+    /// shows and a person has not put off-limits is always at least seen, so
+    /// no agent vanishes from another's census for want of a line
+    /// (`threshing_floor::census_reach`). Reading, asking and prompting still
+    /// need a line to a seated pane; an unknown caller reads only unseated ones.
     fn reach_of(&self, p: &PaneInfo) -> crate::threshing_floor::Reach {
+        let caller = self.caller_info().map(PaneInfo::party);
+        crate::threshing_floor::census_reach(
+            &self.config,
+            &self.chart,
+            &self.orgs,
+            caller.as_ref(),
+            &p.party(),
+            self.is_callers(p.pid),
+        )
+    }
+
+    /// How far a drawn line from the caller reaches `p`, with no census floor:
+    /// for questions about which lines run where.
+    fn line_reach_of(&self, p: &PaneInfo) -> crate::threshing_floor::Reach {
         let caller = self.caller_info().map(PaneInfo::party);
         crate::threshing_floor::reach(
             &self.config,
@@ -1087,6 +1104,12 @@ impl Snapshot {
         }
         if reach == crate::threshing_floor::Reach::Hidden {
             Err(format!("no pane with pid {pid}"))
+        } else if reach < crate::threshing_floor::Reach::Read {
+            // Listed by the census, with no line that reads it.
+            Err(format!(
+                "pane {pid} takes no writes from here — you can see it, but no line on \
+                 the Threshing Floor runs from you to it; only a person draws one"
+            ))
         } else {
             Err(format!(
                 "pane {pid} takes no writes from here — it is read-only to you; \
@@ -2927,7 +2950,7 @@ fn floor_position(snap: &Snapshot) -> Value {
     // by any line, so it is not one of these.
     let out: Vec<(&PaneInfo, Reach)> = others()
         .filter(|p| p.seat.is_some())
-        .map(|p| (p, snap.reach_of(p)))
+        .map(|p| (p, snap.line_reach_of(p)))
         .filter(|(_, r)| *r >= Reach::Seen)
         .collect();
     let mine = me.party();
@@ -6348,16 +6371,17 @@ mod tests {
         };
         assert_eq!(pairs("lines_out"), vec![(300, "ask".into(), true)]);
         // The coordinator reaches the caller at prompt, and the caller has no
-        // line to it, so it is not in the caller's census.
-        assert_eq!(pairs("lines_in"), vec![(200, "prompt".into(), false)]);
+        // line back: it is still in the caller's census (team members cannot
+        // vanish), and the caller's role still counts no line out to it.
+        assert_eq!(pairs("lines_in"), vec![(200, "prompt".into(), true)]);
         let text = r["content"][0]["text"].as_str().unwrap();
         assert!(text.contains("prompt pid 200"), "{text}");
         assert!(
             !r.to_string().contains("secret-title"),
             "a title leaked: {r}"
         );
-        // A pane the caller cannot see is not even said to be an agent.
-        assert!(data["lines_in"][0]["agent"].is_null(), "{r}");
+        // The census lists every pane, so a line in names what it comes from.
+        assert_eq!(data["lines_in"][0]["agent"], true, "{r}");
         assert_eq!(data["lines_out"][0]["agent"], true);
 
         // A read-only mark on the caller caps the coordinator's reach at ask.
@@ -6403,14 +6427,16 @@ mod tests {
         assert_eq!(call(&s, "floor_position", json!({}))["isError"], true);
     }
 
-    /// A seated pane is reachable only along a line from the caller: absent
-    /// from the census, grep, the event tail and appearance reads without one,
-    /// present along one, and a pane nobody seated behaves exactly as before.
+    /// A seated pane is read only along a line from the caller: listed by the
+    /// census without one (team members cannot vanish, Parker 2026-12-02), but
+    /// absent from grep, the event tail and appearance reads, present in them
+    /// along a read line, and a pane nobody seated behaves exactly as before.
     /// The agent inside a seated pane still finds itself.
     ///
-    /// Mutation-tested: a seated target with no line read as `Read` fails this.
+    /// Mutation-tested: a seated target with no line read as `Read` fails this,
+    /// and so does one left out of the census.
     #[test]
-    fn a_seated_pane_is_hidden_from_every_reading_verb_without_a_line() {
+    fn a_seated_pane_is_listed_but_unread_without_a_line() {
         use crate::threshing_floor::{Chart, Reach, Rung, SeatId};
         let mut me = agent_pane(100, true);
         me.seat = Some(SeatId(1));
@@ -6470,7 +6496,15 @@ mod tests {
                 .contains("\"grade\"")
         };
 
-        assert_eq!(listed(&s), vec![(100, "read".into()), (300, "read".into())]);
+        assert_eq!(
+            listed(&s),
+            vec![
+                (100, "read".into()),
+                (200, "seen".into()),
+                (300, "read".into())
+            ],
+            "no line still lists the pane: team members cannot vanish"
+        );
         assert_eq!(grepped(&s), vec![100, 300]);
         assert!(!tails(&s), "no line, no tail");
         assert!(!reads_look(&s), "no line, no appearance");
@@ -6502,9 +6536,14 @@ mod tests {
         s.caller = None;
         assert_eq!(
             listed(&s),
-            vec![(300, "read".into())],
-            "an unknown caller reaches no seat"
+            vec![
+                (100, "seen".into()),
+                (200, "seen".into()),
+                (300, "read".into())
+            ],
+            "an unknown caller sees every seat and reads none"
         );
+        assert_eq!(grepped(&s), vec![300], "an unknown caller reads no seat");
     }
 
     /// The writing twin of the reading test above: with writes ON, a seated pane
@@ -6564,7 +6603,9 @@ mod tests {
             ]
         };
 
-        // Seated pane 200, no line: every write verb refuses, as if 200 weren't here.
+        // Seated pane 200, no line: every write verb refuses. The census lists
+        // 200 (team members cannot vanish), so the refusal names the missing
+        // line rather than pretending the pane is absent.
         for (name, args) in verbs(200) {
             let r = run(&s, name, args);
             assert_eq!(
@@ -6575,8 +6616,8 @@ mod tests {
                 r["content"][0]["text"]
                     .as_str()
                     .unwrap()
-                    .contains("no pane with pid 200"),
-                "{name}: a fenced pane must look absent, got {}",
+                    .contains("no line on the Threshing Floor runs from you to it"),
+                "{name}: a pane with no line names the missing line, got {}",
                 r["content"][0]["text"]
             );
         }
