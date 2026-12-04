@@ -3078,6 +3078,18 @@ pub struct TerminalView {
     /// down by the window from the transcript vitals it already reads for the
     /// Threshing Floor. `None` until a transcript has named the model.
     pub(crate) model_label: Option<String>,
+    /// The cache clock's reading of this pane's conversation, handed down by
+    /// the window from the same vitals as [`Self::model_label`]: when its prompt
+    /// cache goes cold and how many tokens it holds. `None` until a transcript
+    /// has been read; a reading may itself be unmeasured.
+    pub(crate) cache: Option<crate::cacheclock::Reading>,
+    /// Keep warm, when a person has switched it on for this pane: see
+    /// `keepwarm.rs`. Set only by a person's click in this pane's own menu, and
+    /// by a restore of what a person set. No socket or MCP verb reaches it.
+    pub(crate) keep_warm: Option<crate::keepwarm::KeepWarm>,
+    /// Why keep-warm last stopped on its own, for the menu to say until it is
+    /// switched on again.
+    pub(crate) keep_warm_note: Option<String>,
     /// This pane's seat in the Threshing Floor, once a person seats it. Saved with
     /// the leaf so it outlives the pane's number (see `threshing_floor::SeatId`).
     pub seat: Option<crate::threshing_floor::SeatId>,
@@ -3235,6 +3247,9 @@ pub struct TerminalView {
     read_history: RefCell<Option<crate::readrows::ReadHistory<ReadStyle>>>,
     /// Right-click context menu (Copy / Paste / Open link) anchor, window-space.
     ctx_menu: Option<gpui::Point<Pixels>>,
+    /// The context menu was opened from the header's cache chip, so it shows
+    /// only the keep-warm block, with the cache's detail.
+    ctx_menu_warm: bool,
     /// An agent in this pane finished and nobody has looked yet: the ping has
     /// played, the tab wears its 🔔 badge and the header reads "● done" until
     /// the focus-in edge acknowledges it ([`Self::ack_bell`]).
@@ -3771,7 +3786,21 @@ impl gpui::EventEmitter<OffLimitsChanged> for TerminalView {}
 /// The workspace decides whether a known shell prompt can receive the command
 /// or the launch needs a new tab; the entry point never writes to the PTY.
 pub struct OpenAgentLauncher;
+/// A person switched keep warm on or off, or changed its length: the window
+/// saves it with the rest store and arms its clock.
+pub struct KeepWarmChanged;
+
+/// How the header's cache chip is coloured: from the theme's own palette, so a
+/// cold cache reads as a state (blue), never as a fault.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CacheTone {
+    Warm,
+    Kept,
+    Cold,
+    Unmeasured,
+}
 impl gpui::EventEmitter<OpenAgentLauncher> for TerminalView {}
+impl gpui::EventEmitter<KeepWarmChanged> for TerminalView {}
 
 /// A key or a click on an asleep pane: bring its agent back.
 pub struct WakeAsleep;
@@ -5873,6 +5902,9 @@ impl TerminalView {
             team_member: false,
             agent_access: crate::threshing_floor::AgentAccess::Open,
             model_label: None,
+            cache: None,
+            keep_warm: None,
+            keep_warm_note: None,
             seat: None,
             mark: None,
             scroll_mode: false,
@@ -5916,6 +5948,7 @@ impl TerminalView {
             },
             appearance: PaneTheme::default(),
             ctx_menu: None,
+            ctx_menu_warm: false,
             bell: false,
             person_key_ms: std::cell::Cell::new(None),
             draft_images: RefCell::default(),
@@ -7808,6 +7841,293 @@ impl TerminalView {
             Some(model) => std::borrow::Cow::Owned(model),
             None => self.mode.label_i18n(),
         }
+    }
+
+    /// Whether Claude Code runs here: the only program the cache clock reads.
+    pub(crate) fn runs_claude(&self) -> bool {
+        matches!(self.mode, PaneMode::Claude)
+    }
+
+    /// What keep-warm needs to know of this pane.
+    pub(crate) fn warm_facts(&self) -> crate::keepwarm::Facts {
+        crate::keepwarm::Facts {
+            claude: self.runs_claude(),
+            asleep: self.rest.dormancy.asleep().is_some(),
+            takes_writes: self.agent_access.takes_writes(),
+        }
+    }
+
+    /// The cache chip on the left of the header: a glyph, the time, and the
+    /// conversation's size in tokens, with the colour it is drawn in. `None`
+    /// on a pane the clock does not read, or before anything was read.
+    /// Kept warm `♨ 7h52m · Ŧ199k`, warm `◔ 42m · Ŧ83k`, cold `◌ cold · Ŧ321k`,
+    /// and a size alone when the cache's lifetime could not be read.
+    pub(crate) fn cache_chip(&self, now_ms: u64) -> Option<(String, CacheTone)> {
+        use crate::cacheclock::{tokens, State};
+        if !self.runs_claude() {
+            return None;
+        }
+        let reading = self.cache.as_ref()?;
+        let size = reading.holds().map(tokens);
+        if let Some(kw) = &self.keep_warm {
+            let left = crate::cacheclock::span(kw.left_ms(now_ms));
+            return Some((
+                match size {
+                    Some(s) => format!("\u{2668} {left} \u{b7} {s}"),
+                    None => format!("\u{2668} {left}"),
+                },
+                CacheTone::Kept,
+            ));
+        }
+        let size = size?;
+        Some(match reading.state(now_ms) {
+            State::Warm { left_ms } => (
+                format!(
+                    "\u{25d4} {} \u{b7} {size}",
+                    crate::cacheclock::span(left_ms)
+                ),
+                CacheTone::Warm,
+            ),
+            State::Cold { .. } => (
+                format!(
+                    "\u{25cc} {} \u{b7} {size}",
+                    crate::lang::current().strings().warm.chip_cold
+                ),
+                CacheTone::Cold,
+            ),
+            State::Unmeasured => (size, CacheTone::Unmeasured),
+        })
+    }
+
+    /// A person's choice in the keep-warm rows: on for `hours`, or off. Only a
+    /// person's click reaches this (see [`Self::keep_warm`]). Switching on
+    /// where [`crate::keepwarm::may_start`] refuses changes nothing; the menu
+    /// shows the refusal instead of the lengths.
+    pub(crate) fn set_keep_warm(&mut self, hours: Option<u64>, cx: &mut Context<Self>) {
+        let now = crate::prompt::now_ms();
+        match hours {
+            Some(h) => {
+                let reading = self.cache.clone().unwrap_or_default();
+                if crate::keepwarm::may_start(self.warm_facts(), &reading).is_ok() {
+                    // A new length keeps the proofs so far; the clock restarts.
+                    let proved = self.keep_warm.as_ref().map_or(0, |k| k.proved);
+                    let last = self.keep_warm.as_ref().and_then(|k| k.last_proved_ms);
+                    let ping = self.keep_warm.as_ref().and_then(|k| k.ping);
+                    let mut kw = crate::keepwarm::KeepWarm::new(now, h);
+                    kw.proved = proved;
+                    kw.last_proved_ms = last;
+                    kw.ping = ping;
+                    self.keep_warm = Some(kw);
+                    self.keep_warm_note = None;
+                    cx.emit(KeepWarmChanged);
+                }
+            }
+            None => {
+                if self.keep_warm.take().is_some() {
+                    cx.emit(KeepWarmChanged);
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    /// The keep-warm rows of this pane's menu: the cache's detail when the
+    /// header chip opened it (`detail`), then the switch. Off, a pane that may
+    /// start shows the five lengths; on, the time left, the lengths (to
+    /// change it) and a row that stops it; a pane that may not start says why.
+    /// Every row here is a person's click; nothing else reaches the switch.
+    fn keep_warm_rows(
+        &self,
+        detail: bool,
+        (acc, txt, faint): (gpui::Hsla, gpui::Hsla, gpui::Hsla),
+        cx: &mut Context<Self>,
+    ) -> Vec<gpui::AnyElement> {
+        let w = crate::lang::current().strings().warm;
+        let now = crate::prompt::now_ms();
+        let mut rows: Vec<gpui::AnyElement> = Vec::new();
+        let dim = |text: String| {
+            div()
+                .px(px(13.))
+                .py(px(2.))
+                .text_size(px(12.))
+                .text_color(faint)
+                .child(text)
+                .into_any_element()
+        };
+        if detail {
+            for line in self.cache_detail(now) {
+                rows.push(dim(line));
+            }
+            rows.push(
+                div()
+                    .my(px(3.))
+                    .h(px(1.))
+                    .bg(faint.alpha(0.35))
+                    .into_any_element(),
+            );
+        }
+        let reading = self.cache.clone().unwrap_or_default();
+        let chips = |current: Option<u64>, cx: &mut Context<Self>| {
+            div()
+                .id("ctx-keep-warm-lengths")
+                .flex()
+                .flex_row()
+                .flex_wrap()
+                .gap(px(6.))
+                .px(px(13.))
+                .pl(px(26.))
+                .py(px(4.))
+                .children(crate::keepwarm::HOURS.iter().map(|&h| {
+                    let on = current == Some(h);
+                    div()
+                        .id(gpui::SharedString::from(format!("ctx-keep-warm-{h}h")))
+                        .debug_selector(move || format!("ctx-keep-warm-{h}h"))
+                        .px(px(7.))
+                        .rounded(px(3.))
+                        .border_1()
+                        .border_color(acc.alpha(0.6))
+                        .when(on, |d| d.bg(acc.alpha(0.35)))
+                        .text_color(txt)
+                        .cursor_pointer()
+                        .hover(move |s| s.bg(acc.alpha(0.22)))
+                        .child(format!("{h} h"))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |v, _, _, cx| {
+                                cx.stop_propagation();
+                                v.ctx_menu = None;
+                                v.set_keep_warm(Some(h), cx);
+                            }),
+                        )
+                }))
+                .into_any_element()
+        };
+        if let Some(kw) = &self.keep_warm {
+            rows.push(
+                div()
+                    .id("ctx-keep-warm-on")
+                    .debug_selector(|| "ctx-keep-warm-on".into())
+                    .px(px(13.))
+                    .py(px(5.))
+                    .text_color(txt)
+                    .child(format!(
+                        "\u{25cf} {}",
+                        w.row_on
+                            .replace("{left}", &crate::cacheclock::span(kw.left_ms(now)))
+                    ))
+                    .into_any_element(),
+            );
+            rows.push(chips(Some(kw.hours), cx));
+            rows.push(
+                div()
+                    .id("ctx-keep-warm-stop")
+                    .debug_selector(|| "ctx-keep-warm-stop".into())
+                    .px(px(13.))
+                    .py(px(5.))
+                    .cursor_pointer()
+                    .text_color(txt)
+                    .hover(move |s| s.bg(acc.alpha(0.22)))
+                    .child(w.stop.to_string())
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|v, _, _, cx| {
+                            cx.stop_propagation();
+                            v.ctx_menu = None;
+                            v.set_keep_warm(None, cx);
+                        }),
+                    )
+                    .into_any_element(),
+            );
+            return rows;
+        }
+        match crate::keepwarm::may_start(self.warm_facts(), &reading) {
+            Ok(()) => {
+                rows.push(
+                    div()
+                        .id("ctx-keep-warm")
+                        .debug_selector(|| "ctx-keep-warm".into())
+                        .px(px(13.))
+                        .py(px(5.))
+                        .text_color(txt)
+                        .child(format!("\u{25cb} {}", w.row_for))
+                        .into_any_element(),
+                );
+                rows.push(chips(None, cx));
+                if matches!(reading.state(now), crate::cacheclock::State::Cold { .. }) {
+                    rows.push(dim(w.armed.to_string()));
+                }
+            }
+            Err(why) => {
+                rows.push(
+                    div()
+                        .id("ctx-keep-warm")
+                        .debug_selector(|| "ctx-keep-warm".into())
+                        .px(px(13.))
+                        .py(px(5.))
+                        .text_color(faint)
+                        .child(format!("\u{25cb} {}", w.row))
+                        .into_any_element(),
+                );
+                use crate::keepwarm::Refusal;
+                rows.push(dim(match why {
+                    Refusal::NotClaude => w.no_claude,
+                    Refusal::Asleep => w.no_asleep,
+                    Refusal::Closed => w.no_closed,
+                    Refusal::Unmeasured => w.no_reading,
+                    Refusal::FiveMinutes => w.no_five,
+                }
+                .to_string()));
+            }
+        }
+        if let Some(note) = &self.keep_warm_note {
+            rows.push(dim(note.clone()));
+        }
+        rows
+    }
+
+    /// The cache's detail, one line each, for the menu the chip opens.
+    fn cache_detail(&self, now_ms: u64) -> Vec<String> {
+        use crate::cacheclock::{tokens, Life, State};
+        let w = crate::lang::current().strings().warm;
+        let mut out = Vec::new();
+        let Some(r) = self.cache.as_ref() else {
+            out.push(w.unmeasured.to_string());
+            return out;
+        };
+        match r.state(now_ms) {
+            State::Warm { left_ms } => {
+                out.push(w.warm.replace("{left}", &crate::cacheclock::span(left_ms)))
+            }
+            State::Cold { since_ms } => {
+                out.push(w.cold.replace("{time}", &crate::keepwarm::hm(since_ms)))
+            }
+            State::Unmeasured => out.push(w.unmeasured.to_string()),
+        }
+        if let Some(n) = r.holds() {
+            out.push(w.holds.replace("{tokens}", &tokens(n)));
+            if matches!(r.state(now_ms), State::Cold { .. }) {
+                out.push(w.wake.replace("{tokens}", &tokens(n)));
+            }
+        }
+        match r.life {
+            Some(Life::Hour) => out.push(w.life_hour.to_string()),
+            Some(Life::FiveMinutes) => out.push(w.life_five.to_string()),
+            None => {}
+        }
+        if let Some(kw) = &self.keep_warm {
+            if kw.proved > 0 {
+                out.push(
+                    w.proved.replace("{n}", &kw.proved.to_string()).replace(
+                        "{time}",
+                        &kw.last_proved_ms
+                            .map_or_else(String::new, crate::keepwarm::hm),
+                    ),
+                );
+            } else if matches!(r.state(now_ms), State::Cold { .. }) {
+                out.push(w.armed.to_string());
+            }
+        }
+        out
     }
 
     /// The title on this pane's own header: the name a person gave it, else,
@@ -10102,6 +10422,7 @@ impl TerminalView {
         // right-click → copy/paste context menu at the cursor
         if ev.button == MouseButton::Right {
             self.ctx_menu = Some(ev.position);
+            self.ctx_menu_warm = false;
             cx.notify();
             return;
         }
@@ -12023,6 +12344,17 @@ impl Render for TerminalView {
                 .font_family(ff)
                 .shadow_md()
                 .map(|d| menu_skin.finish(d));
+            // Opened from the header's cache chip: keep warm alone, with the
+            // cache's detail above it.
+            if self.ctx_menu_warm {
+                let rows = self.keep_warm_rows(true, (acc, txt, faint), cx);
+                return deferred(
+                    anchored()
+                        .position(pos)
+                        .snap_to_window()
+                        .child(menu.min_w(px(240.)).children(rows)),
+                );
+            }
             if let (None, Some(open)) = (&link, side.clone()) {
                 // A `path:line` the link reader does not take still opens in
                 // the flyout, and that is the only row it has.
@@ -12256,6 +12588,13 @@ impl Render for TerminalView {
                         }),
                     ))
                 });
+            // Keep warm, for a Claude pane: see `keepwarm.rs`. Default off.
+            if self.runs_claude() {
+                let rows = self.keep_warm_rows(false, (acc, txt, faint), cx);
+                menu = menu
+                    .child(div().my(px(3.)).h(px(1.)).bg(faint.alpha(0.35)))
+                    .children(rows);
+            }
             deferred(anchored().position(pos).snap_to_window().child(menu))
         });
         // PAINT mode — the wall-wide palette overlay (raised by `terminal-delight
@@ -13493,6 +13832,41 @@ impl Render for TerminalView {
                     // ▸: one lead mark, not two. Unfocused panes keep the ▸, so
                     // the chevron says which pane has the keyboard.
                     .children(focused_now.then(|| sk.chevron("»")).flatten())
+                    // The cache clock, on the left where the eye starts: warm
+                    // and for how long, kept warm, or cold, with the size of
+                    // the conversation in tokens. A click opens keep warm.
+                    .children(
+                        self.cache_chip(crate::prompt::now_ms())
+                            .map(|(text, tone)| {
+                                let ink = match tone {
+                                    CacheTone::Warm => th.ansi[2],
+                                    CacheTone::Kept => th.ansi[3],
+                                    CacheTone::Cold => th.ansi[4],
+                                    CacheTone::Unmeasured => th.faint,
+                                };
+                                div()
+                                    .id("pane-cache")
+                                    .debug_selector(|| "pane-cache".into())
+                                    .flex_none()
+                                    .px(px(5. * scale))
+                                    .rounded(sk.rad(4.))
+                                    .border(sk.box_border(1.))
+                                    .border_color(ink.alpha(0.6))
+                                    .text_color(ink)
+                                    .text_size(sk.text_px(10. * scale))
+                                    .cursor_pointer()
+                                    .child(text)
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(|view, ev: &MouseDownEvent, _w, cx| {
+                                            cx.stop_propagation();
+                                            view.ctx_menu = Some(ev.position);
+                                            view.ctx_menu_warm = true;
+                                            cx.notify();
+                                        }),
+                                    )
+                            }),
+                    )
                     .child(if !ui_mode || minimal_header {
                         // Minimal furniture puts the model in its own slot.
                         label.clone()

@@ -221,12 +221,58 @@ pub struct PaneInfo {
     /// that is not an agent, never "awake".
     #[serde(default)]
     pub dormancy: Option<Dormancy>,
+    /// A Claude agent's prompt cache, read from its transcript: warm or cold,
+    /// its lifetime, the tokens a cold message writes again, and keep warm.
+    /// A coordinator reads a cold thread from outside rather than waking it.
+    /// `None` (absent) for a pane the clock does not read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache: Option<CacheReport>,
     /// The pane's *effective* grade — what it actually renders with (its own
     /// override, else the inherited outer) — in the config API's percentages
     /// and explicit milliseconds. `#[serde(skip)]` so `list_panes` stays an
     /// identity-only listing; `get_pane_config` serialises it explicitly.
     #[serde(skip)]
     pub grade: GradeReport,
+}
+
+/// A pane's prompt cache, for `list_panes`. Every field that could not be
+/// read is null, never zero: `state` says `unmeasured` when the lifetime is
+/// unknown, and `holds_tokens` is null before a call reported its size.
+#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub struct CacheReport {
+    /// `warm`, `cold` or `unmeasured`.
+    pub state: String,
+    /// `1h` or `5m`; null when unknown.
+    pub life: Option<String>,
+    /// The tokens the conversation holds: what its next message re-sends, and
+    /// what it writes again if the cache is cold.
+    pub holds_tokens: Option<u64>,
+    /// When the cache goes or went cold, in Unix milliseconds.
+    pub cold_at_ms: Option<u64>,
+    /// Until when a person is keeping it warm; null when they are not.
+    pub keep_warm_until_ms: Option<u64>,
+}
+
+impl CacheReport {
+    pub fn of(
+        reading: &crate::cacheclock::Reading,
+        keep_warm: Option<&crate::keepwarm::KeepWarm>,
+        now_ms: u64,
+    ) -> Self {
+        use crate::cacheclock::State;
+        Self {
+            state: match reading.state(now_ms) {
+                State::Warm { .. } => "warm",
+                State::Cold { .. } => "cold",
+                State::Unmeasured => "unmeasured",
+            }
+            .to_string(),
+            life: reading.life.map(|l| l.word().to_string()),
+            holds_tokens: reading.holds(),
+            cold_at_ms: reading.cold_at_ms(),
+            keep_warm_until_ms: keep_warm.map(|k| k.until_ms),
+        }
+    }
 }
 
 /// How an answer refers to a pane in its sentence: by name, the way a person
@@ -5641,6 +5687,7 @@ mod tests {
             name: None,
             agent: None,
             dormancy: None,
+            cache: None,
             grade: GradeReport::default(),
         }
     }
@@ -9522,6 +9569,7 @@ mod tests {
             name: None,
             agent: None,
             dormancy: None,
+            cache: None,
             grade: GradeReport::default(),
         };
         let hidden_agent = agent_pane(8, false);

@@ -333,6 +333,10 @@ pub struct Look {
     pub focused: bool,
     /// The person pinned this pane awake.
     pub keep_awake: bool,
+    /// The person is keeping this pane's cache warm (`keepwarm.rs`). It may
+    /// rest between pings, since a ping wakes it, but never sleep: a woken
+    /// sleeper is a new process whose first call may not find the old cache.
+    pub kept_warm: bool,
     /// Since the person last typed, clicked or focused this pane.
     pub since_touch: Option<Duration>,
     /// Since the pane last printed anything.
@@ -392,6 +396,8 @@ pub enum Refusal {
     NoConversation,
     /// Sleep only: the launch line cannot be rebuilt exactly.
     LaunchLine(String),
+    /// Sleep only: the person is keeping this pane's cache warm.
+    KeptWarm,
 }
 
 /// The kinds of refusal a person is shown, counted on the Agents page.
@@ -416,7 +422,7 @@ impl Refusal {
         Some(match self {
             Refusal::Off => RefusalClass::Off,
             Refusal::Focused | Refusal::Touched => RefusalClass::Touched,
-            Refusal::KeptAwake => RefusalClass::KeptAwake,
+            Refusal::KeptAwake | Refusal::KeptWarm => RefusalClass::KeptAwake,
             Refusal::Printing
             | Refusal::AgentBusy(_)
             | Refusal::WakeupPending
@@ -511,6 +517,9 @@ pub fn may_sleep(
         Some(Agent::Codex) if look.owns_helpers == Some(true) => {}
         Some(Agent::Codex) => return Err(Refusal::CodexKeepsItsHelpers),
         None => return Err(Refusal::NotAnAgent),
+    }
+    if look.kept_warm {
+        return Err(Refusal::KeptWarm);
     }
     if rested < t.sleep_after_rest {
         return Err(Refusal::NotRestedLongEnough);
@@ -1632,6 +1641,26 @@ mod tests {
         let mut l = idle_claude();
         l.enabled = false;
         assert_eq!(may_rest(&l, &t), Err(Refusal::Off));
+    }
+
+    #[test]
+    fn a_pane_kept_warm_rests_between_pings_but_never_sleeps() {
+        let t = Thresholds::default();
+        let wake: Result<Vec<String>, String> = Ok(vec!["claude".into()]);
+        let mut l = idle_claude();
+        l.kept_warm = true;
+        // Rest is a freeze the ping thaws, so it stays allowed.
+        assert_eq!(may_rest(&l, &t), Ok(()));
+        assert_eq!(
+            may_sleep(&l, Duration::from_secs(24 * 3600), &t, &wake),
+            Err(Refusal::KeptWarm)
+        );
+        assert_eq!(Refusal::KeptWarm.class(), Some(RefusalClass::KeptAwake));
+        l.kept_warm = false;
+        assert_eq!(
+            may_sleep(&l, Duration::from_secs(24 * 3600), &t, &wake),
+            Ok(())
+        );
     }
 
     #[test]

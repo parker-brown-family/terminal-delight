@@ -722,6 +722,11 @@ pub struct Store {
     pub asleep: std::collections::BTreeMap<String, Asleep>,
     #[serde(default)]
     pub keep_awake: std::collections::BTreeSet<u64>,
+    /// Keep warm, by pane: what a person chose and until when (`keepwarm.rs`).
+    /// Kept so a window swap does not end it; a window of an older build
+    /// ignores the table, and so does nothing to the pane.
+    #[serde(default)]
+    pub keep_warm: std::collections::BTreeMap<String, crate::keepwarm::KeepWarm>,
     /// Wakes, oldest first: an agent's old shell pid and the one it woke
     /// behind. Kept so a window swap does not forget them, and an MCP caller
     /// holding an old pid is still told where the agent went; read by a person

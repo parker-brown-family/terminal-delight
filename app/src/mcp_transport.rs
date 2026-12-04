@@ -677,6 +677,7 @@ mod tests {
                 name: None,
                 agent: None,
                 dormancy: None,
+                cache: None,
                 grade: mcp::GradeReport::default(),
             }],
             outer_grade: mcp::GradeReport::default(),
