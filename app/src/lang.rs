@@ -21,6 +21,7 @@ mod help;
 mod parts;
 mod settings;
 mod team;
+mod warm;
 pub use chrome::Chrome;
 pub use coord::Coord;
 pub use entry::Entry;
@@ -30,6 +31,7 @@ pub use help::Help;
 pub use parts::Parts;
 pub use settings::Settings;
 pub use team::Team;
+pub use warm::Warm;
 
 /// A UI language. Serialised lowercase into `state.toml` (`lang = "zh"`); an
 /// unknown value falls back to English so old/foreign files always load.
@@ -482,6 +484,8 @@ pub struct Strings {
     pub far: &'static Far,
     /// High trust agentic: the setting and the banner.
     pub team: &'static Team,
+    /// The cache clock on an agent pane's header, and keep warm.
+    pub warm: &'static Warm,
 }
 
 /// A counted phrase in every form a language can need, by CLDR plural
@@ -844,6 +848,7 @@ pub const EN: Strings = Strings {
     settings: &settings::EN,
     far: &far::EN,
     team: &team::EN,
+    warm: &warm::EN,
 };
 
 /// Español.
@@ -1126,6 +1131,7 @@ pub const ES: Strings = Strings {
     settings: &settings::ES,
     far: &far::ES,
     team: &team::ES,
+    warm: &warm::ES,
 };
 
 /// Deutsch.
@@ -1408,6 +1414,7 @@ pub const DE: Strings = Strings {
     settings: &settings::DE,
     far: &far::DE,
     team: &team::DE,
+    warm: &warm::DE,
 };
 
 /// 中文 (简体).
@@ -1690,6 +1697,7 @@ pub const ZH: Strings = Strings {
     settings: &settings::ZH,
     far: &far::ZH,
     team: &team::ZH,
+    warm: &warm::ZH,
 };
 
 /// Français.
@@ -1972,6 +1980,7 @@ pub const FR: Strings = Strings {
     settings: &settings::FR,
     far: &far::FR,
     team: &team::FR,
+    warm: &warm::FR,
 };
 
 /// Русский.
@@ -2254,6 +2263,7 @@ pub const RU: Strings = Strings {
     settings: &settings::RU,
     far: &far::RU,
     team: &team::RU,
+    warm: &warm::RU,
 };
 
 /// 日本語.
@@ -2536,6 +2546,7 @@ pub const JA: Strings = Strings {
     settings: &settings::JA,
     far: &far::JA,
     team: &team::JA,
+    warm: &warm::JA,
 };
 
 /// 한국어.
@@ -2818,6 +2829,7 @@ pub const KO: Strings = Strings {
     settings: &settings::KO,
     far: &far::KO,
     team: &team::KO,
+    warm: &warm::KO,
 };
 
 /// हिन्दी.
@@ -3101,6 +3113,7 @@ pub const HI: Strings = Strings {
     settings: &settings::HI,
     far: &far::HI,
     team: &team::HI,
+    warm: &warm::HI,
 };
 
 #[cfg(test)]

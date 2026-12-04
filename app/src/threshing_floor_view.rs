@@ -6393,6 +6393,9 @@ impl Workspace {
             // A prompt another machine handed over has no pane here to have
             // closed: its sender is that machine, and it stays to its end.
             .filter(|p| !crate::far_floor_view::is_far_sender(*p))
+            // Keep warm's pings come from the window itself, which never
+            // closes under them; a switched-off keep warm is checked below.
+            .filter(|p| !crate::keepwarm::is_sender(*p))
             .filter(|p| self.leaf_by_pane_id(*p, cx).is_none())
             .collect();
         let mut book = std::mem::take(&mut self.prompts);
@@ -6443,6 +6446,19 @@ impl Workspace {
             // it stops a prompt that has not been typed yet.
             None if crate::far_floor_view::is_far_sender(sent.sender_pane) => {
                 self.far_inbound_allowed(sent.sender_pane, &party)
+            }
+            // A keep-warm ping: no seat and no line, because no agent sent
+            // it. What let it in was a person's keep warm on this very pane,
+            // and that is what is checked again on every look, so switching
+            // it off stops a ping that has not been typed.
+            None if crate::keepwarm::is_sender(sent.sender_pane) => {
+                if v.keep_warm.is_some()
+                    && v.pane_id() == Some(crate::keepwarm::pane_of(sent.sender_pane))
+                {
+                    Ok(())
+                } else {
+                    Err(threshing_floor::Refusal::Gone)
+                }
             }
             Some(c) => threshing_floor::decide_prompt(
                 &self.mcp,
@@ -6601,7 +6617,7 @@ impl Workspace {
 
     /// One stage of a prompt, for the record: its length and fingerprint,
     /// never its words.
-    fn record_prompt(&mut self, id: threshing_floor::AskId) {
+    pub(super) fn record_prompt(&mut self, id: threshing_floor::AskId) {
         let Some(s) = self.prompts.get(id) else {
             return;
         };
@@ -6610,7 +6626,11 @@ impl Workspace {
             at_ms: crate::prompt::now_ms(),
             from: s.from,
             to: s.to,
-            via: "prompt".into(),
+            via: if crate::keepwarm::is_sender(s.sender_pane) {
+                "keep-warm".into()
+            } else {
+                "prompt".into()
+            },
             stage: s.stage.word().into(),
             refusal: None,
             question_len: s.brief_len,

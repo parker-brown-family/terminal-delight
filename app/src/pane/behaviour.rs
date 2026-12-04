@@ -6375,3 +6375,95 @@ fn an_armed_comment_does_not_swallow_another_buttons_action(cx: &mut TestAppCont
         "Approve left the armed comment where it was"
     );
 }
+
+/// Keep warm, end to end on a real pane: the header's cache chip shows the
+/// time left and the conversation's size in tokens; a left click on it opens
+/// keep warm alone, with the cache's detail; a length switches it on and the
+/// chip turns to the kept-warm glyph; the right-click menu carries the same
+/// rows and stops it. A shell pane draws no chip and offers no keep warm.
+#[gpui::test]
+fn the_cache_chip_opens_keep_warm_and_the_menu_stops_it(cx: &mut TestAppContext) {
+    use crate::cacheclock::{Call, Life, Reading};
+    let mut pane = Pane::running(cx, "printf 'ready\\n'; exec cat");
+    pane.wait_for("ready");
+    let now = crate::prompt::now_ms();
+    let reading = Reading::from_calls(&[Call {
+        at_ms: now - 18 * 60 * 1000,
+        holds: 83_000,
+        wrote: 400,
+        life: Some(Life::Hour),
+    }]);
+    // A shell: no chip, and its right-click menu offers no keep warm.
+    pane.view.update(pane.cx, |v, cx| {
+        v.cache = Some(reading.clone());
+        v.ctx_menu = Some(point(px(140.), px(100.)));
+        cx.notify();
+    });
+    pane.redraw();
+    assert!(pane.cx.debug_bounds("pane-cache").is_none());
+    assert!(pane.cx.debug_bounds("ctx-keep-warm").is_none());
+
+    pane.view.update(pane.cx, |v, cx| {
+        v.ctx_menu = None;
+        v.mode = super::PaneMode::Claude;
+        cx.notify();
+    });
+    pane.redraw();
+    let chip = pane
+        .read(|v| v.cache_chip(now))
+        .expect("a Claude pane's chip");
+    assert_eq!(chip.0, "\u{25d4} 42m \u{b7} \u{166}83k");
+    let at = pane
+        .cx
+        .debug_bounds("pane-cache")
+        .expect("the chip is drawn")
+        .center();
+    pane.press(at);
+    pane.release(at);
+    assert!(pane.read(|v| v.ctx_menu.is_some() && v.ctx_menu_warm));
+    assert!(
+        pane.read(|v| v.keep_warm.is_none()),
+        "opening the menu changes nothing"
+    );
+    let eight = pane
+        .cx
+        .debug_bounds("ctx-keep-warm-8h")
+        .expect("the lengths are offered")
+        .center();
+    pane.press(eight);
+    pane.release(eight);
+    assert_eq!(
+        pane.read(|v| v.keep_warm.as_ref().map(|k| k.hours)),
+        Some(8)
+    );
+    assert!(pane.read(|v| v.ctx_menu.is_none()));
+    let kept = pane
+        .read(|v| v.cache_chip(crate::prompt::now_ms()))
+        .unwrap();
+    assert!(kept.0.starts_with("\u{2668} 7h5"), "{}", kept.0);
+    assert_eq!(kept.1, super::CacheTone::Kept);
+
+    // The right-click menu: the time left, and the row that stops it.
+    pane.view.update(pane.cx, |v, cx| {
+        v.ctx_menu = Some(point(px(140.), px(60.)));
+        v.ctx_menu_warm = false;
+        cx.notify();
+    });
+    pane.redraw();
+    assert!(pane.cx.debug_bounds("ctx-keep-warm-on").is_some());
+    let stop = pane
+        .cx
+        .debug_bounds("ctx-keep-warm-stop")
+        .expect("a way to stop it")
+        .center();
+    pane.press(stop);
+    pane.release(stop);
+    assert!(pane.read(|v| v.keep_warm.is_none()));
+
+    // A pane marked read-only may not be kept warm, and the menu says why.
+    pane.view.update(pane.cx, |v, cx| {
+        v.agent_access = crate::threshing_floor::AgentAccess::ReadOnly;
+        v.set_keep_warm(Some(4), cx);
+    });
+    assert!(pane.read(|v| v.keep_warm.is_none()));
+}

@@ -45,6 +45,7 @@ mod benchdraw;
 mod benchstore;
 mod briefhook;
 mod briefkit;
+mod cacheclock;
 mod channel;
 mod coordination;
 mod coordination_view;
@@ -89,6 +90,8 @@ mod hud;
 mod inbox;
 mod inbox_view;
 mod instance;
+mod keepwarm;
+mod keepwarm_view;
 mod keylayer;
 mod lang;
 mod launcher;
@@ -5254,6 +5257,8 @@ struct Workspace {
     scrub_bounds: Arc<Mutex<Option<Bounds<Pixels>>>>,
     badge_timer: bool,
     prompt_timer: bool,
+    /// The keep-warm clock is running (see `keepwarm_view.rs`).
+    keep_warm_timer: bool,
     flyout_timer: bool,
     tool_clock: bool,
     vitals_clock: bool,
@@ -5754,6 +5759,17 @@ fn wire_pane(pane: &Entity<TerminalView>, window: &mut Window, cx: &mut Context<
     cx.subscribe_in(pane, window, |ws, pane, _ev: &AgentDone, window, cx| {
         ws.agent_done(pane.clone(), window, cx);
     })
+    .detach();
+    // Keep warm switched on, off or to a new length, by a person's click in
+    // the pane's own menu: the window saves it and arms the clock.
+    cx.subscribe_in(
+        pane,
+        window,
+        |ws, _pane, _ev: &pane::KeepWarmChanged, window, cx| {
+            ws.keep_warm_changed(cx);
+            ws.arm_keep_warm_timer(window, cx);
+        },
+    )
     .detach();
     // The Orchestrator row on a pane's own menu: the window keeps the record.
     cx.subscribe_in(
@@ -7163,6 +7179,7 @@ impl Workspace {
             scrub_bounds: Arc::new(Mutex::new(None)),
             badge_timer: false,
             prompt_timer: false,
+            keep_warm_timer: false,
             flyout_timer: false,
             tool_clock: false,
             vitals_clock: false,
@@ -8295,6 +8312,7 @@ impl Workspace {
                 agent,
                 focused: v.focused_last_frame(),
                 keep_awake: v.rest.keep_awake,
+                kept_warm: v.keep_warm.is_some(),
                 since_touch: Some(now.saturating_duration_since(v.rest.last_touch)),
                 since_output: Some(now.saturating_duration_since(v.rest.last_output)),
                 screen_at_prompt,
@@ -8480,6 +8498,9 @@ impl Workspace {
             if v.rest.keep_awake {
                 store.keep_awake.insert(pane);
             }
+            if let Some(kw) = &v.keep_warm {
+                store.keep_warm.insert(pane.to_string(), kw.clone());
+            }
         }
         let live = |id: gpui::EntityId| {
             self.every_view()
@@ -8501,6 +8522,14 @@ impl Workspace {
             e.update(cx, |v, cx| {
                 let Some(pane) = v.pane_id() else { return };
                 v.rest.keep_awake = store.keep_awake.contains(&pane);
+                // A keep warm a person set outlives the window, until its hours
+                // run out; one whose hours ran out while no window was open is
+                // simply over.
+                v.keep_warm = store
+                    .keep_warm
+                    .get(&pane.to_string())
+                    .filter(|kw| kw.until_ms > prompt::now_ms())
+                    .cloned();
                 if let Some(asleep) = store.asleep.get(&pane.to_string()) {
                     if !v.mode.is_agent() {
                         v.rest.gate.set_blocked(true);
@@ -9742,6 +9771,11 @@ impl Workspace {
                     // binding a pane to a transcript reads files.
                     agent: asleep.map(|a| a.session.clone()),
                     dormancy,
+                    cache: p
+                        .runs_claude()
+                        .then_some(p.cache.as_ref())
+                        .flatten()
+                        .map(|r| mcp::CacheReport::of(r, p.keep_warm.as_ref(), prompt::now_ms())),
                     // the look the pane actually renders with (own override else
                     // inherited outer), in the config API's 0..100 percents
                     grade: Self::grade_report(&p.appearance.effective(&outer).grade),
@@ -11392,6 +11426,7 @@ impl Workspace {
             }
         }
         self.vitals_refreshing = false;
+        self.hand_down_cache(cx);
         if changed {
             self.hand_down_model_labels(cx);
             cx.notify();
@@ -33667,6 +33702,7 @@ impl Workspace {
 
     fn arm_feature_timers(&mut self, window: &Window, cx: &mut Context<Self>) {
         self.arm_agent_clocks(cx);
+        self.arm_keep_warm_timer(window, cx);
         if !self.prompt_timer && self.prompts.open().next().is_some() {
             self.prompt_timer = true;
             cx.spawn_in(window, async move |this, cx| loop {
