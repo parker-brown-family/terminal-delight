@@ -107,8 +107,8 @@ that appeared under it.
 **Corrected 2026-10-15: the socket also reaches an agent that is already running — through its
 bench.** `ctl bench say`, `ctl bench choose`, `ctl bench submit` and `ctl bench click` are the
 workbench's own gestures driven from outside (`click` presses whatever is under the point, pause and
-end agent included), and they land in `pane/bench.rs` (`bench_deliver`, `bench_keystroke`,
-`dial_answer`), which this file's audit does not count because it scans `pane.rs` and `pane/doc.rs`.
+end agent included), and they land in `app/src/pane/bench.rs` (`bench_deliver`, `bench_keystroke`,
+`dial_answer`), which this file's audit does not count because it scans `pane.rs` and `app/src/pane/doc.rs`.
 Those writes have their own scan, `every_bench_write_goes_through_the_gate`, and their own bounds:
 the pane must be on screen with an agent in it, a picker the dial raised holds them back, and a
 line arrives prefixed `[workbench:<tag>]`, so the agent can tell its own person's line from anyone
@@ -117,7 +117,7 @@ sentence above is true of `adopt` and not of the socket: any process running as 
 in front of an agent on screen, the bench's way. **Since 0.5 development a pane marked off-limits
 or read-only (`docs/mcp.md`) takes none of them:** the bench verbs skip it when they pick a pane
 (`main.rs`, with `v.agent_access.takes_writes()` in each write picker), and a synthetic click or
-hover is refused again at dispatch (`pane/bench.rs`), so a pane whose position changed after the
+hover is refused again at dispatch (`app/src/pane/bench.rs`), so a pane whose position changed after the
 pick still takes nothing.
 
 **The Threshing Floor's asks add no way in.** `ask_agent` answers from what the window already shows, and
@@ -209,7 +209,7 @@ These look like the concern and are not. Recorded so the next reader does not re
   person reads them in the prompt and presses Enter. An agent showing its **bench** face — where a
   brief opened from a bench card sits — takes the map into the bench's composer instead, as a draft:
   that branch writes nothing to the terminal, and the composer's own send (`bench_deliver` in
-  `pane/bench.rs`, the bench's one road to the terminal) is the write, made when the person makes
+  `app/src/pane/bench.rs`, the bench's one road to the terminal) is the write, made when the person makes
   it. A pane showing a document takes nothing. Unsaved notes are sent as shown and saved into
   the file by the same press (a write to the file, not to a terminal; the button reads "save &
   send" while there is something to save); where the file cannot take a save, the bar says how
