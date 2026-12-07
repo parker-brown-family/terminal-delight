@@ -74,7 +74,8 @@ keys and the workbench each have rules that no compiler checks.
   before `exec`).
 - **A frozen or missing agent is usually resting, not hung.** An agent pane untouched
   for 10 minutes is frozen (`cgroup.freeze = 1` on its `td-pane-<session>-<pane>-<shellpid>.scope`
-  under `app.slice`); after 2 hours of rest a Claude agent is ended with SIGTERM and its
+  under `app.slice`); after an hour of rest by default (`agentcfg::SLEEP_AFTER_REST_MIN`,
+  overridable as `sleep_after_rest_min`) a Claude agent is ended with SIGTERM and its
   conversation kept. A key in the pane wakes it into a new pane id. The rest record is
   `~/.local/state/terminal-delight/rest-<session>.toml` and the relaunch script sits in
   that state folder under `wake/`. Before calling a pane hung, read its scope's
@@ -143,8 +144,8 @@ keys and the workbench each have rules that no compiler checks.
   fixture (`testsync::forks_and_locks`), not only a literal string.
 - **Read a subprocess while it runs.** A runner that waits for exit and then reads a piped
   stdout deadlocks once the child fills the 64 KiB pipe, and presents as a timeout
-  (`engstate`'s git runner drains on a thread for this). The same shape in a shell
-  (`cargo test | tail -5`) waits forever. A fixture must out-talk the pipe: untracked files
+  (`engstate`'s git runner drains on a thread for this). A shell pipe such as
+  `cargo test | tail -5` is not this shape: `tail` drains as it goes. A fixture must out-talk the pipe: untracked files
   in a subdirectory collapse to one porcelain line, so put them at the root.
 - **TD owns its own Hyprland border.** Under an unboxed skin (TERMINIMALIST), a one-second
   watcher in `app/src/desktop_glass.rs` sets `border_size` to 0 on this process's own
