@@ -87,7 +87,8 @@ working on that machinery, or using it, needs to know.
   `fancy-pants-brief`) and writes it to `$XDG_DATA_HOME/terminal-delight/skills/`; the
   launch paragraph is `surface.rs` `brief_paragraph`. The kit is vendored from one
   agent-skills commit named in `app/skills/SOURCE`. When briefing changes upstream, run
-  `scripts/sync-brief-skill`, then `cargo test briefkit surface`, and read the skill's diff
+  `scripts/sync-brief-skill`, then `cargo test briefkit` and `cargo test surface` (cargo
+  takes one filter per run), and read the skill's diff
   for anything `brief_paragraph` should follow. The notes-format fixtures are synced by
   `scripts/sync-brief-fixtures`.
 
@@ -150,7 +151,9 @@ working on that machinery, or using it, needs to know.
   short `prompt_agent` pointing at the file as soon as the pane rests; poll `prompt_status` on
   the open prompt when a person is waiting.
 - **A window swap loses calls in flight.** When the window is swapped mid-session, a verb in
-  flight (a `start_team`, say) did not happen and must be sent again, and `prompt_status` for
+  flight (a `start_team`, say) may or may not have happened. Check before sending it again:
+  nothing deduplicates a repeat, so a second `start_team` starts a second team. For a team,
+  `list_panes` shows whether its panes appeared. `prompt_status` for
   prompts sent before the swap reads `expired`. Seats, roles and lines survive. Confirm a
   prompt's delivery by grepping the worker's transcript for `Threshing Floor prompt <id>` and
   read its reply there or with `ask_agent`.
@@ -258,11 +261,6 @@ working on that machinery, or using it, needs to know.
   `workbench::dial_step`), and also has a path for when no picker comes (a cheap level, or
   Codex, applies outright). Check a new Claude version's picker strings with `strings` on
   the binary rather than guessing.
-- **The bench composer types per keystroke.** The composer mirrors the agent's line editor, so
-  `bench_key` sends every keystroke and Enter is just `\r`; there is no submit handler. A gate
-  on a submit stops nothing because the bytes have already gone: writes go through
-  `bench_may_write()` (on screen and an agent in the pane). Before designing a rule about what a
-  surface may send, grep for where the bytes leave (`self.send(`).
 - **A stop must leave what the start needs.** `host::next_mode` holds a pane at Claude or Codex
   while the alternate screen is up, and a process killed by a signal never lowers it, so a
   `SIGKILL` stop would have withheld LAUNCH for ever. END sends Ctrl+C twice through
@@ -335,6 +333,8 @@ working on that machinery, or using it, needs to know.
   (`docs/spec/td-agent-channel.md`). Ctrl+C copies and Ctrl+X cuts; the interrupt is a key you
   aim (Ctrl+G, or the strip's PAUSE TURN). An earlier composer mirrored the agent's own
   readline, so every key kept its terminal meaning and Ctrl+C in a text box ended a session.
+  `bench_key` now edits the local draft and `bench_send` sends it. Before designing a rule
+  about what a surface may send, grep for where the bytes leave (`self.send(`).
 - **The copy may already have decided it.** Before asking Parker how a surface should behave,
   grep its own labels, empty states and tooltips: a shipped user-facing string is a
   commitment, and code that contradicts it is a bug. Implement what the string says and name

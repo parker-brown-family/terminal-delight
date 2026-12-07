@@ -190,7 +190,10 @@ tests. Both have traps. CI's gates and how to run them locally are in
   passwd still agrees it is the account home. Probe the isolation before running anything
   destructive in it. In CI a user made for the job does the same, with `env -i`.
 - **A third instance is the safe rig for multi-instance changes.** Never cut over one of
-  Parker's running instances. `TD_SESSION=<throwaway> TD_MCP=1 TD_MCP_WRITE=1 nohup <binary> &`,
+  Parker's running instances. `TD_SESSION=<throwaway> TD_MCP=1 TD_MCP_WRITE=1 TD_MCP_SCRIPTED=1 nohup <binary> &`
+  (without `TD_MCP_SCRIPTED=1` the `mcp` policy verbs and `adopt` below are refused). As
+  written this opens a real window on Parker's live desktop: do it only when he has asked
+  for the seat, or start it through `agent-gui` so it lands on an unseen workspace. Then
   poll for `$XDG_RUNTIME_DIR/terminal-delight/ctl-<pid>.sock`, open the surface with
   `ctl --pid <pid> mcp on`, `mcp writes on`, `mcp expose all`, and run code inside a real
   pane with `ctl --pid <pid> adopt '{"cwd":"/tmp","run":"bash /tmp/probe.sh"}'`. Socket

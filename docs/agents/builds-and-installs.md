@@ -60,9 +60,9 @@ before you build, install or swap anything on this machine.
   cached test binary, and a zero exit came from the wrong source. Use a separate
   `CARGO_TARGET_DIR` per worktree; if you copy a dependency cache, clean the application
   package before its first run, and check the test count against the source you expect.
-- **Reports written untracked in a worktree get deleted.** `git worktree remove` deletes
-  untracked files with no warning and nothing in the reflog, and removing a merged worktree is
-  the correct act. Commit a report in the same turn or write it outside every worktree; before
+- **Reports written untracked in a worktree get deleted.** `git worktree remove` refuses
+  while untracked files remain, but `--force` deletes them, and ignored files go without it,
+  with no warning and nothing in the reflog; removing a merged worktree is the correct act. Commit a report in the same turn or write it outside every worktree; before
   removing a worktree, read the `??` lines of `git status --porcelain`; copy another agent's
   untracked work somewhere safe rather than touching it.
 - **Re-census before every destructive step.** Between a listing and the action that uses it, a
@@ -87,9 +87,10 @@ launcher by hand under the deploy lock.
   `--release-held <panes>` lets named panes go, and needs Parker's yes, naming the
   panes; never release them on your own judgement. Check each held shell for children
   first (`pgrep -P <shell_pid>`).
-- **An expired hold is worse.** Past the undo deadline the window drops the tab but
-  the host keeps the shell alive (issue 1295); the new window adopts it and the closed
-  tab reappears. `td-wave-follow` treats such panes as `waiting-held` and waits
+- **An expired hold hangs up its shells.** Past the undo deadline `sweep_trash` calls
+  `end_held`, which hangs up the held terminals through the host. Until issue 1295 was
+  fixed (closed 2026-11-18) the host kept such a shell alive and the next window adopted
+  it, so a build older than that still shows the closed tab coming back. `td-wave-follow` treats such panes as `waiting-held` and waits
   forever until a person closes or releases them.
 - **Benign after-check trips seen so far:** the person switching tabs during the check
   (`layout.active` moved); a tab closed or a split opened seconds after the candidate
@@ -131,9 +132,12 @@ launcher by hand under the deploy lock.
   the launcher, `ln -s <dest> <launcher>.swap-$$ && mv -T` it into place, and write an
   `activation-manual.json` receipt. Anything else is a real failure. A live held pane is
   the person's call; ask before releasing it.
-- **A new saved boolean must not change an untouched file.** Give it
-  `skip_serializing_if = "std::ops::Not::not"`, so the swap's persisted-settings check
-  still matches.
+- **A new saved boolean must not change an untouched file.** Skip serializing it when it
+  holds its absent value, so the swap's persisted-settings check still matches: for a field
+  whose absent value is false, `skip_serializing_if = "std::ops::Not::not"`; for one whose
+  absent value is true, the opposite (`theme.rs` `crt` uses `default = "yes"` with
+  `skip_serializing_if = "is_true"`), or an explicit `false` would be dropped and read back
+  as true.
 - **Host-side fixes wait for a host restart.** A window swap replaces only the window process;
   the session host keeps its old build. Pane resume lines are captured by the host
   (`host.rs` calls `session::capture`, which calls `agent_resume`), and so is pane
@@ -247,8 +251,10 @@ launcher by hand under the deploy lock.
   whether it is in any window yet. Check both sides at once: the exe of every running
   build (`pgrep -f '[l]ib/terminal-delight/td-'`, then `readlink /proc/<pid>/exe`, counted)
   and `ls -l ~/.local/bin/terminal-delight`. `scripts/td-pane-tools.mjs` reports the build
-  per instance. When `git diff --name-only <installed-sha> HEAD -- app/src app/Cargo.toml app/Cargo.lock`
-  is empty, no rebuild is owed: the release build is reproducible.
+  per instance. When `git diff --name-only <installed-sha> HEAD -- app` is empty, no
+  rebuild is owed: the release build is reproducible. Diff all of `app/`, not just
+  `app/src`: the binary embeds files from `app/assets`, `app/skills`, `app/palettes`,
+  `app/skins`, `app/themes` and `app/ui`.
 - **`scripts/land.sh <pr> <label>` is the hand landing chain.** It merges, runs the whole
   suite on the merged tree (nothing installs on a failure), builds, checks `--version`,
   installs as `td-<sha7>-<label>`, repoints the launcher and diffs the wire files against

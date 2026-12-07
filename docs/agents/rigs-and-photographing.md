@@ -21,7 +21,9 @@ page is what is specific to TD.
   re-reading the logic.
 - **The left-bar rig is a real window on its own session.** `bash scripts/td-rig.sh seed rig-<name>`
   (with `--shut`, `--cwd DIR` or `--layout FILE`), then `launch rig-<name> [VAR=value…]`,
-  `shoot rig-<name> <out.png>`, `kill rig-<name>`, and `list` for leftovers. Keys must start
+  `shoot rig-<name> <out.png>`, `kill rig-<name>`, and `list` for leftovers. `launch` starts
+  a real window on Parker's live desktop (`setsid env … "$bin"`), with no private display:
+  run it only when he has asked for the seat, or through `agent-gui`. Keys must start
   with `rig-`, so the rig can never touch a numbered session. `launch` passes capture hooks
   through (`TD_TRAY_DEMO`, `TD_OSD_DEMO` and the other `TD_*_DEMO` variables), the
   environment-only door to states that need a gesture. `kill` stops the window and host by
