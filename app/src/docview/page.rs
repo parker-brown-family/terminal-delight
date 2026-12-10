@@ -57,8 +57,9 @@ use super::backend::{Backend, Drawn};
 use super::cache::{self, CacheKey};
 use super::engine::ConcurSupport;
 use super::engine::{
-    layout_hash, read_layout, Anchor, Band, DialogRender, EngineError, Geometry, Link, Opener,
-    PageEngine, PageId, PageLayout, PageRequest, PageVideo, RectCss, Unavailable, TILE_DEV,
+    layout_hash, read_layout, Anchor, Band, DialogRender, EngineError, Geometry, InputAnswer, Link,
+    Opener, PageEngine, PageId, PageInput, PageLayout, PageRequest, PageVideo, RectCss,
+    Unavailable, TILE_DEV,
 };
 use super::notes::{self, NotesRead};
 use super::notes_ui::{self, LayerPress, Mark, MarkHit, NotesLayer, Pasting, Said, Words};
@@ -229,6 +230,29 @@ pub fn place(rect: RectCss, map: &PageToView) -> Option<Bounds<Pixels>> {
         && b.origin.y < c.origin.y + c.size.height
         && b.origin.y + b.size.height > c.origin.y;
     inside.then_some(b)
+}
+
+/// Pure. A view-local point in the page's CSS px, through the mapping the
+/// page was drawn with: the inverse of [`place`]. `None` outside the part of
+/// the view the page shows through.
+pub fn page_point(map: &PageToView, at: Point<Pixels>) -> Option<(f32, f32)> {
+    if !map.clip.contains(&at) || map.px_per_css <= 0.0 {
+        return None;
+    }
+    let x = f32::from(at.x - map.origin.x) / map.px_per_css;
+    let y = (f32::from(at.y - map.origin.y) + f32::from(map.scroll)) / map.px_per_css;
+    Some((x, y))
+}
+
+/// Pure. Which of `rects` holds a point in page CSS px: the smallest, when
+/// they nest, since that is the one the pointer is most precisely on.
+pub fn rect_at(rects: &[RectCss], (x, y): (f32, f32)) -> Option<usize> {
+    rects
+        .iter()
+        .enumerate()
+        .filter(|(_, r)| x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h)
+        .min_by(|(_, a), (_, b)| (a.w * a.h).total_cmp(&(b.w * b.h)))
+        .map(|(i, _)| i)
 }
 
 /// What a press on a page, or on one of its dialogs, landed on.
@@ -511,6 +535,24 @@ struct OpenDialog {
     _work: Task<()>,
 }
 
+/// A picture of what a hover opened on the page, drawn over the bands.
+struct HoverPatch {
+    rect: RectCss,
+    image: Arc<RenderImage>,
+    generation: u64,
+}
+
+/// What a press or a hover handed to the page came back as, decoded off the
+/// foreground.
+enum Handed {
+    Nothing,
+    Relaid(Box<PageLayout>),
+    Patch(RectCss, Option<Arc<RenderImage>>),
+}
+
+/// The page that answered a press or a hover, and its answer.
+type HandedBack = Result<((PageId, u64), Result<Handed, EngineError>), EngineError>;
+
 /// What a press asked the view to do next.
 pub enum Pressed {
     Nothing,
@@ -605,6 +647,25 @@ pub struct PageDoc {
     reading_offset: Option<usize>,
     reading_active_anchor: Option<String>,
     reading_cover: Option<Bounds<Pixels>>,
+    /// The page kept open in the engine for presses and hovers handed through
+    /// to it (docs/plans/html-press-through): its id and generation.
+    touch: Option<(PageId, u64)>,
+    /// The bands show the page as a press left it, not as the file is: they
+    /// are never cached, and the page is drawn from the file again if the
+    /// engine loses it.
+    touched: bool,
+    /// A press or hover with the engine now; one more waits behind it, the
+    /// latest kept, a press before a hover.
+    handing: bool,
+    queued: Option<PageInput>,
+    /// Bumped by every hover, press and scroll: a patch that comes back from
+    /// an older one is not drawn.
+    hover_seq: u64,
+    /// Which of the layout's hover marks the pointer is on.
+    hover_on: Option<usize>,
+    patch: Option<HoverPatch>,
+    /// Re-photographing the bands of a page a press changed.
+    pressing: Option<Task<()>>,
 }
 
 /// One frame's sections chrome, as [`PageDoc::lay_reading`] placed it.
@@ -1179,6 +1240,14 @@ impl PageDoc {
             reading_offset: None,
             reading_active_anchor: None,
             reading_cover: None,
+            touch: None,
+            touched: false,
+            handing: false,
+            queued: None,
+            hover_seq: 0,
+            hover_on: None,
+            patch: None,
+            pressing: None,
         }
     }
 
@@ -1752,6 +1821,9 @@ impl PageDoc {
         }
         let previous_scroll = self.scroll_css;
         self.land(&layout);
+        // Drawn from the file again: whatever a press left on the page kept
+        // for presses is not what this render shows.
+        self.forget_touch(cx);
         let previous_live = self.live.take();
         if let (Some((old_page, _)), Ok(engine)) = (previous_live, &self.engine) {
             let engine = engine.clone();
@@ -1764,6 +1836,24 @@ impl PageDoc {
             .as_ref()
             .is_some_and(|old| old.layout.rendered.picks != layout.rendered.picks);
         self.key = Some(key);
+        self.swap_render(layout, zoom, previous_scroll, cx);
+        if refresh_dialog {
+            if let Some(id) = self.dialog.as_ref().map(|d| d.id.clone()) {
+                self.open_dialog(id, cx);
+            }
+        }
+        cx.notify();
+    }
+
+    /// `layout` becomes the render drawn; the one it replaces stays drawn,
+    /// with only its visible tiles kept, until the new one covers the view.
+    fn swap_render(
+        &mut self,
+        layout: PageLayout,
+        zoom: f32,
+        previous_scroll: f32,
+        cx: &mut Context<DocumentView>,
+    ) {
         let incoming = Rendered {
             stale_scroll: None,
             tiles: TileSet::new(&layout),
@@ -1790,12 +1880,262 @@ impl PageDoc {
             }
         }
         self.clamp_scroll();
-        if refresh_dialog {
-            if let Some(id) = self.dialog.as_ref().map(|d| d.id.clone()) {
-                self.open_dialog(id, cx);
+    }
+
+    /// Whether a press or a hover the reader does not answer itself may go to
+    /// the page now: the engine takes them, the page is drawn and settled,
+    /// and nothing of the reader's own (a dialog, the note box) is open.
+    fn can_hand_through(&self) -> bool {
+        self.engine.as_ref().is_ok_and(|e| e.interactive())
+            && self.current.is_some()
+            && self.live.is_none()
+            && self.dialog.is_none()
+            && !matches!(self.status, Status::Failed(_))
+            && !self.notes.as_ref().is_some_and(|l| l.note_box().is_some())
+    }
+
+    /// The point under the pointer, in page CSS px, and which of `rects` of
+    /// the current layout it is on.
+    fn on_rect(
+        &self,
+        at: Point<Pixels>,
+        rects: impl Fn(&PageLayout) -> Option<&[RectCss]>,
+    ) -> Option<(usize, (f32, f32))> {
+        if !self.can_hand_through() {
+            return None;
+        }
+        let r = self.current.as_ref()?;
+        let point = page_point(&self.map_for(r)?, at)?;
+        Some((rect_at(rects(&r.layout)?, point)?, point))
+    }
+
+    /// Hand `input` to the page, or keep it for when the one with the
+    /// engine now comes back.
+    fn hand(&mut self, input: PageInput, cx: &mut Context<DocumentView>) {
+        if self.handing {
+            let press_waiting = matches!(self.queued, Some(PageInput::Press { .. }));
+            if matches!(input, PageInput::Press { .. }) || !press_waiting {
+                self.queued = Some(input);
+            }
+            return;
+        }
+        let (Ok(engine), Some(r)) = (self.engine.clone(), self.current.as_ref()) else {
+            return;
+        };
+        let req = PageRequest {
+            path: self.path.clone(),
+            geometry: r.layout.geometry,
+            expect: r.layout.rendered,
+        };
+        let touch = self.touch;
+        let seq = self.hover_seq;
+        let svg = cx.svg_renderer();
+        self.handing = true;
+        cx.spawn(async move |this, cx| {
+            let done = cx
+                .background_spawn(async move {
+                    // The page kept for presses, or one opened from the file:
+                    // the bands show the file until a press changes them.
+                    let (page, generation) = match touch {
+                        Some(t) => t,
+                        None => {
+                            let l = engine.open(&req)?;
+                            (l.page.ok_or(EngineError::Closed)?, l.generation)
+                        }
+                    };
+                    let answer = match engine.input(page, generation, input) {
+                        Ok(InputAnswer::Nothing) => Ok(Handed::Nothing),
+                        Ok(InputAnswer::Relaid(l)) => Ok(Handed::Relaid(l)),
+                        Ok(InputAnswer::Patch(patch)) => {
+                            let image = gpui::Image::from_bytes(gpui::ImageFormat::Png, patch.png)
+                                .to_image_data(svg)
+                                .ok();
+                            Ok(Handed::Patch(patch.rect, image))
+                        }
+                        Err(e) => Err(e),
+                    };
+                    Ok::<_, EngineError>(((page, generation), answer))
+                })
+                .await;
+            this.update(cx, |view, cx| {
+                if let Some(p) = page_of(view) {
+                    p.handed(seq, done, cx);
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// A press or a hover came back from the page.
+    fn handed(&mut self, seq: u64, done: HandedBack, cx: &mut Context<DocumentView>) {
+        self.handing = false;
+        let (page, answer) = match done {
+            Ok((page, answer)) => (Some(page), answer),
+            Err(e) => (None, Err(e)),
+        };
+        // The page that answered is the one kept from now on.
+        if let Some((id, generation)) = page {
+            match self.touch {
+                Some((kept, _)) if kept != id => {
+                    if let Ok(engine) = self.engine.clone() {
+                        cx.background_spawn(async move { engine.close(kept) })
+                            .detach();
+                    }
+                    self.touch = Some((id, generation));
+                }
+                _ => self.touch = Some((id, generation)),
             }
         }
+        match answer {
+            Ok(Handed::Nothing) => {}
+            Ok(Handed::Relaid(layout)) => {
+                self.touch = layout.page.map(|id| (id, layout.generation));
+                self.adopt_touched(*layout, cx);
+            }
+            Ok(Handed::Patch(rect, image)) => {
+                let generation = self.current.as_ref().map(|r| r.tiles.generation);
+                match (image, generation) {
+                    (Some(image), Some(generation)) if seq == self.hover_seq => {
+                        if let Some(old) = self.patch.replace(HoverPatch {
+                            rect,
+                            image,
+                            generation,
+                        }) {
+                            give_back(vec![old.image], cx);
+                        }
+                        cx.notify();
+                    }
+                    (Some(image), _) => give_back(vec![image], cx),
+                    _ => {}
+                }
+            }
+            Err(EngineError::Closed) | Err(EngineError::Stale) => self.lost_touch(cx),
+            Err(e) => {
+                if debug() {
+                    eprintln!("[doc] a press handed to the page failed: {e}");
+                }
+                if let Some(layer) = self.notes.as_mut() {
+                    layer.say(Said::Refused(Words::as_is(e.say(crate::lang::current()))));
+                }
+                cx.notify();
+            }
+        }
+        if let Some(next) = self.queued.take() {
+            self.hand(next, cx);
+        }
+    }
+
+    /// The page kept for presses is gone (the browser idled out). If the
+    /// bands show what a press left, they are drawn from the file again,
+    /// since a fresh page starts as the file is.
+    fn lost_touch(&mut self, cx: &mut Context<DocumentView>) {
+        self.touch = None;
+        self.drop_patch(cx);
+        if std::mem::take(&mut self.touched) {
+            if let Some((g, zoom)) = self.asked {
+                self.start(g, zoom, cx);
+            }
+        }
+    }
+
+    /// Close the page kept for presses, and draw nothing a hover opened.
+    fn forget_touch(&mut self, cx: &mut Context<DocumentView>) {
+        self.touched = false;
+        self.pressing = None;
+        self.hover_on = None;
+        self.drop_patch(cx);
+        if let (Some((page, _)), Ok(engine)) = (self.touch.take(), self.engine.clone()) {
+            cx.background_spawn(async move { engine.close(page) })
+                .detach();
+        }
+    }
+
+    fn drop_patch(&mut self, cx: &mut Context<DocumentView>) {
+        self.hover_seq = self.hover_seq.wrapping_add(1);
+        if let Some(old) = self.patch.take() {
+            give_back(vec![old.image], cx);
+            cx.notify();
+        }
+    }
+
+    /// A press changed the page: its new layout is drawn, and its bands are
+    /// photographed again from the page kept for presses. None of it goes to
+    /// the cache, which holds pictures of the file.
+    fn adopt_touched(&mut self, layout: PageLayout, cx: &mut Context<DocumentView>) {
+        let Some((page, generation)) = layout.page.zip(Some(layout.generation)) else {
+            return;
+        };
+        self.touched = true;
+        self.hover_on = None;
+        self.drop_patch(cx);
+        self.epoch = self.epoch.wrapping_add(1);
+        let zoom = self.current.as_ref().map_or(self.zoom, |r| r.zoom);
+        let previous_scroll = self.scroll_css;
+        self.swap_render(layout, zoom, previous_scroll, cx);
         cx.notify();
+        let Ok(engine) = self.engine.clone() else {
+            return;
+        };
+        self.pressing = Some(cx.spawn(async move |this, cx| loop {
+            let next = this
+                .update(cx, |view, _| {
+                    page_of(view).and_then(|p| p.next_fetch(generation))
+                })
+                .ok()
+                .flatten();
+            let Some(band) = next else { return };
+            let capturing = engine.clone();
+            let got = cx
+                .background_spawn(async move { capturing.tile(page, generation, band) })
+                .await;
+            let more = this
+                .update(cx, |view, cx| {
+                    let Some(p) = page_of(view) else { return false };
+                    match got {
+                        Ok(t) if p.is_current(generation) => {
+                            p.landed(t.band, Arc::from(t.png), cx);
+                            true
+                        }
+                        Ok(_) | Err(EngineError::Stale) => false,
+                        Err(EngineError::Closed) => {
+                            p.lost_touch(cx);
+                            false
+                        }
+                        Err(e) => {
+                            let desktop = Self::engine_broken(&e);
+                            p.fail(e.say(crate::lang::current()), e.to_string(), desktop, cx);
+                            false
+                        }
+                    }
+                })
+                .unwrap_or(false);
+            if !more {
+                return;
+            }
+        }));
+    }
+
+    /// The pointer moved: if it came onto a hover mark, or off one, the page
+    /// is told, and what it opens is drawn over the bands.
+    fn hover_through(&mut self, cx: &mut Context<DocumentView>) {
+        let on = self
+            .pointer
+            .and_then(|at| self.on_rect(at, |l| l.hovers.as_deref()));
+        if on.map(|(i, _)| i) == self.hover_on {
+            return;
+        }
+        self.hover_on = on.map(|(i, _)| i);
+        self.drop_patch(cx);
+        match on {
+            Some((_, (x, y))) => self.hand(PageInput::Hover { x, y }, cx),
+            None => {
+                if let (Some((page, _)), Ok(engine)) = (self.touch, self.engine.clone()) {
+                    cx.background_spawn(async move { engine.leave(page) })
+                        .detach();
+                }
+            }
+        }
     }
 
     /// Where the page is scrolled when `layout` becomes current. The reader's
@@ -2078,6 +2418,9 @@ impl PageDoc {
         self.scroll_css -= dy / stretch;
         self.clamp_scroll();
         self.plan(cx);
+        // The page moved under a still pointer: it may be on another hover
+        // mark now, or off the one it was on. A patch stays with its mark.
+        self.hover_through(cx);
         cx.notify();
     }
 
@@ -2184,6 +2527,7 @@ impl PageDoc {
         if self.lit() != before || (entered && revealing) || sections {
             cx.notify();
         }
+        self.hover_through(cx);
     }
 
     /// The notes, for the control socket: what the bar says and the map.
@@ -2738,24 +3082,36 @@ impl PageDoc {
         if let Some(src) = video_at(videos, &map, at) {
             return self.play(&src);
         }
-        match hit_at(
-            &r.layout.anchors,
-            &r.layout.openers,
-            &r.layout.links,
-            &[],
-            &map,
-            at,
+        // A control the page's own script answers: a button, an expandable
+        // section, a tab. Asked after everything the reader answers itself.
+        let control = self.on_rect(at, |l| l.controls.as_deref());
+        match (
+            hit_at(
+                &r.layout.anchors,
+                &r.layout.openers,
+                &r.layout.links,
+                &[],
+                &map,
+                at,
+            ),
+            control,
         ) {
-            Some(PageHit::Opener(id)) => {
+            (Some(PageHit::Opener(id)), _) => {
                 self.open_dialog(id, cx);
                 Pressed::Took
             }
-            Some(PageHit::Link(l)) => self.follow(&l, cx),
-            Some(PageHit::Choice { nid, title, option }) => self.pick(nid, title, &option, cx),
-            Some(PageHit::Closer) => Pressed::Nothing,
+            (Some(PageHit::Link(l)), _) => self.follow(&l, cx),
+            (Some(PageHit::Choice { nid, title, option }), _) => self.pick(nid, title, &option, cx),
+            (Some(PageHit::Closer), _) => Pressed::Nothing,
+            (None, Some((_, (x, y)))) => {
+                self.hover_on = None;
+                self.drop_patch(cx);
+                self.hand(PageInput::Press { x, y }, cx);
+                Pressed::Took
+            }
             // Nothing under the press but a video that names no file: say
             // so in the bar, where a refused save says why.
-            None => {
+            (None, None) => {
                 let why = unplayable_at(videos, &map, at, crate::lang::Lang::En).map(|_| {
                     Words::said(|l| unplayable_at(videos, &map, at, l).unwrap_or_default())
                 });
@@ -2964,6 +3320,8 @@ impl PageDoc {
     /// before, else rendered now, in a live page opened for it if the one
     /// the tiles came from has gone.
     fn open_dialog(&mut self, id: String, cx: &mut Context<DocumentView>) {
+        self.hover_on = None;
+        self.drop_patch(cx);
         if let Some(old) = self.dialog.take() {
             give_back(old.image.into_iter().collect(), cx);
         }
@@ -3146,6 +3504,15 @@ impl PageDoc {
         if let Some(d) = self.dialog.take() {
             images.extend(d.image);
         }
+        if let Some(patch) = self.patch.take() {
+            images.push(patch.image);
+        }
+        self.pressing = None;
+        if let (Some((page, _)), Ok(engine)) = (self.touch.take(), &self.engine) {
+            let engine = engine.clone();
+            cx.background_spawn(async move { engine.close(page) })
+                .detach();
+        }
         self.work = None;
         self.settle = None;
         let n = images.len();
@@ -3235,6 +3602,22 @@ impl PageDoc {
         }
         if let Some(r) = self.current.as_ref() {
             layers.extend(self.tiles_of(r, m));
+            // What a hover opened, over the bands it was opened on.
+            if let (Some(patch), Some(map)) = (&self.patch, self.map_for(r)) {
+                let at = place(patch.rect, &map).filter(|_| patch.generation == r.tiles.generation);
+                if let Some(b) = at {
+                    layers.push(
+                        img(ImageSource::Render(patch.image.clone()))
+                            .absolute()
+                            .left(b.origin.x)
+                            .top(b.origin.y)
+                            .w(b.size.width)
+                            .h(b.size.height)
+                            .object_fit(ObjectFit::Fill)
+                            .into_any_element(),
+                    );
+                }
+            }
             if debug() {
                 // What this frame hands the GPU, each time it changes: the
                 // soak's evidence that no more than five are ever resident.
@@ -3698,6 +4081,8 @@ mod tests {
                 dialogs: vec![],
                 diagnostics: vec![],
                 videos: None,
+                controls: None,
+                hovers: None,
             };
             let mut tiles = TileSet::new(&layout);
             tiles.gpu.insert(0, image.clone());
@@ -3807,6 +4192,8 @@ mod tests {
             dialogs: vec![],
             diagnostics: vec![],
             videos: None,
+            controls: None,
+            hovers: None,
         };
         let tiles = TileSet::new(&layout);
         p.current = Some(Rendered {
@@ -4003,6 +4390,68 @@ mod tests {
         page.pending_top = Some(0.25);
         page.land(&layout);
         assert_eq!(page.scroll_css, 1250.0, "no fragment: the saved place");
+    }
+
+    /// A press is handed to the page at the CSS point under it: the mapping
+    /// back from the view undoes [`place`] exactly, zoomed, scrolled and
+    /// offset, and a point outside the view is on no part of the page.
+    #[test]
+    fn a_view_point_maps_back_to_the_page_point_it_was_drawn_from() {
+        let map = PageToView {
+            origin: point(px(12.), px(30.)),
+            px_per_css: 1.25,
+            scroll: px(500.),
+            clip: Bounds {
+                origin: point(px(0.), px(0.)),
+                size: size(px(900.), px(700.)),
+            },
+        };
+        let rect = RectCss {
+            x: 64.0,
+            y: 820.0,
+            w: 40.0,
+            h: 10.0,
+        };
+        let drawn = place(rect, &map).expect("on screen");
+        let (x, y) = page_point(&map, drawn.origin).expect("inside the view");
+        assert!(
+            (x - rect.x).abs() < 1e-3 && (y - rect.y).abs() < 1e-3,
+            "{x}, {y}"
+        );
+        assert_eq!(page_point(&map, point(px(950.), px(10.))), None);
+    }
+
+    /// Nested controls (a button inside a pressable card) take the press on
+    /// the innermost, and a point on none of them is on none.
+    #[test]
+    fn the_smallest_rect_under_a_point_is_the_one_it_is_on() {
+        let card = RectCss {
+            x: 0.0,
+            y: 0.0,
+            w: 300.0,
+            h: 200.0,
+        };
+        let button = RectCss {
+            x: 20.0,
+            y: 20.0,
+            w: 60.0,
+            h: 30.0,
+        };
+        let elsewhere = RectCss {
+            x: 400.0,
+            y: 0.0,
+            w: 50.0,
+            h: 50.0,
+        };
+        let rects = [card, button, elsewhere];
+        assert_eq!(rect_at(&rects, (30.0, 30.0)), Some(1));
+        assert_eq!(rect_at(&rects, (200.0, 150.0)), Some(0));
+        assert_eq!(rect_at(&rects, (350.0, 10.0)), None);
+        assert_eq!(
+            rect_at(&rects, (80.0, 30.0)),
+            Some(0),
+            "the right edge is outside"
+        );
     }
 
     #[test]

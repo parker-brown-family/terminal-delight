@@ -52,8 +52,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use docview::engine::{
-    bands, layout_hash, png_size, ConcurSupport, EngineError, Geometry, PageEngine, PageLayout,
-    PageRequest,
+    bands, layout_hash, png_size, ConcurSupport, EngineError, Geometry, InputAnswer, PageEngine,
+    PageInput, PageLayout, PageRequest,
 };
 use docview::notes;
 use docview::pref::Html;
@@ -1489,6 +1489,206 @@ fn a_pages_videos_are_reported_with_their_boxes_and_files() {
         vec![0.0, 180.0, 360.0, 540.0, 720.0, 774.0],
         "each where the page puts it"
     );
+    let _ = std::fs::remove_dir_all(&dir);
+    rig.done();
+}
+
+/// A page with a hover card, an expandable section and a button that asks
+/// `confirm()`, the last two below the first screen. The card behaves like
+/// data-figures' hovercard.js: it opens after the pointer rests 300 ms on its
+/// mark, and shuts on scroll and when the pointer leaves.
+const PRESSABLE: &str = "<!DOCTYPE html><html><head><style>\
+    html { scroll-behavior: smooth } body { margin: 0; font: 16px sans-serif }\
+    .tip { position: fixed; display: none; width: 220px; height: 90px; background: #345; color: #fff }\
+    .tip.on { display: block }\
+    </style></head><body>\
+    <p style=\"height: 1500px\">top of the page <a href=\"#x\">a link</a> <button data-dlg=\"d\">a dialog</button></p>\
+    <p style=\"margin-top: 0\"><span id=\"mark\" data-tip=\"what the mark is\">a mark</span></p>\
+    <details id=\"more\"><summary id=\"open\">more</summary><div style=\"height: 400px\">inside</div></details>\
+    <p><button id=\"ask\">ask</button> <span id=\"said\">unasked</span></p>\
+    <p style=\"height: 1200px\">bottom</p>\
+    <dialog id=\"d\"><button id=\"in-dialog\">in a dialog</button></dialog>\
+    <div class=\"tip\" id=\"tip\"></div>\
+    <script>\
+    var tip = document.getElementById('tip'), wait = 0;\
+    document.getElementById('ask').onclick = function () { document.getElementById('said').textContent = 'answered ' + confirm('sure?'); };\
+    document.addEventListener('pointerover', function (e) {\
+      clearTimeout(wait); var n = e.target.closest('[data-tip]');\
+      if (!n) { tip.classList.remove('on'); return; }\
+      wait = setTimeout(function () { var r = n.getBoundingClientRect(); tip.textContent = n.dataset.tip;\
+        tip.style.left = r.left + 'px'; tip.style.top = (r.bottom + 6) + 'px'; tip.classList.add('on'); }, 300);\
+    });\
+    document.addEventListener('pointerout', function (e) { if (!e.relatedTarget) { clearTimeout(wait); tip.classList.remove('on'); } });\
+    addEventListener('scroll', function () { clearTimeout(wait); tip.classList.remove('on'); }, { passive: true });\
+    </script></body></html>";
+
+/// A press or a hover the reader does not answer itself reaches the page's
+/// own script (docs/plans/html-press-through). The probe reports what can be
+/// pressed and hovered, leaving out what TD answers itself; a hover below
+/// the first screen opens its card and comes back as a picture of it; a
+/// press opens an expandable section and the page is laid out again,
+/// taller; a `confirm()` is answered no rather than blocking; and none of
+/// it is in the bands photographed afterwards.
+#[test]
+fn a_press_and_a_hover_reach_the_pages_own_script() {
+    let Some(mut rig) = Rig::new("press-through", Html::default(), Duration::from_secs(300)) else {
+        return;
+    };
+    let dir = scratch("press-through");
+    let page = dir.join("pressable.html");
+    std::fs::write(&page, PRESSABLE).unwrap();
+    let layout = rig.open(&page, NARROW).unwrap();
+    let id = layout.page.expect("a live page");
+    let controls = layout
+        .controls
+        .clone()
+        .expect("this probe reports controls");
+    let hovers = layout
+        .hovers
+        .clone()
+        .expect("this probe reports hover marks");
+    assert_eq!(hovers.len(), 1, "the one mark: {hovers:?}");
+    let mark = hovers[0];
+    assert!(mark.y > 1500.0, "below the first band: {mark:?}");
+    // The summary and the ask button; never the link, the dialog button or
+    // what is inside the dialog, which TD answers itself.
+    assert_eq!(controls.len(), 2, "{controls:?}");
+    let summary = controls[0];
+    let ask = controls[1];
+    assert!(summary.y > mark.y && ask.y > summary.y, "{controls:?}");
+
+    // The first screen, which the engine photographs as the page shows it
+    // rather than by a clip: any scroll or card left on the page is in it.
+    let first = layout.bands()[0];
+    let before = rig.engine.tile(id, layout.generation, first).unwrap().png;
+
+    let hover = rig
+        .engine
+        .input(
+            id,
+            layout.generation,
+            PageInput::Hover {
+                x: mark.x + 4.0,
+                y: mark.y + mark.h / 2.0,
+            },
+        )
+        .unwrap();
+    let InputAnswer::Patch(patch) = hover else {
+        panic!("the hover opened the card, so something changed: {hover:?}");
+    };
+    assert!(
+        patch.rect.y <= mark.y && patch.rect.y + patch.rect.h >= mark.y + mark.h + 90.0,
+        "the picture holds the mark and the 90 px card under it: {:?}",
+        patch.rect
+    );
+    let (w, h) = png_size(&patch.png).expect("a PNG");
+    assert!(w > 0 && h > 0);
+    // The card is open and the page scrolled to it: a band asked for now is
+    // still the page as it rests.
+    let mid = rig.engine.tile(id, layout.generation, first).unwrap().png;
+    assert!(
+        before == mid,
+        "a band photographed while a card is open does not show it"
+    );
+
+    let press = rig
+        .engine
+        .input(
+            id,
+            layout.generation,
+            PageInput::Press {
+                x: summary.x + 4.0,
+                y: summary.y + summary.h / 2.0,
+            },
+        )
+        .unwrap();
+    let InputAnswer::Relaid(opened) = press else {
+        panic!("the section opened, so the page changed: {press:?}");
+    };
+    assert!(
+        opened.height_css >= layout.height_css + 390.0,
+        "400 px of section opened: {} then {}",
+        layout.height_css,
+        opened.height_css
+    );
+    assert_ne!(opened.generation, layout.generation);
+    assert!(matches!(
+        rig.engine.tile(id, layout.generation, first),
+        Err(EngineError::Stale)
+    ));
+    let ask_now = opened.controls.as_ref().unwrap()[1];
+    assert!(ask_now.y >= ask.y + 390.0, "the button moved down with it");
+
+    let started = Instant::now();
+    let asked = rig
+        .engine
+        .input(
+            id,
+            opened.generation,
+            PageInput::Press {
+                x: ask_now.x + 4.0,
+                y: ask_now.y + ask_now.h / 2.0,
+            },
+        )
+        .unwrap();
+    assert!(
+        started.elapsed() < Duration::from_secs(5),
+        "confirm() was answered (by the DevTools client), not left open"
+    );
+    let InputAnswer::Relaid(answered) = asked else {
+        panic!("the page wrote its answer, so it changed: {asked:?}");
+    };
+
+    // The first band is above everything pressed: photographed again, it is
+    // the picture it was, with no card, no scroll and no pointer in it.
+    let after = rig.engine.tile(id, answered.generation, first).unwrap().png;
+    assert!(
+        before == after,
+        "the first band is unchanged by what happened below it"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+    rig.done();
+}
+
+/// A control whose script takes the page to another file closes the page
+/// rather than leave it showing that file: the press answers `Closed`, as a
+/// page the browser lost would, and nothing more is photographed from it.
+#[test]
+fn a_press_that_navigates_away_closes_the_page() {
+    let Some(mut rig) = Rig::new("press-away", Html::default(), Duration::from_secs(300)) else {
+        return;
+    };
+    let dir = scratch("press-away");
+    let page = dir.join("leaves.html");
+    std::fs::write(
+        dir.join("elsewhere.html"),
+        "<!DOCTYPE html><p>another file</p>",
+    )
+    .unwrap();
+    std::fs::write(
+        &page,
+        "<!DOCTYPE html><html><body style=\"margin:0\">\
+         <button id=\"go\" style=\"display:block;width:200px;height:40px\" \
+           onclick=\"location.href='elsewhere.html'\">go</button></body></html>",
+    )
+    .unwrap();
+    let layout = rig.open(&page, NARROW).unwrap();
+    let id = layout.page.expect("a live page");
+    let go = layout.controls.as_ref().unwrap()[0];
+    let pressed = rig.engine.input(
+        id,
+        layout.generation,
+        PageInput::Press {
+            x: go.x + 4.0,
+            y: go.y + 4.0,
+        },
+    );
+    assert!(matches!(pressed, Err(EngineError::Closed)), "{pressed:?}");
+    let first = layout.bands()[0];
+    assert!(matches!(
+        rig.engine.tile(id, layout.generation, first),
+        Err(EngineError::Closed)
+    ));
     let _ = std::fs::remove_dir_all(&dir);
     rig.done();
 }

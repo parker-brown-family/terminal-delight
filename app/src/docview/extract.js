@@ -222,6 +222,52 @@
     });
   }
 
+  /* What a press on the page does something to that TD does not answer
+     itself, for TD to hand the press through to (docs/plans/html-press-through).
+     Links, dialog buttons and choice cards are TD's own and left out, as is
+     anything inside a dialog (TD draws dialogs from a render of their own) and
+     the page's notes chrome. Outermost only: a press anywhere inside a control
+     is a press on it. A hover-card mark is a hover, never a control. */
+  var PRESS = 'button, summary, label, select, textarea, input:not([type=hidden]), [onclick], ' +
+    '[role=button], [role=tab], [role=switch], [role=checkbox], [role=radio], [role=menuitem], ' +
+    '[tabindex]:not([tabindex="-1"])';
+  var HOVER = '[data-tip], [data-tip-ref]';
+
+  function inside(el, marked) {
+    for (var a = el.parentElement; a; a = a.parentElement) if (marked.has(a)) return true;
+    return false;
+  }
+
+  function placed(el, dx, dy) {
+    var b = box(el, dx, dy);
+    return b && b.w > 0 && b.h > 0 ? b : null;
+  }
+
+  function controlsIn(dx, dy) {
+    var out = [], marked = new Set();
+    var all = document.body ? document.body.querySelectorAll('*') : [];
+    for (var i = 0; i < all.length && out.length < 4000; i++) {
+      var e = all[i];
+      if (ours(e) || e.closest('a[href], [data-dlg], .choice, dialog') || e.matches(HOVER)) continue;
+      if (!e.matches(PRESS) && getComputedStyle(e).cursor !== 'pointer') continue;
+      if (inside(e, marked)) continue;
+      marked.add(e);
+      var b = placed(e, dx, dy);
+      if (b) out.push(b);
+    }
+    return out;
+  }
+
+  function hoversIn(dx, dy) {
+    var out = [];
+    Array.prototype.forEach.call(document.querySelectorAll(HOVER), function (e) {
+      if (out.length >= 4000 || ours(e) || e.closest('dialog')) return;
+      var b = placed(e, dx, dy);
+      if (b) out.push(b);
+    });
+    return out;
+  }
+
   function contentDialogs() {
     return Array.prototype.filter.call(document.querySelectorAll('dialog'), function (d) {
       return d.id !== 'd-note' && d.id !== 'd-export';
@@ -257,7 +303,7 @@
   window.__terminalDelight = {
     extract: function () {
       hideNotesUi();
-      window.scrollTo(0, 0);
+      window.scrollTo({ top: 0, behavior: 'instant' });
       var dx = window.scrollX, dy = window.scrollY;
       var tagged = document.querySelectorAll('.notable').length;
       var diagnostics = (window.__tdErrors || []).map(function (m) { return 'page error: ' + m; });
@@ -293,7 +339,9 @@
         openers: openers.filter(function (o) { return !o.inside; }),
         dialogs: dialogs,
         diagnostics: diagnostics,
-        videos: videosIn(document, dx, dy)
+        videos: videosIn(document, dx, dy),
+        controls: controlsIn(dx, dy),
+        hovers: hoversIn(dx, dy)
       };
     },
 
@@ -333,8 +381,118 @@
       var d = document.getElementById(id);
       if (d && d.open) d.close();
       return true;
+    },
+
+    /* A press or a hover TD hands through to the page
+       (docs/plans/html-press-through). arm() runs before the input event,
+       settle() after it. Between them the page's own script answers the event
+       as it would in a browser; TD only watches what changed. */
+    arm: function (docY) {
+      /* A new window has no pane to land in. (alert, confirm and prompt are
+         answered by the DevTools client for every page: docview/cdp.rs.) A
+         link is TD's to follow and never reaches here. */
+      window.open = function () { return null; };
+      /* The viewport is one screen; a point below it is brought into it. */
+      var top = window.scrollY, vh = window.innerHeight;
+      /* Instantly: briefs ask for smooth scrolling, and a smooth scroll is still
+         at the top when the event lands. */
+      if (docY < top + 8 || docY > top + vh - 8) window.scrollTo({ top: Math.max(0, docY - vh / 2), behavior: 'instant' });
+      changed = [];
+      if (!watcher) {
+        watcher = new MutationObserver(function (list) {
+          list.forEach(function (m) {
+            if (m.type === 'childList') {
+              Array.prototype.forEach.call(m.addedNodes, function (n) { changed.push(n.nodeType === 1 ? n : n.parentElement); });
+              if (m.removedNodes.length) changed.push(m.target);
+            } else {
+              changed.push(m.type === 'characterData' ? m.target.parentElement : m.target);
+            }
+            quietSince = performance.now();
+          });
+        });
+        watcher.observe(document.documentElement, { subtree: true, childList: true, attributes: true, characterData: true });
+        /* A script that takes the page to another file fires this as the
+           navigation begins, before the new document replaces this one. */
+        window.addEventListener('beforeunload', function () { leaving = true; });
+      }
+      quietSince = performance.now();
+      /* A scroll's event fires a frame later, and a page may close what the
+         pointer opens on scroll (the hover card does): the event goes in
+         only once the scroll has been told. */
+      if (window.scrollY === top) return window.scrollY;
+      return new Promise(function (done) {
+        requestAnimationFrame(function () { requestAnimationFrame(function () { done(window.scrollY); }); });
+      });
+    },
+
+    /* Resolves once the page has been quiet for `quiet` ms, and no sooner than
+       `least` ms (a hover card opens after a rest of its own), nor later than
+       `most`. Answers whether anything changed, and the area it changed, in
+       page coordinates: what the mutations touched and what the pointer is
+       over, so a hover card and a :hover style are both inside it. */
+    settle: function (least, quiet, most) {
+      var start = performance.now();
+      return new Promise(function (done) {
+        function check() {
+          var now = performance.now();
+          if (now - start < most && (now - start < least || now - quietSince < quiet)) {
+            requestAnimationFrame(check);
+            return;
+          }
+          requestAnimationFrame(function () { done(measureChange()); });
+        }
+        requestAnimationFrame(check);
+      });
+    },
+
+    /* Back to the page as it is photographed: at the top. */
+    rest: function () {
+      /* A focus ring, or a hover card opened on focus, is not the page as
+         it rests. */
+      var f = document.activeElement;
+      if (f && f !== document.body && f.blur) f.blur();
+      window.scrollTo({ top: 0, behavior: 'instant' });
+      changed = [];
+      return true;
     }
   };
+
+  var watcher = null, changed = [], quietSince = 0, leaving = false;
+
+  function ours(el) {
+    return !el || el === document.documentElement || el === document.body || el.id === 'td-hide-notes-ui' ||
+      !!(el.closest && el.closest('.notebar, .note-btn, .concur-zone, nav.sections[data-reader-ui], #brief-name-cards'));
+  }
+
+  function measureChange() {
+    var sx = window.scrollX, sy = window.scrollY, vw = window.innerWidth;
+    var x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity, n = 0;
+    function take(el) {
+      if (!el || !el.getBoundingClientRect || ours(el)) return;
+      var r = el.getBoundingClientRect();
+      if (!r.width || !r.height) return;
+      x0 = Math.min(x0, r.left + sx); y0 = Math.min(y0, r.top + sy);
+      x1 = Math.max(x1, r.right + sx); y1 = Math.max(y1, r.bottom + sy);
+      n++;
+    }
+    var real = changed.filter(function (el) { return !ours(el); });
+    real.forEach(take);
+    var hovered = document.querySelectorAll(':hover');
+    var deepest = hovered.length ? hovered[hovered.length - 1] : null;
+    take(deepest);
+    var area = n ? {
+      x: Math.max(0, Math.floor(x0) - 4), y: Math.max(0, Math.floor(y0) - 4),
+      w: Math.min(vw, Math.ceil(x1) + 4) - Math.max(0, Math.floor(x0) - 4),
+      h: Math.ceil(y1) + 4 - Math.max(0, Math.floor(y0) - 4)
+    } : null;
+    return {
+      left: leaving,
+      mutated: real.length > 0,
+      area: area,
+      height: Math.ceil(document.documentElement.scrollHeight),
+      scroll_y: sy
+    };
+  }
 
   /* The page as it will be photographed, from the moment the probe is in:
      the snapshot engine starts the first screenshot while extract() is still

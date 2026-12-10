@@ -500,6 +500,8 @@ mod tests {
             dialogs: vec!["d-one".into()],
             diagnostics: vec![],
             videos: None,
+            controls: None,
+            hovers: None,
         }
     }
 

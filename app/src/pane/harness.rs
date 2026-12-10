@@ -49,8 +49,9 @@ use gpui::{
 use super::TerminalView;
 use crate::docopen::FloatHit;
 use crate::docview::engine::{
-    Anchor, Band, ChoiceOption, ConcurSupport, DialogRender, EngineError, NotesCapability,
-    PageEngine, PageId, PageLayout, PageRequest, RectCss, Tile, Unavailable,
+    Anchor, Band, ChoiceOption, ConcurSupport, DialogRender, EngineError, InputAnswer,
+    NotesCapability, PageEngine, PageId, PageInput, PageLayout, PageRequest, RectCss, Tile,
+    Unavailable,
 };
 use crate::term;
 
@@ -941,6 +942,8 @@ impl PageEngine for FakeBriefEngine {
             dialogs: vec![],
             diagnostics: vec![],
             videos: Some(vec![]),
+            controls: Some(vec![]),
+            hovers: Some(vec![]),
         })
     }
 
@@ -1002,6 +1005,8 @@ impl PageEngine for FakeFilmEngine {
                 }),
                 unkept: None,
             }]),
+            controls: Some(vec![]),
+            hovers: Some(vec![]),
         })
     }
 
@@ -1070,6 +1075,107 @@ impl PageEngine for FakeDecisionEngine {
 
     fn close(&self, page: PageId) {
         FakeBriefEngine.close(page)
+    }
+}
+
+/// [`FakeBriefEngine`]'s page with one control and one hover mark on it,
+/// recording what reaches the page instead of running a script. A press on
+/// the control lays the page out again, 600 CSS px taller, as an expandable
+/// section opening would.
+pub(super) struct FakePressEngine {
+    pub(super) interactive: bool,
+    pub(super) inputs: std::sync::Arc<std::sync::Mutex<Vec<PageInput>>>,
+    pub(super) left: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    /// What the page was last opened as, to lay it out again the same way.
+    opened: std::sync::Mutex<Option<PageRequest>>,
+}
+
+/// Where [`FakePressEngine`] puts its control and its hover mark, in CSS px:
+/// below the first anchor's choice cards and clear of every anchor.
+pub(super) const PRESS_CONTROL: RectCss = RectCss {
+    x: 40.0,
+    y: 300.0,
+    w: 200.0,
+    h: 40.0,
+};
+pub(super) const HOVER_MARK: RectCss = RectCss {
+    x: 40.0,
+    y: 400.0,
+    w: 80.0,
+    h: 20.0,
+};
+
+impl FakePressEngine {
+    pub(super) fn new(interactive: bool) -> Self {
+        FakePressEngine {
+            interactive,
+            inputs: Default::default(),
+            left: Default::default(),
+            opened: Default::default(),
+        }
+    }
+}
+
+impl PageEngine for FakePressEngine {
+    fn name(&self) -> &'static str {
+        "harness-press"
+    }
+
+    fn open(&self, req: &PageRequest) -> Result<PageLayout, EngineError> {
+        *self.opened.lock().unwrap() = Some(PageRequest {
+            path: req.path.clone(),
+            geometry: req.geometry,
+            expect: req.expect,
+        });
+        let mut layout = FakeBriefEngine.open(req)?;
+        layout.controls = Some(vec![PRESS_CONTROL]);
+        layout.hovers = Some(vec![HOVER_MARK]);
+        Ok(layout)
+    }
+
+    fn tile(&self, page: PageId, generation: u64, band: Band) -> Result<Tile, EngineError> {
+        FakeBriefEngine.tile(page, generation, band)
+    }
+
+    fn dialog(&self, page: PageId, generation: u64, id: &str) -> Result<DialogRender, EngineError> {
+        FakeBriefEngine.dialog(page, generation, id)
+    }
+
+    fn close(&self, page: PageId) {
+        FakeBriefEngine.close(page)
+    }
+
+    fn interactive(&self) -> bool {
+        self.interactive
+    }
+
+    fn input(
+        &self,
+        page: PageId,
+        generation: u64,
+        input: PageInput,
+    ) -> Result<InputAnswer, EngineError> {
+        self.inputs.lock().unwrap().push(input);
+        match input {
+            PageInput::Hover { .. } => Ok(InputAnswer::Nothing),
+            PageInput::Press { .. } => {
+                let req = self
+                    .opened
+                    .lock()
+                    .unwrap()
+                    .take()
+                    .ok_or(EngineError::Closed)?;
+                let mut layout = self.open(&req)?;
+                layout.page = Some(page);
+                layout.generation = generation + 1;
+                layout.height_css += 600.0;
+                Ok(InputAnswer::Relaid(Box::new(layout)))
+            }
+        }
+    }
+
+    fn leave(&self, _: PageId) {
+        self.left.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     }
 }
 

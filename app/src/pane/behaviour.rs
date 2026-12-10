@@ -3784,6 +3784,79 @@ fn choice_card_presses_pick_replace_and_take_back_one_note(cx: &mut TestAppConte
     }
 }
 
+/// A press or a hover the reader does not answer itself goes to the page's
+/// own script (docs/plans/html-press-through). A press on a control reaches
+/// the page at the point pressed, in the page's CSS px, and the page's new
+/// layout is the one drawn; a press on plain text reaches nothing. The
+/// pointer coming onto a hover mark hands the hover through, and leaving it
+/// tells the page the pointer left. With `interactive = false` nothing
+/// reaches the page at all.
+#[gpui::test]
+fn a_press_on_a_control_and_a_hover_on_a_mark_reach_the_page(cx: &mut TestAppContext) {
+    use super::harness::{FakePressEngine, HOVER_MARK, PRESS_CONTROL};
+    use crate::docview::engine::PageInput;
+    for interactive in [true, false] {
+        let (mut pane, _dir, brief, _) = pane_showing_a_brief(cx, "reader-press-through");
+        let engine = std::sync::Arc::new(FakePressEngine::new(interactive));
+        let (inputs, left) = (engine.inputs.clone(), engine.left.clone());
+        pane.html_engine(Ok(engine));
+        open_the_brief_with_a_note(&mut pane, &brief, true);
+        let mut reader = pane.open_reader((1200., 800.));
+        reader.wait(&mut pane, 300);
+        let view = pane.lent().unwrap();
+        let height =
+            |pane: &mut Pane| view.update(pane.cx, |v, _| v.page_laid_out().unwrap().height_css);
+        let before = height(&mut pane);
+
+        // Plain text, between the control and the mark: nothing reaches the page.
+        reader.click(&mut pane, point(px(600.), px(360.)));
+        reader.wait(&mut pane, 50);
+        assert!(
+            inputs.lock().unwrap().is_empty(),
+            "a press on text is the reader's"
+        );
+
+        let (cx_, cy) = (PRESS_CONTROL.x + 20., PRESS_CONTROL.y + 10.);
+        reader.click(&mut pane, point(px(cx_), px(cy)));
+        reader.wait(&mut pane, 50);
+        let (hx, hy) = (HOVER_MARK.x + 10., HOVER_MARK.y + 5.);
+        reader.hover(&mut pane, point(px(hx), px(hy)));
+        reader.wait(&mut pane, 50);
+        reader.hover(&mut pane, point(px(hx + 2.), px(hy)));
+        reader.wait(&mut pane, 50);
+        reader.hover(&mut pane, point(px(700.), px(700.)));
+        reader.wait(&mut pane, 50);
+
+        let got = inputs.lock().unwrap().clone();
+        if !interactive {
+            assert!(
+                got.is_empty(),
+                "interactive = false keeps the page a picture: {got:?}"
+            );
+            assert_eq!(height(&mut pane), before);
+            continue;
+        }
+        assert_eq!(
+            got,
+            vec![
+                PageInput::Press { x: cx_, y: cy },
+                PageInput::Hover { x: hx, y: hy },
+            ],
+            "the press where it landed, then one hover for the mark however the pointer moves on it"
+        );
+        assert_eq!(
+            height(&mut pane),
+            before + 600.0,
+            "the page as the press left it is the one drawn"
+        );
+        assert_eq!(
+            left.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "leaving the mark told the page once"
+        );
+    }
+}
+
 /// A brief read through Alt+R takes notes in the reader exactly as it does on
 /// its pane. With Alt held over it, a press inside an element opens that
 /// element's note box; the keys write the note, and Ctrl+Enter adds it; Escape
