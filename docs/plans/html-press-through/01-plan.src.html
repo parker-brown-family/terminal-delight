@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="en"><head><title>Let a press reach the page</title><!-- briefing: {"id": "html-press-through-plan", "purpose": "decision"} --><!--BRIEF:head-->
+<style>
+/* This brief's own figures and notes. The house look arrives through BRIEF:head, and it
+   already sizes a drawing: figure svg { display: block; width: 100%; height: auto }. Scope any
+   SVG rule of your own to figure svg; a bare svg { } also resizes the page's own controls. */
+.small{font-size:13px;color:var(--dim)}
+table.ledger{width:100%;border-collapse:collapse;font-size:14px}
+table.ledger td,table.ledger th{padding:7px 10px;border-bottom:1px solid var(--line);text-align:left;vertical-align:top}
+figure svg .t{font:13px var(--sans);fill:var(--fg)}
+figure svg .tb{font:600 14px var(--sans);fill:var(--fgb)}
+figure svg .m{font:12px var(--mono);fill:var(--dim)}
+</style></head><body>
+<!--brief-content-->
+<header class="top"><div class="wrap"><div class="eyebrow">Terminal Delight · document reader · plan · grade 6 of 10 · one approval</div><div class="opening" id="top" data-brief-anchor="top"><h1>Let a press reach the page</h1> <p class="lede">About half of what you can press or hover in our briefs does nothing in Terminal Delight's reader. The browser page behind the picture is already live, so I propose sending it every press and hover the reader doesn't claim for itself. That way every control works without being rebuilt by hand, one at a time.</p></div><nav class="sections"></nav></div></header>
+<main class="wrap">
+<section class="pane"><h2 id="sec-merged" data-brief-anchor="sec-merged"><span class="n">00</span> Done first: choice cards are merged into dev/0.5.6</h2>
+<p>Astra's change to make choice cards pressable in the reader is merged, with no cutover. The full suite passed 3,875 tests with none failing, the lint was clean, and every CI check passed. The Threshing Floor test that failed in the first run passed in the rerun; the first run had been cut off by the full <code>/tmp</code>. The change reaches your screen with the next build you install. <a href="https://github.com/parker-brown-family/terminal-delight/pull/1566">The merged pull request</a> has the details.</p></section>
+<section class="pane"><h2 id="sec-gap" data-brief-anchor="sec-gap"><span class="n">01</span> Half of what our briefs offer can't be used in the reader</h2>
+<p>I opened all 707 briefs under the reports folder and Terminal Delight's plans, set up the way the reader sets them up, and counted everything a browser lets you press or hover. Only links, dialog buttons and, after today's merge, choice cards work in the reader. The biggest group it can't use is the hover cards on labels and figure marks that briefs gained this week. 181 of the 707 briefs have at least one control the reader can't use.</p>
+<figure id="fig-census" data-brief-anchor="fig-census"><span class="lbl">01 · What can be pressed or hovered in 707 briefs, and whether the reader can use it</span>
+<svg viewBox="0 0 900 280" role="img" aria-label="Bar chart: of 8,251 pressable or hoverable things in 707 briefs, links, dialog buttons and choice cards work in the reader; 3,533 other controls, 245 expandable sections and 65 form fields do not"><text class="t" x="10" y="35">Links</text><rect x="170" y="20" width="300" height="20" rx="4" fill="#6fe3a3" opacity=".85"/><text class="m" x="476" y="35">3,835 · work today</text><text class="t" x="10" y="77">Dialog buttons</text><rect x="170" y="62" width="44" height="20" rx="4" fill="#6fe3a3" opacity=".85"/><text class="m" x="220" y="77">562 · work today</text><text class="t" x="10" y="119">Choice cards</text><rect x="170" y="104" width="2" height="20" rx="4" fill="#6fe3a3" opacity=".85"/><text class="m" x="178" y="119">11 · work once Astra's change merges</text><text class="t" x="10" y="161">Other controls</text><rect x="170" y="146" width="276" height="20" rx="4" fill="var(--serious, #e8823a)" opacity=".85"/><text class="m" x="452" y="161">3,533 · label and figure hover cards, buttons, tabs</text><text class="t" x="10" y="203">Expandable sections</text><rect x="170" y="188" width="19" height="20" rx="4" fill="var(--serious, #e8823a)" opacity=".85"/><text class="m" x="195" y="203">245 · nothing happens</text><text class="t" x="10" y="245">Form fields</text><rect x="170" y="230" width="5" height="20" rx="4" fill="#8a8a8a" opacity=".85"/><text class="m" x="181" y="245">65 · not in this plan</text></svg>
+<figcaption><b>4,408 of 8,251 things you can press or hover in our briefs (53%) work in the reader; most of the rest are hover cards and buttons the reader cannot reach.</b></figcaption><p class="small">Measured: a headless census of every brief with a notes island. Anything with a pointer cursor, or a button, summary, form field or focusable element, outside the notes controls, counting only the outermost of nested ones. "Other controls" is a proxy: a pointer cursor says something is pressable, not what it does. Script: <code>evidence/tracer.mjs</code>.</p></figure></section>
+
+<section class="pane"><h2 id="sec-idea" data-brief-anchor="sec-idea"><span class="n">02</span> The page behind the picture is already live, and presses never reach it</h2>
+<p>The reader keeps one Chromium page open for each brief, with the brief's own script running and the network off, and photographs it in bands. When you press, the reader checks its own short list (links, dialog buttons, its own note and concur controls) and drops everything else. The change: a press or hover the reader doesn't claim goes into that live page as a real one. If the page changes, the reader re-photographs only the part that changed. If the page's own notes script records something, such as a pick, the reader saves it through the same notes write it uses today.</p>
+<figure id="fig-path" data-brief-anchor="fig-path"><span class="lbl">02 · Where a press goes, today and proposed (yellow = the new parts)</span>
+<svg viewBox="0 0 900 250" role="img" aria-label="A press in the pane is checked against the reader's own list; today anything else is dropped; proposed, it goes to the live page, changed areas are re-photographed and page notes go through the existing notes write">
+<rect class="box struct" x="10" y="95" width="150" height="60" rx="10"/><text class="tb" x="85" y="122" text-anchor="middle">You press</text><text class="m" x="85" y="140" text-anchor="middle">or hover</text>
+<path class="wire" d="M160 125 H200" fill="none"/>
+<rect class="box struct" x="200" y="85" width="200" height="80" rx="10"/><text class="tb" x="300" y="112" text-anchor="middle">The reader's own list</text><text class="m" x="300" y="132" text-anchor="middle">link · dialog · note</text><text class="m" x="300" y="150" text-anchor="middle">concur · choice</text>
+<path class="wire" d="M300 85 V40 H440" fill="none"/><rect class="box ok" x="440" y="15" width="200" height="50" rx="10"/><text class="t" x="540" y="45" text-anchor="middle">handled, as today</text>
+<path class="wire" d="M400 125 H440" fill="none"/>
+<rect class="box rec" x="440" y="95" width="200" height="60" rx="10" style="stroke:#e8c46a"/><text class="tb" x="540" y="120" text-anchor="middle">anything else</text><text class="m" x="540" y="140" text-anchor="middle">today: dropped</text>
+<path class="wire" d="M640 125 H680" fill="none" style="stroke:#e8c46a"/>
+<rect class="box" x="680" y="80" width="210" height="90" rx="10" style="stroke:#e8c46a;fill:#e8c46a22"/><text class="tb" x="785" y="108" text-anchor="middle">into the live page</text><text class="m" x="785" y="128" text-anchor="middle">as a real click or hover</text><text class="m" x="785" y="146" text-anchor="middle">its own script answers</text>
+<path class="wire" d="M720 170 V210 H640" fill="none" style="stroke:#e8c46a"/><rect class="box" x="400" y="185" width="240" height="50" rx="10" style="stroke:#e8c46a;fill:#e8c46a22"/><text class="t" x="520" y="215" text-anchor="middle">re-photograph what changed</text>
+<path class="wire" d="M815 170 V185" fill="none" style="stroke:#e8c46a"/><rect class="box" x="740" y="185" width="150" height="50" rx="10" style="stroke:#e8c46a;fill:#e8c46a22"/><text class="t" x="815" y="206" text-anchor="middle">notes it records</text><text class="m" x="815" y="224" text-anchor="middle">existing notes write</text>
+</svg>
+<figcaption><b>Nothing new is built for each kind of control: the page's own script does what it does in a browser, and the reader only re-photographs and saves.</b></figcaption><p class="small">A proposal, drawn from the reader's code: the press order in <code>docview/page.rs</code>, the live page and the network block in <code>docview/snapshot.rs</code>. The engine's header already plans for "a live engine later", and the architecture for the reader names letting the page's own script write as "the strongest argument for one".</p></figure></section>
+
+<section class="pane"><h2 id="sec-tracer" data-brief-anchor="sec-tracer"><span class="n">03</span> The tracer round: a real click works, and motion is possible but rough</h2>
+<table class="ledger" id="tbl-tracer" data-brief-anchor="tbl-tracer"><thead><tr><th>What was tried, on a page set up as the reader sets it up</th><th>Result</th></tr></thead><tbody>
+<tr><td>A real click sent into a choice card through the browser's own input channel</td><td>56 ms; the page's notes script recorded the pick and lit the card; no page errors</td></tr>
+<tr><td>Reading the page's notes back</td><td>The changed pick came back exactly as a note</td></tr>
+<tr><td>Re-photographing one card's area</td><td>8 to 13 times a second with the card on screen; 762 ms when it is off screen</td></tr>
+<tr><td>The browser's own screen stream during a glitch</td><td>about 8 frames a second, whole viewport</td></tr>
+</tbody></table>
+<p class="small">Measured headless with Chromium 1255, at the reader's width and scale. Scripts: <code>evidence/tracer.mjs</code>, <code>evidence/motion.mjs</code>. Inside Terminal Delight itself nothing has been tried yet; that is the first slice.</p></section>
+
+<section class="pane"><h2 id="sec-build" data-brief-anchor="sec-build"><span class="n">04</span> Built in four slices, each working end to end</h2>
+<ol>
+<li><b>Presses reach the page.</b> An expandable section opens when you press it, end to end: the press goes into the page, the changed area is re-photographed, and the anchors are read again. A page's attempts to navigate, open a window or ask <code>confirm()</code> are answered no.</li>
+<li><b>The page's notes are saved.</b> A pick or note the page's own script makes is saved through the reader's existing notes write, with the same add, delete and concur steps the browser review server already sends. A test checks that pressing a choice card by this route and by Astra's direct route give the same file.</li>
+<li><b>Hover cards appear.</b> The pointer's position goes to the page at most fifteen times a second. The area around a hover card is re-photographed while it shows, and put back when the pointer leaves.</li>
+<li><b>Motion, if you choose it.</b> While something on screen is animating, the reader refreshes just that area at up to ten frames a second. It stops the moment the animation does, and whenever the pane is hidden.</li>
+</ol>
+<p>Each slice is tested against a real Chromium, beside the reader's existing browser tests, and with the reader's harness for the routing. It is all behind one setting in <code>documents.toml</code>, so turning it off gives you today's reader. Not in this plan: typing into form fields (65 of them), and replacing the picture with a full live stream.</p>
+</section>
+
+<section class="pane"><h2 id="sec-doubt" data-brief-anchor="sec-doubt"><span class="n">05</span> Three things the tracer round couldn't settle</h2>
+<ol><li><b>Re-photograph speed inside the reader.</b> 762 ms for an area off screen is too slow. The fix, photographing only what changed, hasn't been measured.</li>
+<li><b>Hover cards drawn outside their label's box.</b> The area to re-photograph has to come from the card itself, not from the label.</li>
+<li><b>Page state between photographs.</b> An open section or a picked tab may not survive the reader reloading the page.</li></ol></section>
+<section class="pane"><h2 id="sec-decide" data-brief-anchor="sec-decide"><span class="n">06</span> One call is yours: how far the first build goes</h2>
+<div class="grill">
+<div class="ask choice" id="q-scope" data-brief-anchor="q-scope"><h3>What should the first build cover?</h3>
+<p>A "go" approves the plan with the recommended card.</p>
+<div class="options">
+<div class="option"><h4>Presses only</h4><p class="meta">slices 1 and 2</p><p>Buttons, tabs, expandable sections and the page's own notes work. Hover cards and motion wait.</p>
+<ul class="stats"><li style="--v:.25"><span>Effort</span><b>low</b></li><li><span>Share fixed</span><b>unmeasured</b></li></ul></div>
+<div class="option" data-rec><h4>Presses and hover cards</h4><p class="meta">slices 1 to 3</p><p>Adds the label and figure hover cards, the largest group the reader can't use today. Motion waits until a changed area can be photographed fast enough.</p>
+<ul class="stats"><li style="--v:.55"><span>Effort</span><b>medium</b></li><li><span>Share fixed</span><b>most, unmeasured</b></li></ul></div>
+<div class="option"><h4>Everything, motion too</h4><p class="meta">slices 1 to 4</p><p>Adds the glitch and the breathe glow inside the reader, at up to ten frames a second while something animates.</p>
+<ul class="stats"><li style="--v:.85"><span>Effort</span><b>high</b></li><li style="--v:.6"><span>CPU while moving</span><b>some</b></li></ul></div>
+</div></div>
+</div>
+<p class="small">The "share fixed" bars are hatched on purpose. The census counts controls by kind, but how many of the 3,533 other controls are hover cards and how many are buttons is unmeasured.</p></section>
+<footer><p>Primary artifact: this brief. Supporting: <code>00-status.md</code> beside it, the tracer scripts in <code>evidence/</code>, and <a href="https://github.com/parker-brown-family/terminal-delight/pull/1566">the choice-card change, merged today</a>.</p></footer></main>
+<script type="application/json" id="brief-names">[
+{"name":"Astra","kind":"model","is":"OpenAI's GPT-6.2 Astra, which built the reader's direct route for choice cards earlier today"}
+]</script>
+<!--/brief-content-->
+<!--BRIEF:notes--></body></html>
