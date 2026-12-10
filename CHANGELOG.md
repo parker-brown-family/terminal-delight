@@ -7,6 +7,12 @@ reaches 1.0. Until then, `0.x` minor bumps may include breaking changes.
 
 ## [Unreleased]
 
+- **Re-snapshots preserve `ORIGIN` cursor position and reset scroll margins and
+  alt screen.** `gridwire::encode_snapshot` now restores `TermMode::ORIGIN`
+  (`?6h`/`?6l`) before cursor placement (preventing `?6h` from homing the cursor
+  to `(0, 0)` and triggering repeated divergence repairs) and resets active
+  DECSTBM scroll margins (`\x1b[r`) and stray alternate-screen state
+  (`\x1b[?1049l`) before repainting.
 - **A launcher can ask your window for a tab.** `terminal-delight ctl
   request-tab --cwd <dir> [--run <cmd>] [--from <name>]` puts a question on the
   window, such as *Folio asks to open a tab in ~/Work/x that runs: claude*.
