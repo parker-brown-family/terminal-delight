@@ -10978,6 +10978,45 @@ impl Workspace {
         )
     }
 
+    /// A floating page's controls, hover marks and press and hover times, as
+    /// the pane's answer and one line of JSON. Measurements only: the page's
+    /// words never leave it.
+    pub(crate) fn doc_page(&mut self, cx: &mut Context<Self>) -> String {
+        let mut got = None;
+        let said = self.act_on_picked_pane(
+            cx,
+            |v| !v.agent_access.is_off_limits() && v.has_float(),
+            "no pane has a floating document open (an off-limits pane takes none from here)",
+            |view, cx| got = view.float_page_probe(cx),
+        );
+        match got {
+            Some(json) => format!("{said} {json}"),
+            None => said,
+        }
+    }
+
+    /// A press, or the pointer resting, at a point on a floating page, in its
+    /// own CSS pixels: what `doc page` lists, reached as a hand reaches it.
+    pub(crate) fn doc_input(
+        &mut self,
+        press: bool,
+        x: f32,
+        y: f32,
+        cx: &mut Context<Self>,
+    ) -> String {
+        let mut got = None;
+        let said = self.act_on_picked_pane(
+            cx,
+            |v| v.agent_access.takes_writes() && v.has_float(),
+            "no pane has a floating document open (an off-limits pane takes none from here)",
+            |view, cx| got = Some(view.float_page_input(press, x, y, cx)),
+        );
+        match got {
+            Some(Err(why)) => format!("err {why}"),
+            _ => said,
+        }
+    }
+
     /// What an open brief shows of its notes — the floating square's, else a
     /// Document face's — as the pane's answer and one line of JSON: the
     /// state (notes, or why it is read-only), the counts the bar shows, and
@@ -49399,7 +49438,11 @@ mod tests {
     fn the_sockets_bench_verbs_never_pick_an_off_limits_pane() {
         // Reading verbs skip an off-limits pane; every verb that types,
         // clicks, chooses or changes a document also skips a read-only one.
-        let reads = ["pub(crate) fn bench_probe(", "pub(crate) fn doc_notes("];
+        let reads = [
+            "pub(crate) fn bench_probe(",
+            "pub(crate) fn doc_notes(",
+            "pub(crate) fn doc_page(",
+        ];
         let writes = [
             "pub(crate) fn bench_say(",
             "pub(crate) fn bench_type(",
@@ -49408,6 +49451,7 @@ mod tests {
             "fn drain_pending_pointer(",
             "pub(crate) fn doc_here(",
             "pub(crate) fn doc_scroll(",
+            "pub(crate) fn doc_input(",
             "pub(crate) fn doc_note(",
             "pub(crate) fn doc_close(",
             "pub(crate) fn doc_beside(",

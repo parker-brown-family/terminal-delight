@@ -159,6 +159,10 @@ pub(crate) enum Req {
     DocClose(mpsc::Sender<String>),
     /// Scroll a floating document. See [`Cmd::DocScroll`].
     DocScroll(f32, mpsc::Sender<String>),
+    /// Read a floating page's controls and times. See [`Cmd::DocPage`].
+    DocPage(mpsc::Sender<String>),
+    /// Press or rest on a floating page. See [`Cmd::DocInput`].
+    DocInput(bool, f32, f32, mpsc::Sender<String>),
     /// Read what an open brief shows of its notes. See [`Cmd::DocNotes`].
     DocNotes(mpsc::Sender<String>),
     /// Add, delete, concur or save in an open brief. See [`Cmd::DocNote`].
@@ -477,6 +481,15 @@ enum Cmd {
     /// Scroll the floating document by this many logical pixels, down when
     /// positive — the wheel over it, for a caller with no pointer.
     DocScroll(f32),
+    /// A floating page's controls and hover marks, in page CSS pixels, where
+    /// the view is, and the last press and hover times: one line of JSON
+    /// after the pane's answer. For timing presses and hovers in a real
+    /// window, which nothing else on the socket can reach.
+    DocPage,
+    /// A press (`true`) or the pointer resting (`false`) at a point on the
+    /// floating page, in its own CSS pixels, through the handlers a hand
+    /// reaches. The point must be in view (`doc scroll` first).
+    DocInput(bool, f32, f32),
     /// What an open brief shows of its notes: the state, the bar's counts,
     /// and the map copy map would give — one line of JSON after the pane's
     /// answer. For a caller with no eyes, which is how the notes layer is
@@ -559,7 +572,7 @@ const USAGE: &str = "ping | whoami | paint on|off|toggle|status | \
      bench on|off|toggle|choose <n>|submit|say <text>|type <text>|probe | \
      bench click|hover <x> <y> [alt|ctrl|ctrl-alt] | \
      doc here <absolute path> | doc beside <absolute path> | doc close | \
-     doc scroll <pixels> | doc notes | doc note add <nid> <text> | \
+     doc scroll <pixels> | doc page | doc press|hover <x> <y> | doc notes | doc note add <nid> <text> | \
      doc note delete <nid> <text> | doc concur <nid> | doc save | \
      mcp status | mcp on|off, mcp writes on|off, mcp expose agents|all (err unless the window started with TD_MCP_SCRIPTED=1) | \
      mcp rpc <json> | mcp from <session> <pane|-> rpc <json> | \
@@ -714,6 +727,15 @@ fn parse_line(s: &str) -> Result<Cmd, String> {
             nid: (*nid).to_string(),
         })),
         ["doc", "save"] => Ok(Cmd::DocNote(crate::docview::NotesCommand::Save)),
+        ["doc", "page"] => Ok(Cmd::DocPage),
+        ["doc", verb @ ("press" | "hover"), x, y] => match (x.parse::<f32>(), y.parse::<f32>()) {
+            (Ok(x), Ok(y)) if x.is_finite() && y.is_finite() => {
+                Ok(Cmd::DocInput(*verb == "press", x, y))
+            }
+            _ => Err(format!(
+                "doc {verb}: {x:?} {y:?} is not a point on the page"
+            )),
+        },
         ["doc", "scroll", px] => px
             .parse::<f32>()
             .ok()
@@ -1167,6 +1189,22 @@ fn handle_conn(
                 "err ui gone".into()
             }
         }
+        Ok(Cmd::DocPage) => {
+            let (rtx, rrx) = mpsc::channel();
+            if tx.send(Req::DocPage(rtx)).is_ok() {
+                bench_outcome(rrx)
+            } else {
+                "err ui gone".into()
+            }
+        }
+        Ok(Cmd::DocInput(press, x, y)) => {
+            let (rtx, rrx) = mpsc::channel();
+            if tx.send(Req::DocInput(press, x, y, rtx)).is_ok() {
+                bench_outcome(rrx)
+            } else {
+                "err ui gone".into()
+            }
+        }
         Ok(Cmd::DocNotes) => {
             let (rtx, rrx) = mpsc::channel();
             if tx.send(Req::DocNotes(rtx)).is_ok() {
@@ -1341,6 +1379,12 @@ pub fn start(cx: &mut Context<Workspace>) {
                     }
                     Req::DocScroll(px, reply) => {
                         let _ = reply.send(ws.doc_scroll(px, cx));
+                    }
+                    Req::DocPage(reply) => {
+                        let _ = reply.send(ws.doc_page(cx));
+                    }
+                    Req::DocInput(press, x, y, reply) => {
+                        let _ = reply.send(ws.doc_input(press, x, y, cx));
                     }
                     Req::DocNotes(reply) => {
                         let _ = reply.send(ws.doc_notes(cx));
@@ -2039,6 +2083,8 @@ fn is_person_acting(cmd: &Cmd) -> bool {
             | Cmd::DocBeside(_)
             | Cmd::DocClose
             | Cmd::DocScroll(_)
+            | Cmd::DocPage
+            | Cmd::DocInput(..)
             | Cmd::DocNotes
             | Cmd::DocNote(_)
     )
@@ -2059,6 +2105,9 @@ fn person_acting_label(cmd: &Cmd) -> &'static str {
         Cmd::DocBeside(_) => "doc beside",
         Cmd::DocClose => "doc close",
         Cmd::DocScroll(_) => "doc scroll",
+        Cmd::DocPage => "doc page",
+        Cmd::DocInput(true, ..) => "doc press",
+        Cmd::DocInput(false, ..) => "doc hover",
         Cmd::DocNotes => "doc notes",
         Cmd::DocNote(_) => "doc note",
         _ => "that",
@@ -3025,6 +3074,17 @@ mod tests {
     #[test]
     fn a_floating_document_scrolls_without_a_pointer() {
         assert!(matches!(parse_line("doc scroll 2400"), Ok(Cmd::DocScroll(p)) if p == 2400.0));
+        assert!(matches!(parse_line("doc page"), Ok(Cmd::DocPage)));
+        assert!(matches!(
+            parse_line("doc press 60 310.5"),
+            Ok(Cmd::DocInput(true, x, y)) if x == 60.0 && y == 310.5
+        ));
+        assert!(matches!(
+            parse_line("doc hover 50 405"),
+            Ok(Cmd::DocInput(false, ..))
+        ));
+        assert!(parse_line("doc press 60").is_err());
+        assert!(parse_line("doc hover x 4").is_err());
         assert!(matches!(parse_line("doc scroll -120.5"), Ok(Cmd::DocScroll(p)) if p == -120.5));
         assert!(parse_line("doc scroll down").is_err());
         assert!(parse_line("doc scroll NaN").is_err());

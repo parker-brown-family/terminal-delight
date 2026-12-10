@@ -216,8 +216,9 @@ fn home(p: &mut LivePage) -> Result<(), EngineError> {
     SnapshotEngine::evaluate(
         &p.cdp,
         &p.session,
-        "(window.__terminalDelight && window.__terminalDelight.rest(), new Promise(r => \
-         requestAnimationFrame(() => requestAnimationFrame(() => r(true)))))",
+        // No wait for a frame: every capture that follows waits for a
+        // fresh one of its own, and a press is measured from layout.
+        "(window.__terminalDelight && window.__terminalDelight.rest(), true)",
         "put the page back",
     )?;
     p.disturbed = false;

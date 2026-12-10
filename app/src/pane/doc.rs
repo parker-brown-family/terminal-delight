@@ -1128,6 +1128,29 @@ impl TerminalView {
 
     /// Scroll the floating document by `dy` logical pixels, down when
     /// positive, as a wheel over it would.
+    /// `ctl doc page` on the floating square.
+    pub(crate) fn float_page_probe(&self, cx: &App) -> Option<String> {
+        self.float
+            .as_ref()
+            .and_then(|f| f.view.read(cx).page_probe())
+    }
+
+    /// `ctl doc press` and `ctl doc hover` on the floating square.
+    pub(crate) fn float_page_input(
+        &mut self,
+        press: bool,
+        x: f32,
+        y: f32,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        let view = self
+            .float
+            .as_ref()
+            .map(|f| f.view.clone())
+            .ok_or("no floating document")?;
+        view.update(cx, |doc, cx| doc.page_input(press, x, y, cx))
+    }
+
     pub(crate) fn scroll_float(&mut self, dy: f32, cx: &mut Context<Self>) {
         if let Some(view) = self.float.as_ref().map(|f| f.view.clone()) {
             let delta = gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(-dy)));

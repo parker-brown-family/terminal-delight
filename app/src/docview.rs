@@ -1033,6 +1033,37 @@ impl DocumentView {
         }
     }
 
+    /// `ctl doc page`: a page's controls, hover marks and press and hover
+    /// times, as one line of JSON; `None` for any other document.
+    pub fn page_probe(&self) -> Option<String> {
+        self.backend.page_probe()
+    }
+
+    /// `ctl doc press` and `ctl doc hover`: a press, or the pointer resting,
+    /// at a point on the page in its own CSS pixels, through the same
+    /// handlers a hand reaches. The point must be in view.
+    pub fn page_input(
+        &mut self,
+        press: bool,
+        x: f32,
+        y: f32,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        let at = self
+            .backend
+            .view_point(x, y)
+            .ok_or_else(|| format!("({x}, {y}) on the page is not in view: scroll there first"))?;
+        if press {
+            let (backend, view) = self.backend_and_view();
+            backend.press(at, &view, cx);
+            self.backend.end_press();
+        } else {
+            self.backend.hover(Some(at), cx);
+        }
+        cx.notify();
+        Ok(())
+    }
+
     /// The pointer moved over the document, or left it (`None`): flat and
     /// view-local, un-bent by the pane like a press. Only a brief listens,
     /// because its note buttons show under the pointer as a browser shows
