@@ -1661,7 +1661,7 @@ fn a_press_that_navigates_away_closes_the_page() {
     let dir = scratch("press-away");
     let page = dir.join("leaves.html");
     std::fs::write(
-        &dir.join("elsewhere.html"),
+        dir.join("elsewhere.html"),
         "<!DOCTYPE html><p>another file</p>",
     )
     .unwrap();
