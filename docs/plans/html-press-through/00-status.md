@@ -12,7 +12,7 @@ Turned out to be: (filled in at the end)
   - [ ] slice 1 — presses reach the page (an expandable section, end to end)
   - [ ] slice 2 — the page's notes are saved through the existing notes write
   - [ ] slice 3 — hover cards appear
-  - [ ] slice 4 — motion (only if chosen)
+  - [~] slice 4 — motion: DROPPED. Parker, note on sec-build 2026-12-10: "animation in TD are basically a hard no at this point. we already have video, but animations inside html are just not that important."
 - [ ] 9 two reviews
 - [ ] 10 completion brief
 
@@ -20,3 +20,4 @@ Turned out to be: (filled in at the end)
 - Parker asked on 2026-12-10, right after the choice-card work (PR #1566, issue #1565): "it seems like it could come through with some additional richness and interactability with html - assess and improve the html interaction surface in terminal delight if it makes sense".
 - He said NO CUTOVER that day: merge, never restart or reinstall the running TD.
 - The architecture this extends: `docs/plans/gui-in-the-tui/02-architecture.md` (least-confident decision 2, and the amendment that a live engine would be Chromium over DevTools, never Servo).
+- Parker's notes on 01-plan.html (2026-12-10): picked "Presses and hover cards (recommended)"; asked "can i see and try and play in a different td?" — hand him a separately launched build of this branch to play with, never a cutover of his running one.

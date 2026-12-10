@@ -49,9 +49,9 @@ use serde_json::{json, Value};
 
 use super::cdp::{self, Cdp, CdpError, SessionId};
 use super::engine::{
-    layout_hash, png_size, Anchor, Band, DialogRender, EngineError, Geometry, Link,
-    NotesCapability, Opener, PageEngine, PageId, PageLayout, PageRequest, PageVideo, RectCss,
-    Target, Tile, Unavailable,
+    layout_hash, png_size, Anchor, Band, DialogRender, EngineError, Geometry, InputAnswer,
+    LayoutHash, Link, NotesCapability, Opener, PageEngine, PageId, PageInput, PageLayout,
+    PageRequest, PageVideo, Patch, RectCss, Target, Tile, Unavailable,
 };
 use super::pref;
 
@@ -70,7 +70,8 @@ pub const EXTRACT_JS: &str = include_str!("extract.js");
 ///    so a press on it opens the sound as a clip too.
 /// 9: viewport-sized bands and a validated local-resource inventory.
 /// 11: the option cards on each decision anchor.
-pub const EXTRACT_VERSION: u32 = 11;
+/// 12: the controls a press is handed through to, and the hover-card marks.
+pub const EXTRACT_VERSION: u32 = 12;
 /// With no call for this long, the browser is closed.
 pub const IDLE_SHUTDOWN: Duration = Duration::from_secs(300);
 /// The names looked for on PATH, in order.
@@ -183,6 +184,72 @@ struct LivePage {
     generation: u64,
     geometry: Geometry,
     cdp: Arc<Cdp>,
+    /// The bytes it was laid out from, for a layout made again after a press.
+    rendered: LayoutHash,
+    /// A press or a hover has scrolled it, moved the pointer onto it, or
+    /// focused something: [`home`] puts it back before anything is
+    /// photographed for the bands.
+    disturbed: bool,
+}
+
+/// How long a press is given to settle, and how long the page must then be
+/// quiet. A hover waits longer: the hover card opens after a rest of its own
+/// (300 ms in data-figures' hovercard.js).
+const PRESS_SETTLE: (u32, u32, u32) = (0, 60, 700);
+const HOVER_SETTLE: (u32, u32, u32) = (340, 60, 900);
+
+/// Put a page some input disturbed back as it is photographed: the pointer
+/// off it, nothing focused, scrolled to the top. Waits two frames, so a
+/// page that closes something on scroll or on leave has done so.
+fn home(p: &mut LivePage) -> Result<(), EngineError> {
+    if !p.disturbed {
+        return Ok(());
+    }
+    p.cdp
+        .call(
+            Some(&p.session),
+            "Input.dispatchMouseEvent",
+            json!({ "type": "mouseMoved", "x": -1, "y": -1 }),
+            CALL,
+        )
+        .map_err(|e| protocol(e, "move the pointer off the page"))?;
+    SnapshotEngine::evaluate(
+        &p.cdp,
+        &p.session,
+        "(window.__terminalDelight && window.__terminalDelight.rest(), new Promise(r => \
+         requestAnimationFrame(() => requestAnimationFrame(() => r(true)))))",
+        "put the page back",
+    )?;
+    p.disturbed = false;
+    Ok(())
+}
+
+fn layout_of(
+    id: PageId,
+    generation: u64,
+    rendered: LayoutHash,
+    geometry: Geometry,
+    got: Extracted,
+) -> PageLayout {
+    PageLayout {
+        page: Some(id),
+        generation,
+        rendered,
+        geometry,
+        height_css: got.height_css,
+        notes_file: got.notes_file,
+        reading_layout: got.reading_layout,
+        capability: got.capability,
+        anchors: got.anchors,
+        links: got.links,
+        targets: Some(got.targets),
+        openers: got.openers,
+        dialogs: got.dialogs,
+        diagnostics: got.diagnostics,
+        videos: Some(got.videos),
+        controls: got.controls,
+        hovers: got.hovers,
+    }
 }
 
 /// A page in a context of its own, attached and set up the way every page
@@ -298,6 +365,17 @@ struct Extracted {
     dialogs: Vec<String>,
     diagnostics: Vec<String>,
     videos: Vec<PageVideo>,
+    #[serde(default)]
+    controls: Option<Vec<RectCss>>,
+    #[serde(default)]
+    hovers: Option<Vec<RectCss>>,
+}
+
+/// What `settle()` in the probe answers after an input.
+#[derive(Deserialize)]
+struct Settled {
+    mutated: bool,
+    area: Option<RectCss>,
 }
 
 #[derive(Deserialize)]
@@ -674,6 +752,11 @@ impl SnapshotEngine {
             generation: 0,
             geometry: g,
             cdp: cdp.clone(),
+            rendered: LayoutHash {
+                body: 0,
+                picks: None,
+            },
+            disturbed: false,
         };
         match Self::navigate(cdp, &page, path) {
             Ok(()) => Ok(page),
@@ -1086,6 +1169,7 @@ impl SnapshotEngine {
             if p.generation != generation {
                 return Err(EngineError::Stale);
             }
+            home(&mut p)?;
             let early = match p.first.take() {
                 Some((b, shot)) if b == band && !exact => Some(shot),
                 // Asked for another band first (a link into the middle of
@@ -1230,23 +1314,8 @@ impl PageEngine for SnapshotEngine {
             let id = PageId(self.next_page.fetch_add(1, Ordering::SeqCst));
             let generation = self.next_generation.fetch_add(1, Ordering::SeqCst);
             page.generation = generation;
-            let layout = PageLayout {
-                page: Some(id),
-                generation,
-                rendered: req.expect,
-                geometry: req.geometry,
-                height_css: got.height_css,
-                notes_file: got.notes_file,
-                reading_layout: got.reading_layout,
-                capability: got.capability,
-                anchors: got.anchors,
-                links: got.links,
-                targets: Some(got.targets),
-                openers: got.openers,
-                dialogs: got.dialogs,
-                diagnostics: got.diagnostics,
-                videos: Some(got.videos),
-            };
+            page.rendered = req.expect;
+            let layout = layout_of(id, generation, req.expect, req.geometry, got);
             // Kept even when the first band turns out shorter than a screen:
             // Chromium is taking it either way, and the next capture waits
             // for it rather than running beside it.
@@ -1258,6 +1327,138 @@ impl PageEngine for SnapshotEngine {
 
     fn tile(&self, page: PageId, generation: u64, band: Band) -> Result<Tile, EngineError> {
         self.capture_band(page, generation, band, false)
+    }
+
+    fn interactive(&self) -> bool {
+        self.pref.interactive()
+    }
+
+    fn input(
+        &self,
+        page: PageId,
+        generation: u64,
+        input: PageInput,
+    ) -> Result<InputAnswer, EngineError> {
+        if !self.pref.interactive() {
+            return Ok(InputAnswer::Nothing);
+        }
+        self.call(|| {
+            let live = self.live(page)?;
+            let mut p = lock(&live);
+            if p.generation != generation {
+                return Err(EngineError::Stale);
+            }
+            if let Some((_, shot)) = p.first.take() {
+                if let Err(CdpError::Timeout) = shot.wait(CAPTURE) {
+                    return Err(EngineError::Timeout("capture a tile"));
+                }
+            }
+            let (x, y, press) = match input {
+                PageInput::Press { x, y } => (x, y, true),
+                PageInput::Hover { x, y } => (x, y, false),
+            };
+            if press {
+                // A press lands on the page as it rests, never on what an
+                // earlier hover left open.
+                home(&mut p)?;
+            }
+            let (cdp, s) = (p.cdp.clone(), p.session.clone());
+            let scroll_y = Self::evaluate(
+                &cdp,
+                &s,
+                &format!("window.__terminalDelight.arm({y})"),
+                "hand a press to the page",
+            )?
+            .as_f64()
+            .unwrap_or(0.0);
+            p.disturbed = true;
+            let at = |kind: &str| {
+                json!({ "type": kind, "x": x, "y": f64::from(y) - scroll_y, "button": "left", "clickCount": 1 })
+            };
+            let kinds: &[&str] = match press {
+                true => &["mouseMoved", "mousePressed", "mouseReleased"],
+                false => &["mouseMoved"],
+            };
+            for kind in kinds {
+                cdp.call(Some(&s), "Input.dispatchMouseEvent", at(kind), CALL)
+                    .map_err(|e| protocol(e, "hand a press to the page"))?;
+            }
+            let (least, quiet, most) = if press { PRESS_SETTLE } else { HOVER_SETTLE };
+            // A page whose script took it somewhere else (`location.href =`)
+            // no longer answers the probe, and its pictures would be of
+            // another file. It is closed, and the caller draws the brief
+            // from its file again.
+            let settled = Self::evaluate(
+                &cdp,
+                &s,
+                &format!(
+                    "window.__terminalDelight ? window.__terminalDelight.settle({least}, {quiet}, {most}) : null"
+                ),
+                "wait for the page to settle",
+            )?;
+            let left = settled.is_null()
+                || settled.get("left").and_then(Value::as_bool) == Some(true);
+            if left {
+                close_page(&p);
+                drop(p);
+                lock(&self.shared.pages).remove(&page);
+                return Err(EngineError::Closed);
+            }
+            let settled: Settled = serde_json::from_value(settled)
+                .map_err(|e| EngineError::Protocol(format!("the probe's answer: {e}")))?;
+            if press {
+                home(&mut p)?;
+                if !settled.mutated {
+                    return Ok(InputAnswer::Nothing);
+                }
+                let got: Extracted = serde_json::from_value(Self::evaluate(
+                    &cdp,
+                    &s,
+                    "window.__terminalDelight.extract()",
+                    "read the page",
+                )?)
+                .map_err(|e| EngineError::Protocol(format!("the probe's answer: {e}")))?;
+                let generation = self.next_generation.fetch_add(1, Ordering::SeqCst);
+                p.generation = generation;
+                return Ok(InputAnswer::Relaid(Box::new(layout_of(
+                    page,
+                    generation,
+                    p.rendered,
+                    p.geometry,
+                    got,
+                ))));
+            }
+            let Some(area) = settled.area.filter(|a| a.w >= 1.0 && a.h >= 1.0) else {
+                return Ok(InputAnswer::Nothing);
+            };
+            // The area is in page coordinates and on screen: a clip in page
+            // coordinates photographs it where the page is scrolled to
+            // (measured, evidence/seam2.mjs).
+            let shot = cdp
+                .call(
+                    Some(&s),
+                    "Page.captureScreenshot",
+                    json!({
+                        "format": "png",
+                        "fromSurface": true,
+                        "captureBeyondViewport": false,
+                        "clip": { "x": area.x, "y": area.y, "width": area.w, "height": area.h, "scale": 1 },
+                    }),
+                    CAPTURE,
+                )
+                .map_err(|e| protocol(e, "photograph what the pointer opened"))?;
+            let data = shot.get("data").and_then(Value::as_str).unwrap_or("");
+            let png = cdp::base64_decode(data).map_err(EngineError::Protocol)?;
+            Ok(InputAnswer::Patch(Patch { rect: area, png }))
+        })
+    }
+
+    fn leave(&self, page: PageId) {
+        let _ = self.call(|| {
+            let live = self.live(page)?;
+            let mut p = lock(&live);
+            home(&mut p)
+        });
     }
 
     fn dialog(&self, page: PageId, generation: u64, id: &str) -> Result<DialogRender, EngineError> {
@@ -1274,6 +1475,7 @@ impl PageEngine for SnapshotEngine {
                     return Err(EngineError::Timeout("capture the dialog"));
                 }
             }
+            home(&mut p)?;
             let (cdp, s, g) = (&p.cdp, &p.session, p.geometry);
             let quoted = serde_json::to_string(id).unwrap_or_default();
             let opened: DialogOpened = serde_json::from_value(Self::evaluate(

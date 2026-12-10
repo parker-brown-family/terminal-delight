@@ -80,6 +80,27 @@ pub trait PageEngine: Send + Sync {
     /// behind them, and the button-to-dialog mapping is plain markup.
     fn dialog(&self, page: PageId, generation: u64, id: &str) -> Result<DialogRender, EngineError>;
     fn close(&self, page: PageId);
+    /// Whether a press or a hover TD does not answer itself may reach the
+    /// page's own script (`interactive` in `documents.toml`). An engine with
+    /// no live page has nothing to hand it to.
+    fn interactive(&self) -> bool {
+        false
+    }
+    /// Hand a press or a hover to the page, as a real pointer event its own
+    /// script answers, and say what came of it. `Err(Stale)` when
+    /// `generation` is not the page's current one, `Err(Closed)` when the
+    /// page is gone; see [`PageInput`] and [`InputAnswer`].
+    fn input(
+        &self,
+        _page: PageId,
+        _generation: u64,
+        _input: PageInput,
+    ) -> Result<InputAnswer, EngineError> {
+        Err(EngineError::Closed)
+    }
+    /// The pointer left: whatever a hover opened shuts, and the page goes
+    /// back to how it is photographed. Harmless on a page never hovered.
+    fn leave(&self, _page: PageId) {}
     /// Complete local resource inventory after capture. Unknown means this
     /// render must not be reused from disk.
     fn dependencies(&self, _page: PageId) -> Option<Vec<Dependency>> {
@@ -235,6 +256,16 @@ pub struct PageLayout {
     /// "has none".
     #[serde(default)]
     pub videos: Option<Vec<PageVideo>>,
+    /// Everything on the page a press does something to that TD does not
+    /// answer itself: buttons, expandable sections, tabs, anything the page
+    /// marks pressable. A press there goes to the page's own script. `None`
+    /// from a probe too old to report them, which is unknown, not "none".
+    #[serde(default)]
+    pub controls: Option<Vec<RectCss>>,
+    /// Everything that opens a hover card when the pointer rests on it.
+    /// `None` is unknown, as above.
+    #[serde(default)]
+    pub hovers: Option<Vec<RectCss>>,
 }
 
 /// A `<video>` or `<audio>` on a page. The page is a photograph, so the
@@ -391,6 +422,8 @@ impl PageLayout {
             dialogs: vec![],
             diagnostics: vec![],
             videos: Some(vec![]),
+            controls: Some(vec![]),
+            hovers: Some(vec![]),
         }
     }
 }
@@ -403,6 +436,37 @@ pub struct Target {
     /// closed dialog, or `display: none`.
     #[serde(default)]
     pub top: Option<f32>,
+}
+
+/// A press or a hover handed through to the page, at a point in its CSS px
+/// (page coordinates, scroll added back).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum PageInput {
+    Press { x: f32, y: f32 },
+    Hover { x: f32, y: f32 },
+}
+
+/// What the page did with a [`PageInput`].
+#[derive(Debug, Default)]
+pub enum InputAnswer {
+    /// Nothing on the page changed.
+    #[default]
+    Nothing,
+    /// A press changed the page: it is laid out again under a new
+    /// generation, and every band must be photographed again. The page in
+    /// the engine now differs from the file, so none of it is for the cache.
+    Relaid(Box<PageLayout>),
+    /// A hover showed something (a hover card, a hover style): its picture,
+    /// to be drawn over the bands until the pointer moves off it.
+    Patch(Patch),
+}
+
+/// A picture of part of the page, taken while the pointer was over it.
+#[derive(Debug)]
+pub struct Patch {
+    /// Where it goes, in page CSS px.
+    pub rect: RectCss,
+    pub png: Vec<u8>,
 }
 
 /// A rectangle in CSS px: page coordinates, or relative to a dialog's box.
