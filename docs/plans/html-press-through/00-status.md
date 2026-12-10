@@ -1,12 +1,12 @@
 # Status: let a press reach the page (HTML press-through in the document reader)
 
 Grade: 6/10 — changes how the reader treats presses and saves what the page's own script records; wrong for a while before anyone notices, and behind one documents.toml setting so cheap to switch off. The document reader's own first plan graded itself 7 and recorded that a 5–6 with one plan would have done (`docs/plans/gui-in-the-tui/00-status.md`), so this gets one plan page and one approval.
-Stage: 3–6 combined plan, waiting for approval
+Stage: 8 build
 Turned out to be: (filled in at the end)
 
 - [x] 1 grade — 2026-12-10
 - [x] 2 tracer round — headless Chromium set up as the reader sets it up; evidence/tracer.mjs, evidence/motion.mjs. A CDP click into a choice card: 56 ms, the page's notes script recorded the pick, no errors. Card-area re-photograph 8–13 fps on screen, 762 ms off screen. Census: 707 briefs, 8,251 pressable or hoverable things, 4,408 (53%) usable in the reader.
-- [ ] 3–6 combined plan — [brief](01-plan.html) — waiting
+- [x] 3–6 combined plan — [brief](01-plan.html) — approved 2026-12-10 in chat, Parker: "hover would be super nice to have, let's get it in as well! <3" = presses and hover cards (slices 1–3); motion (slice 4) not in this build
 - [ ] 7 second opinion
 - [ ] 8 build
   - [ ] slice 1 — presses reach the page (an expandable section, end to end)
