@@ -1746,6 +1746,44 @@ impl NotesLayer {
         self.refresh();
     }
 
+    pub fn pick(
+        &mut self,
+        nid: String,
+        title: String,
+        option: &super::engine::ChoiceOption,
+        now: SystemTime,
+    ) -> Result<(), String> {
+        self.can_edit()?;
+        let picked = self
+            .notes()
+            .and_then(|n| n.picks().get(nid.as_str()).copied());
+        let text = (picked != Some(option.name.as_str())).then(|| {
+            let suffix = if option.recommended {
+                " (recommended)"
+            } else {
+                ""
+            };
+            format!("Picked: {}{suffix}", option.name)
+        });
+        self.pending.push(NoteEdit::SetPick {
+            nid,
+            title,
+            text,
+            ts: utc_minute(now),
+        });
+        self.said = None;
+        self.sent = None;
+        self.refresh();
+        Ok(())
+    }
+
+    pub fn saved_pick_hash(&self) -> Option<u64> {
+        match &self.base {
+            Shown::Notes { notes, .. } => notes.pick_hash(),
+            _ => None,
+        }
+    }
+
     /// Put a stamp down on a decision, or peel it off. Only where the brief
     /// takes concurs; undoing an unsaved one takes it back rather than
     /// saving a pair of edits that cancel.
@@ -2725,6 +2763,7 @@ pub fn caret_span(line: &str, at: usize) -> (String, std::ops::Range<usize>) {
 fn nid_of(e: &NoteEdit) -> &str {
     match e {
         NoteEdit::Add { nid, .. }
+        | NoteEdit::SetPick { nid, .. }
         | NoteEdit::Delete { nid, .. }
         | NoteEdit::Concur { nid, .. }
         | NoteEdit::Unconcur { nid } => nid,
@@ -2827,6 +2866,7 @@ mod tests {
             dialog: None,
             rect,
             button: rect.map(|r| rect_css(r.x + r.w - 34.0, r.y + 8.0, 26.0, 26.0)),
+            choices: None,
             concur_zone: (concur && rect.is_some()).then(|| {
                 let r = rect.unwrap();
                 rect_css(r.x + r.w - 134.0, r.y + 42.0, 120.0, 120.0)

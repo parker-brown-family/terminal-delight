@@ -1256,10 +1256,10 @@ impl DocumentView {
         changed
     }
 
-    /// The geometry the page on screen was laid out at, for a test: `None`
+    /// The page layout on screen, for a test: `None`
     /// for anything but a page, and for a page not yet laid out.
     #[cfg(test)]
-    pub(crate) fn page_laid_out(&mut self) -> Option<engine::Geometry> {
+    pub(crate) fn page_laid_out(&mut self) -> Option<&engine::PageLayout> {
         self.backend.downcast_mut::<page::PageDoc>()?.laid_out()
     }
 

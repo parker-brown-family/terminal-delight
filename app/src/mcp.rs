@@ -8933,6 +8933,7 @@ mod tests {
                     dialog: None,
                     rect: Some(rect),
                     button: None,
+                    choices: None,
                     concur_zone: a["concurrable"].as_bool().unwrap().then_some(rect),
                     has_note: None,
                     has_concur: None,

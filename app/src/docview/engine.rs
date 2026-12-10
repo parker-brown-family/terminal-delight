@@ -150,7 +150,12 @@ impl Geometry {
 
 /// Which bytes the anchors were laid out from.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
-pub struct LayoutHash(pub u64);
+pub struct LayoutHash {
+    /// Document bytes outside the reader-owned islands. Guards writes.
+    pub body: u64,
+    /// Ordinary pick notes affect the photographed card styles. Guards pixels.
+    pub picks: Option<u64>,
+}
 
 pub struct PageRequest {
     pub path: PathBuf,
@@ -361,7 +366,10 @@ impl PageLayout {
         PageLayout {
             page: None,
             generation: 1,
-            rendered: LayoutHash(1),
+            rendered: LayoutHash {
+                body: 1,
+                picks: None,
+            },
             geometry: Geometry {
                 css_width: 600,
                 viewport_css_height: 800,
@@ -421,6 +429,16 @@ fn rect_or_none<'de, D: Deserializer<'de>>(d: D) -> Result<Option<RectCss>, D::E
     Ok(raw.filter(RectCss::is_place))
 }
 
+/// A choice card on its owning decision anchor, in page or dialog coordinates.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ChoiceOption {
+    #[serde(deserialize_with = "rect_or_none")]
+    pub rect: Option<RectCss>,
+    pub name: String,
+    pub recommended: bool,
+    pub controls: Vec<RectCss>,
+}
+
 /// One element notes.js made annotatable.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 // The notes layer reads these; this slice only carries them from the page.
@@ -439,6 +457,8 @@ pub struct Anchor {
     /// Only where this brief's notes.js made a concur zone.
     #[serde(default, deserialize_with = "rect_or_none")]
     pub concur_zone: Option<RectCss>,
+    #[serde(default)]
+    pub choices: Option<Vec<ChoiceOption>>,
     /// Whether the brief's own notes.js marked it as having notes, as the
     /// page shows it. `None` from a probe too old to ask: unknown, not no.
     #[serde(default)]
@@ -707,21 +727,26 @@ pub fn fnv64(bytes: &[u8]) -> u64 {
     h
 }
 
-/// Which bytes a render was made from, with the notes left out: every byte
-/// but the notes island's open tag and text, the concurs island and the last
-/// `READER NOTES` mirror ([`super::notes::notes_regions`]). A save changes
-/// only those, so a saved note keeps its render, its cache entry and its
-/// anchors; any other byte changing is a new render. Least-confident
-/// decision 2 rests on it, and the notes-write slice measured it.
+/// A picture depends on the document and on the picks its notes.js paints.
 pub fn layout_hash(bytes: &[u8]) -> LayoutHash {
+    read_layout(bytes).0
+}
+
+pub fn read_layout(bytes: &[u8]) -> (LayoutHash, super::notes::NotesRead) {
+    let read = super::notes::read(bytes);
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
-    for piece in super::notes::outside_notes(bytes) {
+    for piece in super::notes::outside_notes(bytes, &read.regions) {
         for &b in piece {
             h ^= u64::from(b);
             h = h.wrapping_mul(0x0000_0100_0000_01b3);
         }
     }
-    LayoutHash(h)
+    let picks = read
+        .notes
+        .as_ref()
+        .and_then(|n| n.as_ref().ok())
+        .and_then(|n| n.pick_hash());
+    (LayoutHash { body: h, picks }, read)
 }
 
 #[cfg(test)]

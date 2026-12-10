@@ -69,7 +69,8 @@ pub const EXTRACT_JS: &str = include_str!("extract.js");
 /// 8: every `<audio>` is reported beside the videos, saying it is a sound,
 ///    so a press on it opens the sound as a clip too.
 /// 9: viewport-sized bands and a validated local-resource inventory.
-pub const EXTRACT_VERSION: u32 = 10;
+/// 11: the option cards on each decision anchor.
+pub const EXTRACT_VERSION: u32 = 11;
 /// With no call for this long, the browser is closed.
 pub const IDLE_SHUTDOWN: Duration = Duration::from_secs(300);
 /// The names looked for on PATH, in order.

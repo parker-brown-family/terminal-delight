@@ -1431,7 +1431,7 @@ fn ctrl_wheel_over_a_brief_lays_it_out_again_at_the_zoom(cx: &mut TestAppContext
     pane.click(at, Pane::alt());
     pane.redraw();
     let view = pane.float_view().expect("the brief opens in a square");
-    let laid = |pane: &mut Pane| view.update(pane.cx, |v, _| v.page_laid_out());
+    let laid = |pane: &mut Pane| view.update(pane.cx, |v, _| v.page_laid_out().map(|l| l.geometry));
     let before = laid(&mut pane).expect("the brief is laid out");
     let looks = pane.read(|v| v.appearance.clone());
     let body = Pane::middle(pane.float_zone(FloatHit::Body).expect("its body"));
@@ -3740,6 +3740,50 @@ fn a_document_face_lends_its_view_to_the_reader_and_gets_it_back(cx: &mut TestAp
     assert_eq!(block(&mut pane), read_to, "at the place it was read to");
 }
 
+#[gpui::test]
+fn choice_card_presses_pick_replace_and_take_back_one_note(cx: &mut TestAppContext) {
+    use super::harness::FakeDecisionEngine;
+    let (mut pane, _dir, brief, _) = pane_showing_a_brief(cx, "reader-choice");
+    pane.html_engine(Ok(std::sync::Arc::new(FakeDecisionEngine)));
+    open_the_brief_with_a_note(&mut pane, &brief, true);
+    let mut reader = pane.open_reader((1200., 800.));
+    reader.wait(&mut pane, 300);
+
+    let view = pane.lent().unwrap();
+    let (nid, title) = BRIEF_ANCHORS[0];
+    for (x, expected) in [
+        (100., Some("Picked: Steady")),
+        (240., Some("Picked: Slow breathe (recommended)")),
+        (240., None),
+    ] {
+        reader.click(&mut pane, point(px(x), px(165.)));
+        let bytes = std::fs::read(&brief).unwrap();
+        let notes = crate::docview::notes::read(&bytes).notes.unwrap().unwrap();
+        let rendered = view.update(pane.cx, |v, _| v.page_laid_out().unwrap().rendered);
+        assert_eq!(rendered.picks.is_some(), expected.is_some());
+        assert_eq!(
+            rendered.picks,
+            notes.pick_hash(),
+            "the displayed page reflects this pick"
+        );
+        let actual = notes.on(nid);
+        assert_eq!(actual.len(), 1 + usize::from(expected.is_some()));
+        assert_eq!(actual[0].text, "Keep the tiles.");
+        assert_eq!(actual.get(1).map(|n| n.text), expected);
+        let report = pane.doc_notes().unwrap();
+        assert_eq!(report["unsaved"], 0);
+        let map = report["map"].as_str().unwrap();
+        assert_eq!(
+            map.matches("· Picked: ").count(),
+            usize::from(expected.is_some())
+        );
+        if let Some(text) = expected {
+            assert_eq!(actual[1].title, Some(title));
+            assert!(map.contains(text), "{map}");
+        }
+    }
+}
+
 /// A brief read through Alt+R takes notes in the reader exactly as it does on
 /// its pane. With Alt held over it, a press inside an element opens that
 /// element's note box; the keys write the note, and Ctrl+Enter adds it; Escape
@@ -3792,7 +3836,7 @@ fn a_brief_in_the_reader_takes_notes_and_stamps_and_sends_them(cx: &mut TestAppC
         "it is drawn at the reader's size, and the square draws it nowhere"
     );
     let laid = square
-        .update(pane.cx, |v, _| v.page_laid_out())
+        .update(pane.cx, |v, _| v.page_laid_out().map(|l| l.geometry))
         .expect("the brief is laid out in the reader");
     assert_eq!(laid.css_width, 1200, "at the reader's width");
 

@@ -57,8 +57,8 @@ use super::backend::{Backend, Drawn};
 use super::cache::{self, CacheKey};
 use super::engine::ConcurSupport;
 use super::engine::{
-    layout_hash, Anchor, Band, DialogRender, EngineError, Geometry, Link, Opener, PageEngine,
-    PageId, PageLayout, PageRequest, PageVideo, RectCss, Unavailable, TILE_DEV,
+    layout_hash, read_layout, Anchor, Band, DialogRender, EngineError, Geometry, Link, Opener,
+    PageEngine, PageId, PageLayout, PageRequest, PageVideo, RectCss, Unavailable, TILE_DEV,
 };
 use super::notes::{self, NotesRead};
 use super::notes_ui::{self, LayerPress, Mark, MarkHit, NotesLayer, Pasting, Said, Words};
@@ -239,12 +239,18 @@ pub enum PageHit {
     /// A `[data-dlg]` button, and the dialog it names.
     Opener(String),
     Link(Link),
+    Choice {
+        nid: String,
+        title: String,
+        option: super::engine::ChoiceOption,
+    },
 }
 
 /// Pure. The thing under a view-local point, through the same mapping the
 /// page was drawn with: a close button first, then a dialog button, then a
-/// link. Something with no rect (inside a closed dialog) is never under it.
+/// link, then its enclosing choice card. Something with no rect (inside a closed dialog) is never under it.
 pub fn hit_at(
+    anchors: &[Anchor],
     openers: &[Opener],
     links: &[Link],
     closers: &[RectCss],
@@ -266,6 +272,20 @@ pub fn hit_at(
         .find(|l| under(l.rect))
         .cloned()
         .map(PageHit::Link)
+        .or_else(|| {
+            anchors.iter().find_map(|anchor| {
+                let option = anchor.choices.as_ref()?.iter().find(|o| {
+                    !o.name.is_empty()
+                        && under(o.rect)
+                        && !o.controls.iter().any(|c| under(Some(*c)))
+                })?;
+                Some(PageHit::Choice {
+                    nid: anchor.nid.clone(),
+                    title: anchor.title.clone(),
+                    option: option.clone(),
+                })
+            })
+        })
 }
 
 /// Pure. The file a `<video>` under a view-local point plays, through the
@@ -1231,11 +1251,10 @@ impl PageDoc {
         }
     }
 
-    /// The geometry the render on screen was laid out at, for a test to see a
-    /// zoom reach the engine. `None` before the first render lands.
+    /// The layout currently on screen, including its geometry and render hash. `None` before the first render lands.
     #[cfg(test)]
-    pub(crate) fn laid_out(&self) -> Option<Geometry> {
-        self.current.as_ref().map(|r| r.layout.geometry)
+    pub(crate) fn laid_out(&self) -> Option<&PageLayout> {
+        self.current.as_ref().map(|r| &r.layout)
     }
 
     /// One press of a zoom control, or a notch of ctrl+wheel: the reader's
@@ -1354,8 +1373,7 @@ impl PageDoc {
                         (path.clone(), root.clone(), engine.clone(), wanted.flag());
                     async move {
                         let bytes = std::fs::read(&path).map_err(|e| (path.display().to_string(), e.to_string()))?;
-                        let hash = layout_hash(&bytes);
-                        let read = notes::read(&bytes);
+                        let (hash, read) = read_layout(&bytes);
                         let key = cache::key(&path, hash, g, name, EXTRACT_VERSION);
                         let cached = cache::lookup(&root, key);
                         let looked = started.elapsed().as_secs_f64() * 1000.0;
@@ -1480,7 +1498,7 @@ impl PageDoc {
                     Err(EngineError::FileChanged) if attempt == 0 => {
                         let p = path.clone();
                         let reread = cx.background_spawn(async move {
-                            std::fs::read(&p).map(|bytes| (layout_hash(&bytes), notes::read(&bytes)))
+                            std::fs::read(&p).map(|bytes| read_layout(&bytes))
                         });
                         match reread.await {
                             Ok((h, r)) => (hash, read) = (h, r),
@@ -1741,6 +1759,10 @@ impl PageDoc {
                 .detach();
         }
         self.live = live;
+        let refresh_dialog = self
+            .current
+            .as_ref()
+            .is_some_and(|old| old.layout.rendered.picks != layout.rendered.picks);
         self.key = Some(key);
         let incoming = Rendered {
             stale_scroll: None,
@@ -1768,6 +1790,11 @@ impl PageDoc {
             }
         }
         self.clamp_scroll();
+        if refresh_dialog {
+            if let Some(id) = self.dialog.as_ref().map(|d| d.id.clone()) {
+                self.open_dialog(id, cx);
+            }
+        }
         cx.notify();
     }
 
@@ -2251,8 +2278,15 @@ impl PageDoc {
                 return;
             }
         };
+        let picks = plan.notes.pick_hash();
+        let repaint = picks != layer.saved_pick_hash() || picks != rendered.picks;
         layer.saved(made, plan.notes.clone(), plan.concurs.clone(), &file);
         cx.notify();
+        if repaint {
+            if let Some((g, zoom)) = self.asked {
+                self.start(g, zoom, cx);
+            }
+        }
         self.saving = Some(cx.spawn(async move |this, cx| {
             this.update(cx, |view, _| {
                 view.own_write = Some(super::FileStamp {
@@ -2327,10 +2361,8 @@ impl PageDoc {
     }
 
     /// The file changed on disk, and not by this view. Only its notes
-    /// changed — an agent edited the island — and the page shows the file's
-    /// notes with the edits waiting here on top, and nothing is drawn again;
-    /// anything else changed, and the page is drawn again, the old picture
-    /// up until the new one covers it, the waiting edits carried over.
+    /// changed, so ordinary comments rebase in place. Changed picks or authored
+    /// content need fresh pixels, with waiting edits carried into the new view.
     pub fn changed_on_disk(&mut self, cx: &mut Context<DocumentView>) {
         // The commit finished before submission returned. A pending browser
         // confirmation must not hide an agent's subsequent edit to the body.
@@ -2341,14 +2373,16 @@ impl PageDoc {
         let path = self.path.clone();
         self.rereading = Some(cx.spawn(async move |this, cx| {
             let got = cx
-                .background_spawn(async move {
-                    std::fs::read(&path).map(|b| (layout_hash(&b), notes::read(&b)))
-                })
+                .background_spawn(async move { std::fs::read(&path).map(|b| read_layout(&b)) })
                 .await;
             this.update(cx, |view, cx| {
                 let Some(p) = page_of(view) else { return };
                 match got {
-                    Ok((hash, read)) if hash == rendered => {
+                    Ok((hash, read))
+                        if hash == rendered
+                            && p.notes.as_ref().and_then(NotesLayer::saved_pick_hash)
+                                == hash.picks =>
+                    {
                         let path = p.path.clone();
                         if let Some(l) = p.notes.as_mut() {
                             l.rebase(read, tagged, &path);
@@ -2704,12 +2738,20 @@ impl PageDoc {
         if let Some(src) = video_at(videos, &map, at) {
             return self.play(&src);
         }
-        match hit_at(&r.layout.openers, &r.layout.links, &[], &map, at) {
+        match hit_at(
+            &r.layout.anchors,
+            &r.layout.openers,
+            &r.layout.links,
+            &[],
+            &map,
+            at,
+        ) {
             Some(PageHit::Opener(id)) => {
                 self.open_dialog(id, cx);
                 Pressed::Took
             }
             Some(PageHit::Link(l)) => self.follow(&l, cx),
+            Some(PageHit::Choice { nid, title, option }) => self.pick(nid, title, &option, cx),
             Some(PageHit::Closer) => Pressed::Nothing,
             // Nothing under the press but a video that names no file: say
             // so in the bar, where a refused save says why.
@@ -2727,6 +2769,24 @@ impl PageDoc {
                 }
             }
         }
+    }
+
+    fn pick(
+        &mut self,
+        nid: String,
+        title: String,
+        option: &super::engine::ChoiceOption,
+        cx: &mut Context<DocumentView>,
+    ) -> Pressed {
+        let Some(layer) = self.notes.as_mut() else {
+            return Pressed::Nothing;
+        };
+        match layer.pick(nid, title, option, SystemTime::now()) {
+            Ok(()) => self.save(cx),
+            Err(why) => layer.say(Said::Refused(Words::as_is(why))),
+        }
+        cx.notify();
+        Pressed::Took
     }
 
     /// A video on the page was pressed: its file goes to the pane, as a
@@ -2878,7 +2938,14 @@ impl PageDoc {
             scroll: px(0.),
             clip: frame,
         };
-        match hit_at(&render.openers, &render.links, &render.closers, &map, at) {
+        match hit_at(
+            &render.anchors,
+            &render.openers,
+            &render.links,
+            &render.closers,
+            &map,
+            at,
+        ) {
             Some(PageHit::Closer) => {
                 self.escape(cx);
                 Pressed::Took
@@ -2888,6 +2955,7 @@ impl PageDoc {
                 Pressed::Took
             }
             Some(PageHit::Link(l)) => self.follow(&l, cx),
+            Some(PageHit::Choice { nid, title, option }) => self.pick(nid, title, &option, cx),
             None => Pressed::Took,
         }
     }
@@ -3274,7 +3342,7 @@ fn write_notes(
             )
         })
     })?;
-    if layout_hash(&bytes) != rendered {
+    if layout_hash(&bytes).body != rendered.body {
         return Err(Words::said(|l| {
             fill(l.strings().parts.notes_save_changed, &[("name", &name)])
         }));
@@ -3605,7 +3673,10 @@ mod tests {
             let layout = PageLayout {
                 page: None,
                 generation: 7,
-                rendered: LayoutHash(1),
+                rendered: LayoutHash {
+                    body: 1,
+                    picks: None,
+                },
                 geometry: Geometry {
                     css_width: 600,
                     viewport_css_height: 800,
@@ -3703,7 +3774,10 @@ mod tests {
         let layout = PageLayout {
             page: None,
             generation: 1,
-            rendered: LayoutHash(1),
+            rendered: LayoutHash {
+                body: 1,
+                picks: None,
+            },
             geometry: Geometry {
                 css_width: 1200,
                 viewport_css_height: 900,
@@ -4124,25 +4198,31 @@ mod tests {
         };
         let at = |x: f32, y: f32| point(px(x), px(y));
         assert_eq!(
-            hit_at(&openers, &links, &[], &scrolled, at(30., 110.)),
+            hit_at(&[], &openers, &links, &[], &scrolled, at(30., 110.)),
             Some(PageHit::Opener("d-evidence".into()))
         );
         assert_eq!(
-            hit_at(&openers, &links, &[], &scrolled, at(30., 205.)),
+            hit_at(&[], &openers, &links, &[], &scrolled, at(30., 205.)),
             Some(PageHit::Link(links[0].clone()))
         );
         assert_eq!(
-            hit_at(&openers, &links, &[], &scrolled, at(300., 400.)),
+            hit_at(&[], &openers, &links, &[], &scrolled, at(300., 400.)),
             None
         );
-        assert_eq!(hit_at(&openers, &links, &[], &scrolled, at(0., 0.)), None);
+        assert_eq!(
+            hit_at(&[], &openers, &links, &[], &scrolled, at(0., 0.)),
+            None
+        );
         // At the top of the page the button is 3,000 px below the view: a
         // press where it would be at scroll 0 finds nothing.
         let top = PageToView {
             scroll: px(0.),
             ..scrolled
         };
-        assert_eq!(hit_at(&openers, &links, &[], &top, at(30., 110.)), None);
+        assert_eq!(
+            hit_at(&[], &openers, &links, &[], &top, at(30., 110.)),
+            None
+        );
         // In an open dialog, drawn at 0.8 px per CSS px from (40, 60): its
         // close button wins over a dialog button under the same point.
         let dialog = PageToView {
@@ -4163,11 +4243,11 @@ mod tests {
             inside: Some("d-evidence".into()),
         }];
         assert_eq!(
-            hit_at(&under, &[], &[closer], &dialog, at(445., 70.)),
+            hit_at(&[], &under, &[], &[closer], &dialog, at(445., 70.)),
             Some(PageHit::Closer)
         );
         assert_eq!(
-            hit_at(&under, &[], &[], &dialog, at(445., 70.)),
+            hit_at(&[], &under, &[], &[], &dialog, at(445., 70.)),
             Some(PageHit::Opener("d-books".into()))
         );
     }

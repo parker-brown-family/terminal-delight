@@ -80,10 +80,32 @@
         rect: box(el, dx, dy),
         button: box(el.querySelector(':scope > .note-btn'), dx, dy),
         concur_zone: box(el.querySelector(':scope > .concur-zone'), dx, dy),
+        choices: choiceOptions(el, dx, dy),
         /* What the page's own notes.js shows on it: a save reads the written
            file back and checks these against what it wrote. */
         has_note: el.classList.contains('has-note'),
         has_concur: el.classList.contains('has-concur')
+      };
+    });
+  }
+
+  // Keep cards grouped under the same decision nid that notes.js uses.
+  function choiceOptions(el, dx, dy) {
+    var selector = window.CHOICE_TARGETS || '.choice';
+    if (!el.matches(selector)) return [];
+    var group = el.querySelector('.options');
+    if (!group || group.closest(selector) !== el) return [];
+    return Array.from(group.querySelectorAll('.option')).filter(function (card) {
+      return card.closest(selector) === el;
+    }).map(function (card) {
+      var h = card.querySelector('h4');
+      return {
+        rect: box(card, dx, dy),
+        name: card.dataset.option || (h ? h.textContent : '').replace(/\s+/g, ' ').trim(),
+        recommended: card.hasAttribute('data-rec'),
+        // notes.js leaves presses on a card's controls to those controls.
+        controls: Array.from(card.querySelectorAll('a, button, summary, input, textarea, [data-dlg]'),
+          function (control) { return box(control, dx, dy); }).filter(function (r) { return r.w > 0 && r.h > 0; })
       };
     });
   }
