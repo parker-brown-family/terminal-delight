@@ -21,3 +21,12 @@ Turned out to be: (filled in at the end)
 - He said NO CUTOVER that day: merge, never restart or reinstall the running TD.
 - The architecture this extends: `docs/plans/gui-in-the-tui/02-architecture.md` (least-confident decision 2, and the amendment that a live engine would be Chromium over DevTools, never Servo).
 - Parker's notes on 01-plan.html (2026-12-10): picked "Presses and hover cards (recommended)"; asked "can i see and try and play in a different td?" — hand him a separately launched build of this branch to play with, never a cutover of his running one.
+
+## Built (2026-12-10)
+
+- Slices 1 to 3 merged into `dev/0.5.6` as pull request 1567 (merge 354f8d78). Slice 4, motion, dropped at Parker's word.
+- Far box on a939021: fmt, clippy `-D warnings`, full suite twice, 7,709 passed, 0 failed. Clippy `--all-targets` here, exit 0 after 75a1371f.
+- Mutation-checked: no `home()` before a band; a press that never re-reads the page; a hover on every move; the setting ignored. Unguarded: the two-frame wait in `arm()`.
+- Removed the probe's own `confirm()` override: `cdp.rs` already answers every dialog.
+- Not cut over. A demo window of this build runs on workspace 9 under `TD_SESSION=presstry` from `~/.cache/td-press-tracer/demo/`.
+- Completion brief: `02-built.html`.
