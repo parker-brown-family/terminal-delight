@@ -963,8 +963,7 @@ impl Host {
             Ok(parsed) => parsed,
             Err(err) => return Outcome::Err(format!("the layout is not readable TOML: {err}")),
         };
-        *self.layout.lock().expect("layout") = Some((schema, parsed));
-        self.persist_now(allow_shrink)
+        self.persist_layout(Some((schema, parsed)), allow_shrink)
     }
 
     /// Write the session's state: the client's layout, with what only this
@@ -975,13 +974,25 @@ impl Host {
     /// in it; and being the only writer is what stops two processes with
     /// different ideas of the tree taking turns overwriting each other.
     pub fn persist_now(&self, allow_shrink: bool) -> Outcome<Persisted> {
+        self.persist_layout(None, allow_shrink)
+    }
+
+    fn persist_layout(
+        &self,
+        offered: Option<(u32, toml::Value)>,
+        allow_shrink: bool,
+    ) -> Outcome<Persisted> {
         // One writer at a time, for the whole read-decide-write. See `writing`.
         let _writing = self.writing.lock().expect("writing");
         let Some(path) = self.state_file.lock().expect("state file").clone() else {
             return Outcome::Err("this host was never told where to write".into());
         };
-        let Some((schema, layout)) = self.layout.lock().expect("layout").clone() else {
-            return Outcome::Err("no layout has been handed over yet".into());
+        let (schema, layout) = match offered.as_ref() {
+            Some((schema, layout)) => (*schema, layout.clone()),
+            None => match self.layout.lock().expect("layout").clone() {
+                Some(existing) => existing,
+                None => return Outcome::Err("no layout has been handed over yet".into()),
+            },
         };
 
         let merged = schema == LAYOUT_SCHEMA;
@@ -1009,6 +1020,11 @@ impl Host {
                 offered_leaves: leaves,
                 offered_tabs: tabs,
             });
+        }
+        // Only install an offered layout once it has passed the shrink guard,
+        // so a refused shrink cannot poison later periodic checkpoints.
+        if let Some(accepted) = offered {
+            *self.layout.lock().expect("layout") = Some(accepted);
         }
 
         let mut body = body;
@@ -1051,6 +1067,7 @@ impl Host {
     /// A file that will not parse is left for the next tick and this host keeps
     /// what it has — half a write is not a layout.
     fn adopt_a_foreign_write(&self) {
+        let _writing = self.writing.lock().expect("writing");
         let Some(path) = self.state_file.lock().expect("state file").clone() else {
             return;
         };
@@ -4244,6 +4261,44 @@ resume = "claude"
         assert!(
             matches!(outcome, Outcome::Ok(Persisted::Written { leaves: 1, .. })),
             "a deliberate close was refused: {outcome:?}"
+        );
+    }
+
+    #[test]
+    fn a_refused_shrink_does_not_poison_later_checkpoints() {
+        let scratch = scratch("shrink-poison");
+        let path = state_file_in(&scratch);
+        a_saved_session(&path, 6);
+
+        let host = Host::with_shell("test", None);
+        host.persist_to(path.clone());
+
+        let refused = host.save(
+            LAYOUT_SCHEMA,
+            "panes = 1\n\n[[tabs]]\n\n[tabs.node.Leaf]\ncwd = \"/x\"\n",
+            false,
+        );
+        assert!(
+            matches!(
+                refused,
+                Outcome::Ok(Persisted::RefusedShrink {
+                    had_leaves: 6,
+                    offered_leaves: 1,
+                    ..
+                })
+            ),
+            "expected RefusedShrink, got {refused:?}"
+        );
+
+        // Subsequent periodic checkpoint / shutdown persist must still write
+        // the six-pane layout rather than hitting RefusedShrink forever.
+        let checkpoint = host.persist_now(false);
+        assert!(
+            matches!(
+                checkpoint,
+                Outcome::Ok(Persisted::Written { leaves: 6, .. })
+            ),
+            "checkpoint after a refused shrink failed: {checkpoint:?}"
         );
     }
 

@@ -13,6 +13,13 @@ reaches 1.0. Until then, `0.x` minor bumps may include breaking changes.
   to `(0, 0)` and triggering repeated divergence repairs) and resets active
   DECSTBM scroll margins (`\x1b[r`) and stray alternate-screen state
   (`\x1b[?1049l`) before repainting.
+- **Session host saves, resize bursts and fresh session IDs stay coherent.**
+  `Host::save` no longer overwrites the in-memory layout before the catastrophic
+  shrink guard passes (so a refused shrink cannot break subsequent checkpoints);
+  `HostLink` tracks fire-and-forget resize replies so dragging a window edge
+  past 64 resize frames does not desync the next RPC; and `fresh_hosted_id`
+  skips IDs that already have a live or unresponsive host socket without a
+  `.toml` file yet.
 - **A launcher can ask your window for a tab.** `terminal-delight ctl
   request-tab --cwd <dir> [--run <cmd>] [--from <name>]` puts a question on the
   window, such as *Folio asks to open a tab in ~/Work/x that runs: claude*.
