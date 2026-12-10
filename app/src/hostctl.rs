@@ -361,6 +361,8 @@ fn peer_pid(stream: &UnixStream) -> std::io::Result<u32> {
 struct Conn {
     reader: BufReader<UnixStream>,
     writer: UnixStream,
+    /// Fire-and-forget resize replies expected on this stream (`announce_resize`).
+    pending_resizes: usize,
 }
 
 impl Conn {
@@ -370,6 +372,7 @@ impl Conn {
         Ok(Self {
             reader: BufReader::new(stream.try_clone()?),
             writer: stream,
+            pending_resizes: 0,
         })
     }
 
@@ -387,9 +390,11 @@ impl Conn {
     /// insisted the next line be its own would read one answer behind for the
     /// rest of the session.
     fn expect<T>(&mut self, want: impl Fn(Reply) -> Result<T, Reply>) -> std::io::Result<T> {
-        // Bounded so a host answering an endless stream of something else
-        // cannot hold a window here forever.
-        for _ in 0..64 {
+        // Bounded for unexpected replies so a misbehaving host cannot hold a
+        // window here forever, while still draining every resize ack this
+        // client itself sent fire-and-forget.
+        let mut unexpected = 0usize;
+        loop {
             let mut line = String::new();
             match self.reader.read_line(&mut line) {
                 Ok(0) => {
@@ -410,12 +415,20 @@ impl Conn {
             }
             match want(reply) {
                 Ok(value) => return Ok(value),
-                Err(_stale) => continue,
+                Err(Reply::Resized { .. }) if self.pending_resizes > 0 => {
+                    self.pending_resizes -= 1;
+                    continue;
+                }
+                Err(_stale) => {
+                    unexpected += 1;
+                    if unexpected >= 64 {
+                        return Err(std::io::Error::other(
+                            "the session host never sent the reply that was asked for",
+                        ));
+                    }
+                }
             }
         }
-        Err(std::io::Error::other(
-            "the session host never sent the reply that was asked for",
-        ))
     }
 
     fn hello(&mut self, kind: ClientKind) -> std::io::Result<Reply> {
@@ -685,12 +698,10 @@ impl HostLink {
             .conn
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if conn
-            .send(&Request::Resize { pane, geom })
-            .as_ref()
-            .is_err_and(host_is_gone)
-        {
-            self.lost.store(true, Ordering::SeqCst);
+        match conn.send(&Request::Resize { pane, geom }) {
+            Ok(()) => conn.pending_resizes = conn.pending_resizes.saturating_add(1),
+            Err(err) if host_is_gone(&err) => self.lost.store(true, Ordering::SeqCst),
+            Err(_) => {}
         }
     }
 
@@ -1576,6 +1587,67 @@ mod talking {
             said.contains(&PROTO_VERSION.to_string()),
             "and our own: {said}"
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_burst_of_announced_resizes_does_not_break_the_next_rpc() {
+        let dir = tmp("resize-burst");
+        let path = dir.join("session-resize.sock");
+        let listener = std::os::unix::net::UnixListener::bind(&path).expect("bind");
+        let server = std::thread::spawn(move || {
+            let (stream, _) = listener.accept().expect("accept");
+            let mut reader = BufReader::new(stream.try_clone().expect("clone"));
+            let mut writer = stream;
+            let mut line = String::new();
+            loop {
+                line.clear();
+                match reader.read_line(&mut line) {
+                    Ok(0) | Err(_) => break,
+                    Ok(_) => {}
+                }
+                let req: Request = serde_json::from_str(line.trim()).expect("request json");
+                let reply = match req {
+                    Request::Hello { .. } => Reply::Hello {
+                        proto: PROTO_VERSION,
+                        session: "resize".into(),
+                        panes: 0,
+                        attended: false,
+                        host: 0,
+                    },
+                    Request::Resize { pane, .. } => Reply::Resized {
+                        pane,
+                        outcome: Outcome::Ok(()),
+                    },
+                    Request::ListPanes => Reply::Panes { panes: Vec::new() },
+                    other => panic!("unexpected request: {other:?}"),
+                };
+                let mut wire = serde_json::to_string(&reply).expect("encode reply");
+                wire.push('\n');
+                if writer.write_all(wire.as_bytes()).is_err() {
+                    break;
+                }
+            }
+        });
+
+        let link = HostLink::attach_at(&path).expect("attach");
+        let geom = PaneGeom {
+            cols: 80,
+            rows: 24,
+            cell_width: 8,
+            cell_height: 16,
+        };
+        for _ in 0..70 {
+            link.announce_resize(PaneId(1), geom);
+        }
+        let panes = link.list_panes();
+        assert!(
+            panes.is_ok(),
+            "70 fire-and-forget resizes broke the next RPC: {:?}",
+            panes.err()
+        );
+        drop(link);
+        let _ = server.join();
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
