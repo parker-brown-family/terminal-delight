@@ -49,8 +49,8 @@ use gpui::{
 use super::TerminalView;
 use crate::docopen::FloatHit;
 use crate::docview::engine::{
-    Anchor, Band, ConcurSupport, DialogRender, EngineError, NotesCapability, PageEngine, PageId,
-    PageLayout, PageRequest, RectCss, Tile, Unavailable,
+    Anchor, Band, ChoiceOption, ConcurSupport, DialogRender, EngineError, NotesCapability,
+    PageEngine, PageId, PageLayout, PageRequest, RectCss, Tile, Unavailable,
 };
 use crate::term;
 
@@ -913,6 +913,7 @@ impl PageEngine for FakeBriefEngine {
                     h: 120.0,
                 }),
                 button: None,
+                choices: None,
                 concur_zone: None,
                 has_note: Some(false),
                 has_concur: Some(false),
@@ -1039,6 +1040,22 @@ impl PageEngine for FakeDecisionEngine {
         layout.capability.concur = ConcurSupport::Supported;
         if let Some(first) = layout.anchors.first_mut() {
             first.concur_zone = Some(CONCUR_SPACE);
+            first.choices = Some(
+                [("Steady", 40., false), ("Slow breathe", 180., true)]
+                    .into_iter()
+                    .map(|(name, x, recommended)| ChoiceOption {
+                        rect: Some(RectCss {
+                            x,
+                            y: 145.,
+                            w: 120.,
+                            h: 45.,
+                        }),
+                        name: name.into(),
+                        recommended,
+                        controls: Vec::new(),
+                    })
+                    .collect(),
+            );
         }
         Ok(layout)
     }

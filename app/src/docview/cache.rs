@@ -64,9 +64,10 @@ pub fn key(
     extract_version: u32,
 ) -> CacheKey {
     let text = format!(
-        "{}\n{:016x}\n{}x{}@{}\n{engine}\n{extract_version}",
+        "{}\n{:016x}/{:?}\n{}x{}@{}\n{engine}\n{extract_version}",
         path.display(),
-        layout.0,
+        layout.body,
+        layout.picks,
         geometry.css_width,
         geometry.viewport_css_height,
         geometry.scale.to_bits(),
@@ -478,7 +479,10 @@ mod tests {
         PageLayout {
             page: None,
             generation: 7,
-            rendered: LayoutHash(1),
+            rendered: LayoutHash {
+                body: 1,
+                picks: None,
+            },
             geometry: geometry(),
             height_css: 3125.0,
             notes_file: None,

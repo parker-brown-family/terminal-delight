@@ -26,10 +26,11 @@ fn checkpoint_worker() {
     let path = std::path::Path::new(value["path"].as_str().unwrap());
     if let Some(output) = value["outside_path"].as_str() {
         let bytes = std::fs::read(path).unwrap();
-        let outside: Vec<u8> = docview::notes::outside_notes(&bytes)
-            .flatten()
-            .copied()
-            .collect();
+        let outside: Vec<u8> =
+            docview::notes::outside_notes(&bytes, &docview::notes::find_regions(&bytes))
+                .flatten()
+                .copied()
+                .collect();
         std::fs::write(output, outside).unwrap();
         return;
     }
@@ -205,11 +206,11 @@ fn exact_original_save_preserves_notes_and_authored_bytes_and_layout_hash() {
         .unwrap()
         .contains("Keep this note."));
     assert_eq!(
-        docview::notes::outside_notes(&before)
+        docview::notes::outside_notes(&before, &docview::notes::find_regions(&before))
             .flatten()
             .copied()
             .collect::<Vec<_>>(),
-        docview::notes::outside_notes(&after)
+        docview::notes::outside_notes(&after, &docview::notes::find_regions(&after))
             .flatten()
             .copied()
             .collect::<Vec<_>>()

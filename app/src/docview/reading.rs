@@ -417,7 +417,7 @@ pub fn save(
 ) -> Result<(Record, notes::Written), String> {
     let _lock = review_lock(path)?;
     let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
-    if layout_hash(&bytes) != expected {
+    if layout_hash(&bytes).body != expected.body {
         return Err(
             "The brief changed; its reading time is waiting for the displayed version".into(),
         );
@@ -489,7 +489,7 @@ fn pending_dir(path: &Path) -> Result<std::path::PathBuf, String> {
         .ok_or("No local state directory")?;
     Ok(state.join("terminal-delight/reading-pending").join(format!(
         "{:016x}",
-        layout_hash(path.as_os_str().as_bytes()).0
+        super::engine::fnv64(path.as_os_str().as_bytes())
     )))
 }
 
@@ -517,7 +517,7 @@ fn persist_in(
     let _journal_lock = review_lock(&dir.join(&session.session))?;
     let mut pending = Pending {
         path: path.to_path_buf(),
-        expected: expected.0,
+        expected: expected.body,
         session: session.clone(),
     };
     if let Some(old) = std::fs::read(&journal)
