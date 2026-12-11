@@ -535,6 +535,9 @@ struct OpenDialog {
     _work: Task<()>,
 }
 
+/// How long the redraw after a pick waits for the pick's own picture.
+const PICK_FIRST: std::time::Duration = std::time::Duration::from_millis(400);
+
 /// A picture of what a hover opened on the page, drawn over the bands.
 struct HoverPatch {
     rect: RectCss,
@@ -681,6 +684,10 @@ pub struct PageDoc {
     /// from the saved file covers it. Bumped `pick_seq` drops a late one.
     pick_patch: Option<HoverPatch>,
     pick_seq: u64,
+    /// A pick's picture is being taken: the redraw from the saved file waits
+    /// for it (at most [`PICK_FIRST`]), so the two don't share the browser.
+    hold_redraw: bool,
+    redraw_waiting: bool,
     /// When the press or hover a person made began, for [`Self::timings`].
     clock: Option<(std::time::Instant, &'static str)>,
     /// The last few press and hover times, newest last: `ctl doc page` reads
@@ -1275,6 +1282,8 @@ impl PageDoc {
             warming: false,
             pick_patch: None,
             pick_seq: 0,
+            hold_redraw: false,
+            redraw_waiting: false,
             clock: None,
             timings: Vec::new(),
             pressing: None,
@@ -1740,6 +1749,12 @@ impl PageDoc {
                     let p = page_of(view)?;
                     p.status = Status::Ready;
                     cx.notify();
+                    // A pick or a press closed the kept page when it changed
+                    // the brief: with the pointer still over it, the next
+                    // one gets a page ready too.
+                    if p.prefetch_ok {
+                        p.warm(cx);
+                    }
                     let r = p.current.as_ref()?;
                     let tiles: Vec<(Band, Arc<[u8]>)> = r
                         .tiles
@@ -2445,6 +2460,9 @@ impl PageDoc {
         }
         self.plan(cx);
         self.retire_pick_patch(cx);
+        if self.prefetch_ok {
+            self.warm(cx);
+        }
         self.prefetch_next(cx);
     }
 
@@ -2894,7 +2912,9 @@ impl PageDoc {
         layer.saved(made, plan.notes.clone(), plan.concurs.clone(), &file);
         cx.notify();
         if repaint {
-            if let Some((g, zoom)) = self.asked {
+            if self.hold_redraw {
+                self.redraw_waiting = true;
+            } else if let Some((g, zoom)) = self.asked {
                 self.start(g, zoom, cx);
             }
         }
@@ -3409,7 +3429,7 @@ impl PageDoc {
             Ok(()) => {
                 let now = layer.picked(&nid);
                 self.clock = Some((std::time::Instant::now(), "pick"));
-                self.show_pick(nid, now, cx);
+                self.hold_redraw = self.show_pick(nid, now, cx);
                 self.save(cx);
             }
             Err(why) => layer.say(Said::Refused(Words::as_is(why))),
@@ -3422,17 +3442,34 @@ impl PageDoc {
     /// would, the choice is photographed, and the picture is laid over the
     /// bands until the brief drawn again from the saved file is in. Measured
     /// on 2026-12-10: the redraw alone took about 750 ms to show a pick.
-    fn show_pick(&mut self, nid: String, option: Option<String>, cx: &mut Context<DocumentView>) {
+    /// Answers whether a picture is on its way.
+    fn show_pick(
+        &mut self,
+        nid: String,
+        option: Option<String>,
+        cx: &mut Context<DocumentView>,
+    ) -> bool {
         self.pick_seq = self.pick_seq.wrapping_add(1);
         let (Some((page, generation)), Ok(engine), Some(r)) =
             (self.touch, self.engine.clone(), self.current.as_ref())
         else {
-            return;
+            return false;
         };
         if self.touched || !engine.interactive() {
             // A pressed page is not the file's: the redraw shows the pick.
-            return;
+            return false;
         }
+        // However long the picture takes, the redraw waits no longer than this.
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(PICK_FIRST).await;
+            this.update(cx, |view, cx| {
+                if let Some(p) = page_of(view) {
+                    p.release_redraw(cx);
+                }
+            })
+            .ok();
+        })
+        .detach();
         let (seq, drawn_on) = (self.pick_seq, r.tiles.generation);
         let svg = cx.svg_renderer();
         cx.spawn(async move |this, cx| {
@@ -3449,11 +3486,15 @@ impl PageDoc {
                 .await;
             this.update(cx, |view, cx| {
                 let Some(p) = page_of(view) else { return };
-                let Some((rect, image)) = got else { return };
+                let Some((rect, image)) = got else {
+                    p.release_redraw(cx);
+                    return;
+                };
                 let showing = p.current.as_ref().map(|r| r.tiles.generation) == Some(drawn_on)
                     || p.old.as_ref().map(|r| r.tiles.generation) == Some(drawn_on);
                 if seq != p.pick_seq || !showing {
                     give_back(vec![image], cx);
+                    p.release_redraw(cx);
                     return;
                 }
                 if let Some(old) = p.pick_patch.replace(HoverPatch {
@@ -3465,10 +3506,23 @@ impl PageDoc {
                 }
                 p.timed("pick drawn");
                 cx.notify();
+                p.release_redraw(cx);
             })
             .ok();
         })
         .detach();
+        true
+    }
+
+    /// The pick's picture is drawn, or took too long: the brief is drawn
+    /// again from the saved file now, if a save asked for it.
+    fn release_redraw(&mut self, cx: &mut Context<DocumentView>) {
+        self.hold_redraw = false;
+        if std::mem::take(&mut self.redraw_waiting) {
+            if let Some((g, zoom)) = self.asked {
+                self.start(g, zoom, cx);
+            }
+        }
     }
 
     /// The pick's picture goes once no render it was made on is drawn.
