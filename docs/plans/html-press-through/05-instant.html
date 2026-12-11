@@ -1092,14 +1092,95 @@ figure svg .m{font:12px var(--mono);fill:var(--fgb)}
 
 <!-- Terminal Delight saves submitted annotations here in the original file. Leave them empty and leave them in,
      with their data-format: it names the format notes.js writes, and other writers check it. -->
-<script type="application/json" id="report-notes" data-format="1">{}</script>
-<script type="application/json" id="report-concurs" data-format="1">{}</script>
+<script type="application/json" id="report-notes" data-format="1" data-rev="2026-12-11T14:50:19.548Z">{
+ "fig-ahead": [
+  {
+   "text": "exxactly - we just cache the cards. seems very basic - getting them in the correct spot should be doable.",
+   "title": "02 · One choice with three cards: which pictures exist before you pre…",
+   "ts": "2026-12-11 14:48"
+  }
+ ],
+ "q-instant": [
+  {
+   "text": "seems like having a little cutout in the image where the pick gets drawn in and having every selection type drawn ahead is the dumb simple expensive fast way to do it. so i am interested in both 1 and 2 - prove with 1 before we think about radios, but honestly this is NOT a form, so radios and other controls just don't fly here.",
+   "title": "1 · How far do picks and presses go toward one frame?",
+   "ts": "2026-12-11 14:50"
+  }
+ ]
+}</script>
+<script type="application/json" id="report-concurs" data-format="1" data-rev="2026-12-11T14:50:19.548Z">{}</script>
 
 
 <!-- then paste the contents of assets/notes.js inline, inside a <script> tag -->
 <script type="application/json" id="report-reading" data-format="1">{
   "format": 1,
-  "sessions": []
+  "sessions": [
+    {
+      "session": "td-b6af7e67f12f6960fb867a5a31cf949d",
+      "document": "html-press-through-instant",
+      "revision": "sha256:d8367cf58873585c38ccddd1dc55da0dcbdd68ce6322e6a0bf40d5f415013c3a",
+      "host": "terminal-delight",
+      "method": 1,
+      "targets": [
+        {
+          "anchor": "top",
+          "title": "A pick, and a quick pick back, can draw in one frame",
+          "kind": "opening",
+          "parent": null,
+          "visible_ms": 33096
+        },
+        {
+          "anchor": "sec-why",
+          "title": "01 Why a quick pick back takes 0.15 to 0.2 s",
+          "kind": "section",
+          "parent": null,
+          "visible_ms": 60513
+        },
+        {
+          "anchor": "sec-ideas",
+          "title": "02 Three ways to have the picture before the press",
+          "kind": "section",
+          "parent": null,
+          "visible_ms": 52360
+        },
+        {
+          "anchor": "fig-ahead",
+          "title": "02 · One choice with three cards: which pictures exist before you press, under idea 1",
+          "kind": "figure",
+          "parent": "sec-ideas",
+          "visible_ms": 29905
+        },
+        {
+          "anchor": "sec-also",
+          "title": "03 What else would go with idea 1",
+          "kind": "section",
+          "parent": null,
+          "visible_ms": 29141
+        },
+        {
+          "anchor": "sec-decide",
+          "title": "04 Which one do I build?",
+          "kind": "section",
+          "parent": null,
+          "visible_ms": 33424
+        },
+        {
+          "anchor": "q-instant",
+          "title": "1 · How far do picks and presses go toward one frame?",
+          "kind": "entry",
+          "parent": "sec-decide",
+          "visible_ms": 33337
+        }
+      ],
+      "gaps": [
+        {
+          "sequence": 1,
+          "reason": "activity_unknown",
+          "elapsed_ms": 66
+        }
+      ]
+    }
+  ]
 }</script><script type="application/json" id="brief-meta">{
   "id": "html-press-through-instant",
   "medium": "html",
@@ -2645,4 +2726,16 @@ figure svg .m{font:12px var(--mono);fill:var(--fgb)}
   window.addEventListener('focus', paint);
   window.BRIEF_AGE_BADGE = { svg: svg, label: label, step: step };
 })();
-</script></body></html>
+</script><!--
+READER NOTES —
+NOTES — html-press-through-instant-d8367cf58873
+2 notes on 2 elements.
+Each [anchor] is an element id in that file — search it to find the passage.
+
+[fig-ahead] 02 · One choice with three cards: which pictures exist before you pre…
+  · exxactly - we just cache the cards. seems very basic - getting them in the correct spot should be doable.
+
+[q-instant] 1 · How far do picks and presses go toward one frame?
+  · seems like having a little cutout in the image where the pick gets drawn in and having every selection type drawn ahead is the dumb simple expensive fast way to do it. so i am interested in both 1 and 2 - prove with 1 before we think about radios, but honestly this is NOT a form, so radios and other controls just don't fly here.
+
+--></body></html>
