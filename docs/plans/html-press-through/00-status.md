@@ -30,3 +30,10 @@ Turned out to be: (filled in at the end)
 - Removed the probe's own `confirm()` override: `cdp.rs` already answers every dialog.
 - Not cut over. A demo window of this build runs on workspace 9 under `TD_SESSION=presstry` from `~/.cache/td-press-tracer/demo/`.
 - Completion brief: `02-built.html`.
+
+## Faster, and shipped (2026-12-11)
+
+- Pull request 1569 merged into `dev/0.5.6` (merge e6a379bf): hover cards photographed ahead, the first press warmed, ticks and select lists answering, choice-card picks and pick-backs drawn from pictures taken ahead, and no status line on the notes bar for a save that works. Briefs `03-faster` to `08-shipped`.
+- **Cutover planned for Monday 2026-12-14, Parker's word: "not urgent at all".** It is a session host restart, not a window swap: dev/0.5.6 has spoken wire 7b443117 since ca0ca364, and the running host (a47eabf8) and window (54a04905) speak 6a41b933. A host restart ends every agent in every pane; they resume from their saved lines. The comp-manager GPU jobs run on Nebius and are unaffected. `td-wave-follow` has `td-e6a379bf-wave` installed and holds at `waiting-restart`.
+- The demo on workspace 9 (`TD_SESSION=presstry3`, `~/.cache/td-press-tracer/demo/`) can be stopped once the cutover is done. It has drifted to workspace 19 by itself twice; cause not found.
+- Disk: this branch's and td-choice-press's build folders and six unused week-old installs were deleted (188 → 193 GiB free). Older Terminal Delight scratch, about 18 GiB by file size, waits for Parker's word.
