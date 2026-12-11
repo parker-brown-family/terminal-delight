@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="en"><head><title>A choice card now shows its pick in about 0.15 s</title><!-- briefing: {"id": "html-press-through-picks", "purpose": "summary", "derives_from": ["03-faster.html"]} --><!--BRIEF:head-->
+<style>
+/* This brief's own figures and notes. The house look arrives through BRIEF:head, and it
+   already sizes a drawing: figure svg { display: block; width: 100%; height: auto }. Scope any
+   SVG rule of your own to figure svg; a bare svg { } also resizes the page's own controls. */
+.small{font-size:13px;color:var(--dim)}
+figure svg .t{font:13px var(--sans);fill:var(--fg)}
+figure svg .m{font:12px var(--mono);fill:var(--fgb)}
+</style></head><body>
+<!--brief-content-->
+<header class="top"><div class="wrap"><div class="last-time-strip" id="last-time" data-brief-anchor="last-time"><button class="last-time" type="button" data-dlg="d-last-time"><b>Last time</b> hover cards were "perfect", but choice cards took about 750 ms: a pick now shows in about 0.15 s</button></div>
+<dialog id="d-last-time"><div class="dlg-head"><h3>Last time</h3><button class="x" type="button" data-close aria-label="Close">✕</button></div><div class="dlg-body"><table><thead><tr><th>Where</th><th>You said</th><th>What came of it</th></tr></thead><tbody>
+<tr><td>Outside the notes</td><td>"ok hovers are perfect, btu the choice cards are just... not really there - they take perhaps 750 ms, I would love to see them at 50ms or 200 ms at most"</td><td>A pick now reaches the screen in 122 to 165 ms, six picks of six. The rest of the brief catches up about 0.85 s after the press, as before: <a href="#sec-numbers">the numbers</a>.</td></tr>
+</tbody></table></div></dialog>
+<div class="eyebrow">Terminal Delight · document reader · choice cards · not merged yet</div><div class="opening" id="top" data-brief-anchor="top"><h1>A choice card now shows its pick in about 0.15 s</h1> <p class="lede">Your 750 ms was the whole brief being drawn again from the saved file before the pick could appear. Now the reader photographs just the choice, picked, and puts that up first, in about 0.15 s. The redrawn brief replaces it about 0.7 s later, and should look the same.</p></div><nav class="sections"></nav></div></header>
+<main class="wrap">
+<section class="pane"><h2 id="sec-numbers" data-brief-anchor="sec-numbers"><span class="n">01</span> A pick now shows in 0.12 to 0.17 s</h2>
+<figure id="fig-timeline" data-brief-anchor="fig-timeline"><span class="lbl">01 · What is on screen after a press on a choice card, before this change and now</span>
+<svg viewBox="0 0 900 200" role="img" aria-label="Before: the old picture stays up until about 850 ms, when the redrawn brief shows the pick. Now: the pick's own picture is up at about 150 ms, and the redrawn brief replaces it at about 850 ms."><text class="t" x="0" y="52">Before</text>
+<rect x="120" y="36" width="595" height="24" rx="4" style="fill:#8a8f98;opacity:.45"/><text class="m" x="130" y="53">old picture, no pick showing</text>
+<rect x="715" y="36" width="165" height="24" rx="4" style="fill:#7fd19b;opacity:.85"/><text class="m" x="722" y="53">redrawn brief</text>
+<text class="t" x="0" y="112">Now</text>
+<rect x="120" y="96" width="105" height="24" rx="4" style="fill:#8a8f98;opacity:.45"/>
+<rect x="225" y="96" width="490" height="24" rx="4" style="fill:#7fd19b;opacity:.55"/><text class="m" x="235" y="113">the pick, photographed on its own</text>
+<rect x="715" y="96" width="165" height="24" rx="4" style="fill:#7fd19b;opacity:.85"/><text class="m" x="722" y="113">redrawn brief</text>
+<path d="M120 150 H880" style="stroke:var(--dim);fill:none"/>
+<text class="m" x="120" y="170">press</text><text class="m" x="205" y="170">~150 ms</text><text class="m" x="690" y="170">~850 ms</text>
+<path d="M225 140 V150 M715 140 V150" style="stroke:var(--dim);fill:none"/>
+<text class="m" x="120" y="192">Your bar was 200 ms at most and 50 ms at best: ~150 ms meets the first, not the second.</text></svg>
+<figcaption><b>The pick is on screen in about 0.15 s; the brief behind it catches up at about 0.85 s, as it always did.</b></figcaption>
+<p class="small">Measured on a release build of this branch in a hidden window, with a new rig, <code>evidence/pick-rig.sh</code> and <code>pick-drive.py</code>. Each run is six picks on a copy of the options playground, alternating between two cards, so each pick moves the pick from one card to the other. The reader's own clock said 122, 132, 133, 143 and 165 ms over the run shown, and 127 ms for the sixth; the socket saw the picture 145 to 182 ms after sending the press. The 750 ms before is your estimate; the rig measured the redraw at 812 to 886 ms. Load average about 14 throughout.</p></figure></section>
+
+<section class="pane"><h2 id="sec-how" data-brief-anchor="sec-how"><span class="n">02</span> How the pick gets there first</h2>
+<p>The green PICKED look comes from the brief's own script reading the pick saved in the file, so showing it meant drawing the whole brief again. Now, first:</p>
+<ol>
+<li><b>The page kept for presses shows the pick.</b> The reader asks the brief's page to mark the card picked, the same way the brief's script would.</li>
+<li><b>Only the choice is photographed</b>, cards, pill and glow, and the page is put back as the file has it.</li>
+<li><b>The photograph goes over the brief</b>, where hover cards go. The redraw from the saved file waits up to 0.4 s for it, so the two don't share the browser, then replaces it band by band.</li>
+</ol>
+<p class="small">Tests: a new real-Chromium test fails if the page is not put back. 100 browser and 456 reader tests pass; clippy and format clean.</p></section>
+
+<section class="pane"><h2 id="sec-try" data-brief-anchor="sec-try"><span class="n">03</span> Try it on workspace 9</h2>
+<p>Workspace 9 (Super+9) now runs this build with the options playground open. Rest the pointer on the brief for a moment first, so the reader can open the page it photographs on. Then pick Apple, Banana, Grapes, and pick the same card again to take the pick back.</p>
+<p>Two things to watch for. A brief you have already pressed a radio or tab on is not the file's any more, so a pick there waits for the redraw, as before. And if the picked card ever flickers or shifts at about 0.85 s, that is the redrawn brief failing to match the photograph, and I want to know.</p>
+<p>The keep-or-scrap choice is still open in <a href="03-faster.html">the speed brief</a>; nothing here is merged.</p></section>
+<footer><p>Primary artifact: this brief. Supporting: <a href="evidence/options-playground.html">the options playground</a>, the rig <code>evidence/pick-rig.sh</code>, <a href="03-faster.html">the speed brief</a>.</p></footer></main>
+<script type="application/json" id="brief-names">[]</script>
+<!--/brief-content-->
+<!--BRIEF:notes--></body></html>
