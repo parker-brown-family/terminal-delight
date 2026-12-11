@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="en"><head><title>Hover cards are instant now; presses take a fifth of a second</title><!-- briefing: {"id": "html-press-through-faster", "purpose": "summary", "derives_from": ["02-built.html"]} --><!--BRIEF:head-->
+<style>
+/* This brief's own figures and notes. The house look arrives through BRIEF:head, and it
+   already sizes a drawing: figure svg { display: block; width: 100%; height: auto }. Scope any
+   SVG rule of your own to figure svg; a bare svg { } also resizes the page's own controls. */
+.small{font-size:13px;color:var(--dim)}
+table.ledger{width:100%;border-collapse:collapse;font-size:14px}
+table.ledger td,table.ledger th{padding:7px 10px;border-bottom:1px solid var(--line);text-align:left;vertical-align:top}
+figure svg .t{font:13px var(--sans);fill:var(--fg)}
+figure svg .tb{font:600 14px var(--sans);fill:var(--fgb)}
+figure svg .m{font:12px var(--mono);fill:var(--dim)}
+</style></head><body>
+<!--brief-content-->
+<header class="top"><div class="wrap"><div class="last-time-strip" id="last-time" data-brief-anchor="last-time"><button class="last-time" type="button" data-dlg="d-last-time"><b>Last time</b> "SUPER slow and unusable", so: the window was a debug build, and hovers now wait for nothing</button></div>
+<dialog id="d-last-time"><div class="dlg-head"><h3>Last time</h3><button class="x" type="button" data-close aria-label="Close">✕</button></div><div class="dlg-body"><table><thead><tr><th>Where</th><th>You said</th><th>What came of it</th></tr></thead><tbody>
+<tr><td>Outside the notes</td><td>"tested the current workspace 9 build and it is SUPER slow and unusable. optimize and make 20x faster, otherwise we have to scrap it"</td><td>The workspace 9 window was an unoptimised debug build, now replaced. Hover cards are photographed ahead and draw at once. The first press no longer waits for a page to load. Presses after it were already about 0.2 s and still are: <a href="#sec-numbers">the numbers</a>.</td></tr>
+</tbody></table></div></dialog>
+<div class="eyebrow">Terminal Delight · document reader · speed · not merged yet</div><div class="opening" id="top" data-brief-anchor="top"><h1>Hover cards are instant now; presses take a fifth of a second</h1> <p class="lede">The window you tried was a debug build, with Terminal Delight's own code unoptimised, so everything in it was slow. Workspace 9 now runs the optimised build. Hover cards hit 20×: they draw at once. Presses did not reach 20×: each one still has to photograph the page.</p></div><nav class="sections"></nav></div></header>
+<main class="wrap">
+<section class="pane"><h2 id="sec-numbers" data-brief-anchor="sec-numbers"><span class="n">01</span> The numbers, measured in a real window</h2>
+<figure id="fig-bars" data-brief-anchor="fig-bars"><span class="lbl">01 · Time from the pointer or the press to the new picture, before this change and now</span>
+<svg viewBox="0 0 900 190" role="img" aria-label="Resting on a name: 992 ms before, 0 ms now. The first press: 1910 ms before, 414 ms now. Every press after: 210 ms before, 190 ms now."><text class="t" x="0" y="24">Resting on a name</text>
+<rect x="190" y="10" width="278" height="14" rx="3" style="fill:#8a8f98;opacity:.55"/><text class="m" x="474" y="22">992 ms before</text>
+<rect x="190" y="28" width="2" height="14" rx="3" style="fill:#7fd19b"/><text class="m" x="198" y="40">0 ms now</text><text class="t" x="0" y="84">The first press</text>
+<rect x="190" y="70" width="535" height="14" rx="3" style="fill:#8a8f98;opacity:.55"/><text class="m" x="731" y="82">1,910 ms before</text>
+<rect x="190" y="88" width="116" height="14" rx="3" style="fill:#7fd19b"/><text class="m" x="312" y="100">414 ms now</text><text class="t" x="0" y="144">Every press after</text>
+<rect x="190" y="130" width="59" height="14" rx="3" style="fill:#8a8f98;opacity:.55"/><text class="m" x="255" y="142">210 ms before</text>
+<rect x="190" y="148" width="53" height="14" rx="3" style="fill:#7fd19b"/><text class="m" x="249" y="160">190 ms now</text></svg>
+<figcaption><b>A card that was photographed ahead costs nothing to show; a press still costs one photograph of the page.</b></figcaption>
+<p class="small">Measured with a new rig: a hidden release window, driven through two new socket verbs, <code>ctl doc press|hover</code>, and read back with <code>ctl doc page</code> (<code>evidence/perf-rig.sh</code>). The "before" is the same rig on the build before this change. Presses: four presses on the terminal-state brief per run, three runs. Hovers: five per run on the Halo takeover plan, all 0 ms. 11 to 25 cards were ready 8 s after the pointer arrived. The machine's load average was 14 to 15 throughout. On one run the rig's window was smaller, and presses there took 0.6 to 0.75 s.</p></figure></section>
+
+<section class="pane"><h2 id="sec-how" data-brief-anchor="sec-how"><span class="n">02</span> What changed, in three moves</h2>
+<ol>
+<li><b>The demo window is the optimised build.</b> The one you tried was built with Terminal Delight's own code at opt-level 0, so the whole window was slow, not just briefs. Workspace 9 now runs a clean release build of this branch.</li>
+<li><b>Hover cards are photographed ahead.</b> Once the pointer is over a brief, the reader photographs the cards of the names nearest the view, about one every half second in the background, and keeps up to 32. Resting on one of them draws it straight away.</li>
+<li><b>The page opens when the pointer arrives.</b> The first press used to wait 1.7 s while the page loaded in the browser. That load now happens as soon as the pointer comes over a brief that has anything to press or hover.</li>
+</ol></section>
+
+<section class="pane"><h2 id="sec-floor" data-brief-anchor="sec-floor"><span class="n">03</span> Why a press stops at about 0.2 s</h2>
+<p>A press changes the page, so the reader has to photograph it again, and one photograph takes 0.1 to 0.4 s on this machine. A photograph six times cheaper exists: scroll the page and take only what is on screen. I measured it against the current pictures, and it changed 30 to 80% of each band's pixels, because the glass wallpaper is fixed to the screen and would repeat down the page. Photographing ahead doesn't work for presses either, because a press could do anything.</p></section>
+
+<section class="pane"><h2 id="sec-keep" data-brief-anchor="sec-keep"><span class="n">04</span> Keep presses and hover cards, or scrap them?</h2>
+<p>Try it on workspace 9 (Super+9): run <code>./show.sh</code>, Alt+click a brief, rest on a dotted name, press a section. The speed change is on its own branch and not merged; the feature itself already is.</p>
+<div class="grill">
+  <div class="ask choice" id="q-keep" data-brief-anchor="q-keep">
+    <h3>1 · What happens to presses and hover cards in briefs?</h3>
+    <p>Hovers now meet your 20× bar, and presses don't: each press still has to photograph the page.</p>
+    <div class="options">
+      <div class="option" data-rec>
+        <h4>Keep it, merge the speed-up</h4>
+        <p class="meta">merged into dev/0.5.6 · no cutover</p>
+        <p>Instant hover cards and a press in about 0.2 s ship in the next build you choose to run.</p>
+        <ul class="stats">
+          <li style="--v:1"><span>Hover cards</span><b>0 ms</b></li>
+          <li style="--v:.9"><span>A press</span><b>~0.2 s</b></li>
+          <li style="--v:.1"><span>Work left</span><b>none</b></li>
+        </ul>
+      </div>
+      <div class="option">
+        <h4>Keep hovers, turn presses off</h4>
+        <p class="meta">a small change · undone with one setting</p>
+        <p>Hover cards stay instant. Pressing a section or button goes back to doing nothing.</p>
+        <ul class="stats">
+          <li style="--v:1"><span>Hover cards</span><b>0 ms</b></li>
+          <li style="--v:0"><span>A press</span><b>off</b></li>
+          <li style="--v:.3"><span>Work left</span><b>small</b></li>
+        </ul>
+      </div>
+      <div class="option">
+        <h4>Scrap it</h4>
+        <p class="meta">revert both merges · briefs are pictures again</p>
+        <p>The reader goes back to answering only links, dialogs, notes, concur and choice cards.</p>
+        <ul class="stats">
+          <li style="--v:0"><span>Hover cards</span><b>off</b></li>
+          <li style="--v:0"><span>A press</span><b>off</b></li>
+          <li style="--v:.3"><span>Work left</span><b>small</b></li>
+        </ul>
+      </div>
+    </div>
+  </div>
+</div>
+</section>
+<footer><p>Primary artifact: this brief. Supporting: the rig, <code>evidence/perf-rig.sh</code> and <code>perf-drive.py</code>; <a href="02-built.html">the completion brief</a>; <a href="00-status.md">the status file</a>.</p></footer></main>
+<!--/brief-content-->
+<!--BRIEF:notes--></body></html>
