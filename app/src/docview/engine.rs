@@ -101,6 +101,22 @@ pub trait PageEngine: Send + Sync {
     /// The pointer left: whatever a hover opened shuts, and the page goes
     /// back to how it is photographed. Harmless on a page never hovered.
     fn leave(&self, _page: PageId) {}
+
+    /// A choice card was picked (or, with `None`, the pick taken back): show
+    /// it on the page kept for presses as the page's own notes script would
+    /// draw it, and photograph the choice, so the reader can draw the pick at
+    /// once while the brief is drawn again from the saved file. The page is
+    /// put back as it was afterwards. `Ok(None)` when the page has no such
+    /// choice.
+    fn show_pick(
+        &self,
+        _page: PageId,
+        _generation: u64,
+        _nid: &str,
+        _option: Option<&str>,
+    ) -> Result<Option<Patch>, EngineError> {
+        Err(EngineError::Closed)
+    }
     /// Complete local resource inventory after capture. Unknown means this
     /// render must not be reused from disk.
     fn dependencies(&self, _page: PageId) -> Option<Vec<Dependency>> {

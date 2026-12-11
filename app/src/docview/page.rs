@@ -676,6 +676,11 @@ pub struct PageDoc {
     prefetch_ok: bool,
     /// A page is being opened ahead of the first press or hover.
     warming: bool,
+    /// A pick on a choice card, photographed on the kept page and drawn over
+    /// the bands of the render it was made on, until the brief drawn again
+    /// from the saved file covers it. Bumped `pick_seq` drops a late one.
+    pick_patch: Option<HoverPatch>,
+    pick_seq: u64,
     /// When the press or hover a person made began, for [`Self::timings`].
     clock: Option<(std::time::Instant, &'static str)>,
     /// The last few press and hover times, newest last: `ctl doc page` reads
@@ -1268,6 +1273,8 @@ impl PageDoc {
             queued_mark: None,
             prefetch_ok: false,
             warming: false,
+            pick_patch: None,
+            pick_seq: 0,
             clock: None,
             timings: Vec::new(),
             pressing: None,
@@ -2161,7 +2168,8 @@ impl PageDoc {
             return;
         };
         let has = |v: &Option<Vec<RectCss>>| v.as_ref().is_some_and(|v| !v.is_empty());
-        if !has(&r.layout.controls) && !has(&r.layout.hovers) {
+        let choices = r.layout.anchors.iter().any(|a| a.choices.is_some());
+        if !has(&r.layout.controls) && !has(&r.layout.hovers) && !choices {
             return;
         }
         let req = PageRequest {
@@ -2249,6 +2257,14 @@ impl PageDoc {
                 "hover_on": self.hover_on,
                 "controls": rects(r.layout.controls.as_deref()),
                 "hovers": rects(r.layout.hovers.as_deref()),
+                "choices": r
+                    .layout
+                    .anchors
+                    .iter()
+                    .flat_map(|a| a.choices.iter().flatten())
+                    .filter_map(|o| o.rect.map(|m| [m.x, m.y, m.w, m.h]))
+                    .collect::<Vec<_>>(),
+                "pick_drawn": self.pick_patch.is_some(),
                 "timings": self.timings,
             })
             .to_string(),
@@ -2428,6 +2444,7 @@ impl PageDoc {
             self.timed("press first band");
         }
         self.plan(cx);
+        self.retire_pick_patch(cx);
         self.prefetch_next(cx);
     }
 
@@ -3388,12 +3405,84 @@ impl PageDoc {
         let Some(layer) = self.notes.as_mut() else {
             return Pressed::Nothing;
         };
-        match layer.pick(nid, title, option, SystemTime::now()) {
-            Ok(()) => self.save(cx),
+        match layer.pick(nid.clone(), title, option, SystemTime::now()) {
+            Ok(()) => {
+                let now = layer.picked(&nid);
+                self.clock = Some((std::time::Instant::now(), "pick"));
+                self.show_pick(nid, now, cx);
+                self.save(cx);
+            }
             Err(why) => layer.say(Said::Refused(Words::as_is(why))),
         }
         cx.notify();
         Pressed::Took
+    }
+
+    /// Draw a pick at once: the kept page shows it as the brief's own script
+    /// would, the choice is photographed, and the picture is laid over the
+    /// bands until the brief drawn again from the saved file is in. Measured
+    /// on 2026-12-10: the redraw alone took about 750 ms to show a pick.
+    fn show_pick(&mut self, nid: String, option: Option<String>, cx: &mut Context<DocumentView>) {
+        self.pick_seq = self.pick_seq.wrapping_add(1);
+        let (Some((page, generation)), Ok(engine), Some(r)) =
+            (self.touch, self.engine.clone(), self.current.as_ref())
+        else {
+            return;
+        };
+        if self.touched || !engine.interactive() {
+            // A pressed page is not the file's: the redraw shows the pick.
+            return;
+        }
+        let (seq, drawn_on) = (self.pick_seq, r.tiles.generation);
+        let svg = cx.svg_renderer();
+        cx.spawn(async move |this, cx| {
+            let got = cx
+                .background_spawn(async move {
+                    let patch = engine
+                        .show_pick(page, generation, &nid, option.as_deref())
+                        .ok()??;
+                    let image = gpui::Image::from_bytes(gpui::ImageFormat::Png, patch.png)
+                        .to_image_data(svg)
+                        .ok()?;
+                    Some((patch.rect, image))
+                })
+                .await;
+            this.update(cx, |view, cx| {
+                let Some(p) = page_of(view) else { return };
+                let Some((rect, image)) = got else { return };
+                let showing = p.current.as_ref().map(|r| r.tiles.generation) == Some(drawn_on)
+                    || p.old.as_ref().map(|r| r.tiles.generation) == Some(drawn_on);
+                if seq != p.pick_seq || !showing {
+                    give_back(vec![image], cx);
+                    return;
+                }
+                if let Some(old) = p.pick_patch.replace(HoverPatch {
+                    rect,
+                    image,
+                    generation: drawn_on,
+                }) {
+                    give_back(vec![old.image], cx);
+                }
+                p.timed("pick drawn");
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// The pick's picture goes once no render it was made on is drawn.
+    fn retire_pick_patch(&mut self, cx: &mut Context<DocumentView>) {
+        let Some(g) = self.pick_patch.as_ref().map(|p| p.generation) else {
+            return;
+        };
+        let shown = self.current.as_ref().map(|r| r.tiles.generation) == Some(g)
+            || self.old.as_ref().map(|r| r.tiles.generation) == Some(g);
+        if !shown {
+            if let Some(old) = self.pick_patch.take() {
+                give_back(vec![old.image], cx);
+            }
+        }
     }
 
     /// A video on the page was pressed: its file goes to the pane, as a
@@ -3756,6 +3845,7 @@ impl PageDoc {
             images.extend(d.image);
         }
         images.extend(self.cards.drain().filter_map(|(_, c)| c.map(|c| c.image)));
+        images.extend(self.pick_patch.take().map(|p| p.image));
         self.pressing = None;
         if let (Some((page, _)), Ok(engine)) = (self.touch.take(), &self.engine) {
             let engine = engine.clone();
@@ -3846,11 +3936,33 @@ impl PageDoc {
             m.origin = origin;
         }
         self.view = Some(m);
+        // A pick drawn at once, over the bands it was photographed for: under
+        // the brief drawn again from the saved file, whose bands cover it as
+        // they land.
+        let pick_over = |r: &Rendered| -> Option<gpui::AnyElement> {
+            let patch = self.pick_patch.as_ref()?;
+            if patch.generation != r.tiles.generation {
+                return None;
+            }
+            let b = place(patch.rect, &self.map_for(r)?)?;
+            Some(
+                img(ImageSource::Render(patch.image.clone()))
+                    .absolute()
+                    .left(b.origin.x)
+                    .top(b.origin.y)
+                    .w(b.size.width)
+                    .h(b.size.height)
+                    .object_fit(ObjectFit::Fill)
+                    .into_any_element(),
+            )
+        };
         if let Some(old) = self.old.as_ref() {
             layers.extend(self.tiles_of(old, m));
+            layers.extend(pick_over(old));
         }
         if let Some(r) = self.current.as_ref() {
             layers.extend(self.tiles_of(r, m));
+            layers.extend(pick_over(r));
             // What a hover opened, over the bands it was opened on.
             let card = self
                 .hover_on

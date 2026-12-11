@@ -1777,6 +1777,13 @@ impl NotesLayer {
         Ok(())
     }
 
+    /// The option picked on a decision, as the page now shows it: what was
+    /// saved with what is waiting to be.
+    pub fn picked(&self, nid: &str) -> Option<String> {
+        self.notes()
+            .and_then(|n| n.picks().get(nid).map(|s| (*s).to_string()))
+    }
+
     pub fn saved_pick_hash(&self) -> Option<u64> {
         match &self.base {
             Shown::Notes { notes, .. } => notes.pick_hash(),

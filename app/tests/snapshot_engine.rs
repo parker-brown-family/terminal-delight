@@ -1781,3 +1781,61 @@ fn a_tick_and_a_select_list_answer_a_press() {
     let _ = std::fs::remove_dir_all(&dir);
     rig.done();
 }
+
+/// A pick is drawn from the kept page without waiting for the brief to be
+/// drawn again from the saved file: the choice is shown picked, photographed
+/// at once, and the page put back as it was.
+#[test]
+fn a_pick_is_photographed_at_once_and_the_page_put_back() {
+    let Some(mut rig) = Rig::new("pick-now", Html::default(), Duration::from_secs(300)) else {
+        return;
+    };
+    let dir = scratch("pick-now");
+    let page = dir.join("choice.html");
+    std::fs::write(
+        &page,
+        "<!DOCTYPE html><html><head><style>\
+         body{margin:0;font:16px sans-serif;background:#123}\
+         .option{display:inline-block;width:120px;height:60px;margin:30px;border:2px solid #456;color:#eee}\
+         .option.picked{border-color:#7f7;background:#264}\
+         </style></head><body><p style=\"height:120px;margin:0\">above</p>\
+         <div class=\"ask choice\" data-nid=\"q-fruit\"><div class=\"options\">\
+         <div class=\"option\"><h4>Apple</h4></div><div class=\"option\"><h4>Banana</h4></div>\
+         </div></div></body></html>",
+    )
+    .unwrap();
+    let layout = rig.open(&page, NARROW).unwrap();
+    let id = layout.page.expect("a live page");
+    let band = layout.bands()[0];
+    let before = rig.engine.tile(id, layout.generation, band).unwrap().png;
+
+    let started = std::time::Instant::now();
+    let picked = rig
+        .engine
+        .show_pick(id, layout.generation, "q-fruit", Some("Banana"))
+        .unwrap()
+        .expect("the choice is on the page");
+    let took = started.elapsed();
+    assert!(
+        picked.rect.y > 80.0 && picked.rect.y < 130.0,
+        "{:?}",
+        picked.rect
+    );
+    // Put back: straight after the pick, the band is the file's again.
+    let after = rig.engine.tile(id, layout.generation, band).unwrap().png;
+    assert_eq!(before, after, "the pick stayed on the page");
+    let none = rig
+        .engine
+        .show_pick(id, layout.generation, "q-fruit", None)
+        .unwrap()
+        .expect("the choice is on the page");
+    assert_ne!(picked.png, none.png, "the picked card looks like no pick");
+    assert!(took < Duration::from_secs(2), "a pick took {took:?}");
+    assert!(rig
+        .engine
+        .show_pick(id, layout.generation, "q-none", Some("Banana"))
+        .unwrap()
+        .is_none());
+    let _ = std::fs::remove_dir_all(&dir);
+    rig.done();
+}
