@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="en"><head><title>A pick and a quick pick back now draw in the next frame</title><!-- briefing: {"id": "html-press-through-from-memory", "purpose": "decision", "derives_from": ["05-instant.html"]} --><!--BRIEF:head-->
+<style>
+/* This brief's own figures and notes. The house look arrives through BRIEF:head, and it
+   already sizes a drawing: figure svg { display: block; width: 100%; height: auto }. Scope any
+   SVG rule of your own to figure svg; a bare svg { } also resizes the page's own controls. */
+.small{font-size:13px;color:var(--dim)}
+figure svg .t{font:13px var(--sans);fill:var(--fg)}
+figure svg .m{font:12px var(--mono);fill:var(--fgb)}
+</style></head><body>
+<!--brief-content-->
+<header class="top"><div class="wrap"><div class="last-time-strip" id="last-time" data-brief-anchor="last-time"><button class="last-time" type="button" data-dlg="d-last-time"><b>Last time</b> "we just cache the cards", proved on choice cards only: built, and every pick draws from memory</button></div>
+<dialog id="d-last-time"><div class="dlg-head"><h3>Last time</h3><button class="x" type="button" data-close aria-label="Close">✕</button></div><div class="dlg-body"><table><thead><tr><th>Where</th><th>You said</th><th>What came of it</th></tr></thead><tbody>
+<tr><td>The figure of pictures taken ahead</td><td>"exxactly - we just cache the cards. seems very basic - getting them in the correct spot should be doable."</td><td>Built. Each choice is photographed with every card picked and with none, and placed the way hover cards are: <a href="#sec-numbers">the numbers</a>.</td></tr>
+<tr><td>The choice of how far to go</td><td>"prove with 1 before we think about radios, but honestly this is NOT a form, so radios and other controls just don't fly here."</td><td>Choice cards only. Radios, tabs and lists keep the 0.2 s press they have and get nothing more.</td></tr>
+</tbody></table></div></dialog>
+<div class="eyebrow">Terminal Delight · document reader · choice cards · not merged yet</div><div class="opening" id="top" data-brief-anchor="top"><h1>A pick and a quick pick back now draw in the next frame</h1> <p class="lede">Every pick in the test, including a pick back pressed 50 ms after the first, drew from a picture taken before the press. The reader's clock says 0 ms, so it reaches the screen on the next frame, 8 to 17 ms.</p></div><nav class="sections"></nav></div></header>
+<main class="wrap">
+<section class="pane"><h2 id="sec-numbers" data-brief-anchor="sec-numbers"><span class="n">01</span> Every pick drew from memory</h2>
+<figure id="fig-bars" data-brief-anchor="fig-bars"><span class="lbl">01 · From the press to the pick on screen, last round and now</span>
+<svg viewBox="0 0 900 170" role="img" aria-label="A single pick: about 150 ms last round, one frame now. A pick back pressed straight after: 150 to 200 ms last round, one frame now.">
+<text class="t" x="0" y="34">A single pick</text>
+<rect x="230" y="20" width="300" height="14" rx="3" style="fill:#8a8f98;opacity:.55"/><text class="m" x="538" y="32">~150 ms last round</text>
+<rect x="230" y="38" width="6" height="14" rx="2" style="fill:#7fd19b"/><text class="m" x="244" y="50">next frame now (8–17 ms)</text>
+<text class="t" x="0" y="104">A pick back, 50–80 ms later</text>
+<rect x="230" y="90" width="400" height="14" rx="3" style="fill:#8a8f98;opacity:.55"/><text class="m" x="638" y="102">150–200 ms last round</text>
+<rect x="230" y="108" width="6" height="14" rx="2" style="fill:#7fd19b"/><text class="m" x="244" y="120">next frame now (8–17 ms)</text>
+<text class="m" x="0" y="158">bars to scale: 200 ms = 400 px</text></svg>
+<figcaption><b>Nine picks of nine, singles and pick-backs alike, drew from a picture taken ahead.</b></figcaption>
+<p class="small">Measured on a release build in a hidden window with <code>evidence/pick-rig.sh</code> and <code>pick-drive.py</code>, on a fresh copy of the playground: three single picks, then three pairs pressed 80 ms apart, then three pressed 50 ms apart. Every press logged "pick drawn, photographed ahead 0 ms" on the reader's clock. The frame time is the screen's, 1/120 to 1/60 s, not measured. The four pictures of the lunchbox choice were ready 1.6 to 2.3 s after the pointer came over the brief.</p></figure></section>
+
+<section class="pane"><h2 id="sec-how" data-brief-anchor="sec-how"><span class="n">02</span> Where each picture goes, and when it leaves</h2>
+<p>Each picture is kept with the positions of the cards it was taken at, and drawn over the brief exactly where hover cards are. It stays on top until the brief redrawn after the press is in beneath it, so a slower redraw of an earlier pick can't show through. The redraw doesn't move the cards, so the pictures stay good and are not taken again. At most 24 are kept, nearest the screen first.</p></section>
+
+<section class="pane"><h2 id="sec-left" data-brief-anchor="sec-left"><span class="n">03</span> What still waits about 0.85 s</h2>
+<ul>
+<li>The note count badge on the choice and the mark in the section rail change only when the redrawn brief arrives.</li>
+<li>For the first two seconds or so after the pointer reaches a brief, a choice not yet photographed falls back to last round's 0.15 s.</li>
+<li>After a press on a radio button or a tab, the page is no longer the file's, so a pick there waits for the redraw.</li>
+</ul>
+<p>Try it on workspace 9 (Super+9): the playground is open. Rest the pointer on it for a moment, then pick and pick back as fast as you like.</p></section>
+
+<section class="pane"><h2 id="sec-merge" data-brief-anchor="sec-merge"><span class="n">04</span> Merge it?</h2>
+<p>The branch holds hover cards drawn ahead, the faster first press, ticks and lists that answer, and these picks. Clippy and format are clean, and 100 browser tests and 456 reader tests pass. It runs on its own branch until you say so.</p>
+<div class="grill">
+  <div class="ask choice" id="q-merge" data-brief-anchor="q-merge">
+    <h3>1 · What happens to the speed branch?</h3>
+    <div class="options">
+      <div class="option" data-rec>
+        <h4>Merge, no cutover</h4>
+        <p class="meta">pull request into dev/0.5.6 · far box checks first</p>
+        <p>It ships in the next build you choose to run.</p>
+        <ul class="stats">
+          <li style="--v:1"><span>Picks</span><b>1 frame</b></li>
+          <li style="--v:1"><span>Hover cards</span><b>1 frame</b></li>
+          <li style="--v:.9"><span>Other presses</span><b>~0.2 s</b></li>
+        </ul>
+      </div>
+      <div class="option">
+        <h4>Keep trying it first</h4>
+        <p class="meta">workspace 9 stays up</p>
+        <p>Nothing merges until you've used it more.</p>
+        <ul class="stats">
+          <li style="--v:1"><span>Picks</span><b>1 frame, here</b></li>
+          <li style="--v:.5"><span>Merged</span><b>no</b></li>
+          <li style="--v:1"><span>Work</span><b>none</b></li>
+        </ul>
+      </div>
+    </div>
+  </div>
+</div></section>
+<footer><p>Primary artifact: this brief. Supporting: <a href="evidence/options-playground.html">the options playground</a>, <a href="05-instant.html">the ideas brief</a>, the rig <code>evidence/pick-rig.sh</code>.</p></footer></main>
+<script type="application/json" id="brief-names">[]</script>
+<!--/brief-content-->
+<!--BRIEF:notes--></body></html>

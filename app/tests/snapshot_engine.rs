@@ -1692,3 +1692,161 @@ fn a_press_that_navigates_away_closes_the_page() {
     let _ = std::fs::remove_dir_all(&dir);
     rig.done();
 }
+
+/// A tick changes a property, not the markup, and a select list opens a
+/// popup outside the page: both used to leave the picture as it was. A tick
+/// now re-lays the page out, and a select list opens inside the page, taller,
+/// and takes the option pressed in it.
+#[test]
+fn a_tick_and_a_select_list_answer_a_press() {
+    let Some(mut rig) = Rig::new("press-form", Html::default(), Duration::from_secs(300)) else {
+        return;
+    };
+    let dir = scratch("press-form");
+    let page = dir.join("form.html");
+    std::fs::write(
+        &page,
+        "<!DOCTYPE html><html><body style=\"margin:0;font:16px sans-serif\">\
+         <input type=\"checkbox\" id=\"tick\" style=\"display:block;width:30px;height:30px;margin:0\">\
+         <select id=\"sel\" style=\"display:block;width:200px;font:16px sans-serif;margin:0\">\
+         <option>Red</option><option>Green</option><option>Blue</option></select>\
+         <p id=\"below\" style=\"margin:0\">below</p></body></html>",
+    )
+    .unwrap();
+    let layout = rig.open(&page, NARROW).unwrap();
+    let id = layout.page.expect("a live page");
+    let controls = layout.controls.clone().unwrap();
+    assert_eq!(controls.len(), 2, "{controls:?}");
+    let (tick, sel) = (controls[0], controls[1]);
+
+    let ticked = rig
+        .engine
+        .input(
+            id,
+            layout.generation,
+            PageInput::Press {
+                x: tick.x + 10.0,
+                y: tick.y + 10.0,
+            },
+        )
+        .unwrap();
+    let InputAnswer::Relaid(after_tick) = ticked else {
+        panic!("a tick changed nothing: {ticked:?}");
+    };
+
+    let opened = rig
+        .engine
+        .input(
+            id,
+            after_tick.generation,
+            PageInput::Press {
+                x: sel.x + 8.0,
+                y: sel.y + sel.h / 2.0,
+            },
+        )
+        .unwrap();
+    let InputAnswer::Relaid(open) = opened else {
+        panic!("the select list did not open in the page: {opened:?}");
+    };
+    let list = open.controls.as_ref().unwrap()[1];
+    assert!(
+        list.h > sel.h * 2.0,
+        "the list is {} px tall, closed it was {}",
+        list.h,
+        sel.h
+    );
+
+    // The middle of three rows is Green.
+    let picked = rig
+        .engine
+        .input(
+            id,
+            open.generation,
+            PageInput::Press {
+                x: list.x + 8.0,
+                y: list.y + list.h / 2.0,
+            },
+        )
+        .unwrap();
+    let InputAnswer::Relaid(closed) = picked else {
+        panic!("picking an option changed nothing: {picked:?}");
+    };
+    let back = closed.controls.as_ref().unwrap()[1];
+    assert!(
+        (back.h - sel.h).abs() < 2.0,
+        "the list folded back to {} px, not {}",
+        back.h,
+        sel.h
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+    rig.done();
+}
+
+/// A pick is drawn from the kept page without waiting for the brief to be
+/// drawn again from the saved file: the choice is shown picked, photographed
+/// at once, and the page put back as it was.
+#[test]
+fn a_pick_is_photographed_at_once_and_the_page_put_back() {
+    let Some(mut rig) = Rig::new("pick-now", Html::default(), Duration::from_secs(300)) else {
+        return;
+    };
+    let dir = scratch("pick-now");
+    let page = dir.join("choice.html");
+    std::fs::write(
+        &page,
+        "<!DOCTYPE html><html><head><style>\
+         body{margin:0;font:16px sans-serif;background:#123}\
+         .option{display:inline-block;width:120px;height:60px;margin:30px;border:2px solid #456;color:#eee}\
+         .option.picked{border-color:#7f7;background:#264}\
+         </style></head><body><p style=\"height:120px;margin:0\">above</p>\
+         <div class=\"ask choice\" data-nid=\"q-fruit\"><div class=\"options\">\
+         <div class=\"option\"><h4>Apple</h4></div><div class=\"option\"><h4>Banana</h4></div>\
+         </div></div></body></html>",
+    )
+    .unwrap();
+    let layout = rig.open(&page, NARROW).unwrap();
+    let id = layout.page.expect("a live page");
+    let band = layout.bands()[0];
+    let before = rig.engine.tile(id, layout.generation, band).unwrap().png;
+
+    let started = std::time::Instant::now();
+    let picked = rig
+        .engine
+        .show_pick(id, layout.generation, "q-fruit", Some("Banana"))
+        .unwrap()
+        .expect("the choice is on the page");
+    let took = started.elapsed();
+    assert!(
+        picked.rect.y > 80.0 && picked.rect.y < 130.0,
+        "{:?}",
+        picked.rect
+    );
+    // Put back: straight after the pick, the band is the file's again.
+    let after = rig.engine.tile(id, layout.generation, band).unwrap().png;
+    assert_eq!(before, after, "the pick stayed on the page");
+    // Left on the page, a pick changes the band; taken away, it is the file's again.
+    rig.engine
+        .set_pick(id, layout.generation, "q-fruit", Some("Banana"))
+        .unwrap();
+    let left = rig.engine.tile(id, layout.generation, band).unwrap().png;
+    assert_ne!(before, left, "a pick left on the page did not show");
+    rig.engine
+        .set_pick(id, layout.generation, "q-fruit", None)
+        .unwrap();
+    let cleared = rig.engine.tile(id, layout.generation, band).unwrap().png;
+    assert_eq!(before, cleared, "taking the pick away left it showing");
+    let none = rig
+        .engine
+        .show_pick(id, layout.generation, "q-fruit", None)
+        .unwrap()
+        .expect("the choice is on the page");
+    assert_ne!(picked.png, none.png, "the picked card looks like no pick");
+    assert!(took < Duration::from_secs(2), "a pick took {took:?}");
+    assert!(rig
+        .engine
+        .show_pick(id, layout.generation, "q-none", Some("Banana"))
+        .unwrap()
+        .is_none());
+    let _ = std::fs::remove_dir_all(&dir);
+    rig.done();
+}

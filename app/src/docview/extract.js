@@ -414,6 +414,41 @@
         /* A script that takes the page to another file fires this as the
            navigation begins, before the new document replaces this one. */
         window.addEventListener('beforeunload', function () { leaving = true; });
+        /* Ticking a box or a radio changes a property, not the markup, so the
+           watcher above never sees it: the page's own change and input
+           events say it instead. A radio unticks its neighbours too. */
+        function felt(e) {
+          var t = e.target;
+          if (!t || t.nodeType !== 1) return;
+          changed.push(t.closest('label') || t);
+          if (t.type === 'radio' && t.name) {
+            Array.prototype.forEach.call(document.getElementsByName(t.name), function (r) { changed.push(r.closest('label') || r); });
+          }
+          quietSince = performance.now();
+        }
+        document.addEventListener('change', felt, true);
+        document.addEventListener('input', felt, true);
+        /* A select list opens a popup of the browser's own, outside the page,
+           which no photograph of the page holds. It is opened inside the page
+           instead, as a list, and closes once an option is pressed. */
+        document.addEventListener('mousedown', function (e) {
+          var s = e.target && e.target.closest ? e.target.closest('select') : null;
+          if (unfolded && unfolded !== s) fold(unfolded);
+          if (s && !s.multiple && !(s.size > 1) && !s.disabled) {
+            e.preventDefault();
+            unfolded = s;
+            justUnfolded = true;
+            s.setAttribute('data-td-size', s.getAttribute('size') || '');
+            s.size = Math.min(Math.max(s.options.length, 2), 10);
+            changed.push(s);
+            quietSince = performance.now();
+          }
+        }, true);
+        document.addEventListener('click', function (e) {
+          if (justUnfolded) { justUnfolded = false; return; }
+          if (unfolded && unfolded.contains(e.target)) fold(unfolded);
+        }, true);
+        document.addEventListener('change', function (e) { if (e.target === unfolded) fold(unfolded); }, true);
       }
       quietSince = performance.now();
       /* A scroll's event fires a frame later, and a page may close what the
@@ -445,6 +480,36 @@
       });
     },
 
+    /* A choice card picked in the reader, drawn as the brief's notes script
+       draws a pick: the card named takes .picked and the decision .has-pick
+       (decision-brief/assets/notes.js, showPicks). `name` null takes the pick
+       away. Answers the pick it replaced and the area to photograph, in page
+       coordinates, wide enough for the pill above a card and its glow. */
+    showPick: function (nid, name) {
+      var el = null;
+      Array.prototype.forEach.call(document.querySelectorAll('[data-nid]'), function (e) {
+        if (!el && e.getAttribute('data-nid') === nid && e.querySelector('.option')) el = e;
+      });
+      if (!el) return null;
+      function optionName(o) {
+        var h = o.querySelector('h4');
+        return o.getAttribute('data-option') || (h ? h.textContent : '').replace(/\s+/g, ' ').trim();
+      }
+      var opts = el.querySelectorAll('.option'), was = null, lit = false;
+      Array.prototype.forEach.call(opts, function (o) { if (o.classList.contains('picked')) was = optionName(o); });
+      Array.prototype.forEach.call(opts, function (o) {
+        var on = name !== null && optionName(o) === name;
+        o.classList.toggle('picked', on);
+        o.setAttribute('aria-checked', on ? 'true' : 'false');
+        lit = lit || on;
+      });
+      el.classList.toggle('has-pick', lit);
+      var box = (el.querySelector('.options') || el).getBoundingClientRect(), pad = 28;
+      var x = Math.max(0, box.left + window.scrollX - pad), y = Math.max(0, box.top + window.scrollY - pad);
+      var w = Math.min(document.documentElement.scrollWidth - x, box.width + 2 * pad);
+      return { was: was, area: { x: x, y: y, w: w, h: box.height + 2 * pad } };
+    },
+
     /* Back to the page as it is photographed: at the top. */
     rest: function () {
       /* A focus ring, or a hover card opened on focus, is not the page as
@@ -458,6 +523,17 @@
   };
 
   var watcher = null, changed = [], quietSince = 0, leaving = false;
+  var unfolded = null, justUnfolded = false;
+
+  /* A select list opened in the page goes back to how it was. */
+  function fold(s) {
+    var was = s.getAttribute('data-td-size');
+    if (was) s.setAttribute('size', was); else s.removeAttribute('size');
+    s.removeAttribute('data-td-size');
+    if (unfolded === s) unfolded = null;
+    changed.push(s);
+    quietSince = performance.now();
+  }
 
   function ours(el) {
     return !el || el === document.documentElement || el === document.body || el.id === 'td-hide-notes-ui' ||

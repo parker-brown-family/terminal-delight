@@ -216,8 +216,9 @@ fn home(p: &mut LivePage) -> Result<(), EngineError> {
     SnapshotEngine::evaluate(
         &p.cdp,
         &p.session,
-        "(window.__terminalDelight && window.__terminalDelight.rest(), new Promise(r => \
-         requestAnimationFrame(() => requestAnimationFrame(() => r(true)))))",
+        // No wait for a frame: every capture that follows waits for a
+        // fresh one of its own, and a press is measured from layout.
+        "(window.__terminalDelight && window.__terminalDelight.rest(), true)",
         "put the page back",
     )?;
     p.disturbed = false;
@@ -1459,6 +1460,87 @@ impl PageEngine for SnapshotEngine {
             let mut p = lock(&live);
             home(&mut p)
         });
+    }
+
+    fn set_pick(
+        &self,
+        page: PageId,
+        generation: u64,
+        nid: &str,
+        option: Option<&str>,
+    ) -> Result<(), EngineError> {
+        self.call(|| {
+            let live = self.live(page)?;
+            let p = lock(&live);
+            if p.generation != generation {
+                return Err(EngineError::Stale);
+            }
+            let call = format!(
+                "(window.__terminalDelight.showPick({}, {}), true)",
+                Value::from(nid),
+                option.map_or(Value::Null, Value::from)
+            );
+            Self::evaluate(&p.cdp, &p.session, &call, "leave the pick").map(|_| ())
+        })
+    }
+
+    fn show_pick(
+        &self,
+        page: PageId,
+        generation: u64,
+        nid: &str,
+        option: Option<&str>,
+    ) -> Result<Option<Patch>, EngineError> {
+        self.call(|| {
+            let live = self.live(page)?;
+            let mut p = lock(&live);
+            if p.generation != generation {
+                return Err(EngineError::Stale);
+            }
+            if let Some((_, shot)) = p.first.take() {
+                let _ = shot.wait(CAPTURE);
+            }
+            home(&mut p)?;
+            let call = |nid: &str, option: Option<&str>| {
+                format!(
+                    "window.__terminalDelight.showPick({}, {})",
+                    Value::from(nid),
+                    option.map_or(Value::Null, Value::from)
+                )
+            };
+            let shown = Self::evaluate(&p.cdp, &p.session, &call(nid, option), "show the pick")?;
+            let Some(area) = shown
+                .get("area")
+                .and_then(|a| serde_json::from_value::<RectCss>(a.clone()).ok())
+            else {
+                return Ok(None);
+            };
+            // Photographed as the bands are, beyond the viewport and not
+            // scrolled, so the glass behind the cards is the same pixels.
+            let shot = p
+                .cdp
+                .call(
+                    Some(&p.session),
+                    "Page.captureScreenshot",
+                    json!({
+                        "format": "png",
+                        "optimizeForSpeed": true,
+                        "captureBeyondViewport": true,
+                        "fromSurface": true,
+                        "clip": { "x": area.x, "y": area.y, "width": area.w, "height": area.h, "scale": 1 },
+                    }),
+                    CAPTURE,
+                )
+                .map_err(|e| protocol(e, "photograph the pick"));
+            // Put back as it was, whatever the photograph did: the page is
+            // the file's until the reader draws the saved one.
+            let was = shown.get("was").and_then(Value::as_str);
+            let _ = Self::evaluate(&p.cdp, &p.session, &call(nid, was), "put the pick back");
+            let data = shot?;
+            let png = cdp::base64_decode(data.get("data").and_then(Value::as_str).unwrap_or(""))
+                .map_err(EngineError::Protocol)?;
+            Ok(Some(Patch { rect: area, png }))
+        })
     }
 
     fn dialog(&self, page: PageId, generation: u64, id: &str) -> Result<DialogRender, EngineError> {

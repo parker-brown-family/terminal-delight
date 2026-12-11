@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="en"><head><title>A pick, and a quick pick back, can draw in one frame</title><!-- briefing: {"id": "html-press-through-instant", "purpose": "decision", "derives_from": ["04-picks.html"]} --><!--BRIEF:head-->
+<style>
+/* This brief's own figures and notes. The house look arrives through BRIEF:head, and it
+   already sizes a drawing: figure svg { display: block; width: 100%; height: auto }. Scope any
+   SVG rule of your own to figure svg; a bare svg { } also resizes the page's own controls. */
+.small{font-size:13px;color:var(--dim)}
+figure svg .t{font:13px var(--sans);fill:var(--fg)}
+figure svg .tb{font:600 14px var(--sans);fill:var(--fgb)}
+figure svg .m{font:12px var(--mono);fill:var(--fgb)}
+</style></head><body>
+<!--brief-content-->
+<header class="top"><div class="wrap"><div class="last-time-strip" id="last-time" data-brief-anchor="last-time"><button class="last-time" type="button" data-dlg="d-last-time"><b>Last time</b> "acceptable", but a quick pick-and-pick-back lags 150 to 200 ms: three ideas, nothing built</button></div>
+<dialog id="d-last-time"><div class="dlg-head"><h3>Last time</h3><button class="x" type="button" data-close aria-label="Close">✕</button></div><div class="dlg-body"><table><thead><tr><th>Where</th><th>You said</th><th>What came of it</th></tr></thead><tbody>
+<tr><td>Outside the notes</td><td>"much imporved - this is acceptable, but what if we crank up the temperature. still aim for 50ms … if I click and then click back very quickly, it does not respond for about 150 to 200 milliseconds … let's hear some ideas, don't build anything … I really believe that we can get everything, including a re-click, down under 15 minutes"</td><td>Read as 15 milliseconds, which is one frame. Three ideas that reach it, one recommended, nothing built: <a href="#sec-ideas">the ideas</a>.</td></tr>
+</tbody></table></div></dialog>
+<div class="eyebrow">Terminal Delight · document reader · choice cards · ideas, nothing built</div><div class="opening" id="top" data-brief-anchor="top"><h1>A pick, and a quick pick back, can draw in one frame</h1> <p class="lede">Every pick today waits for one photograph of the page, about 0.15 s. But a choice only has a few outcomes, so they can all be photographed before you press. Then a pick, or a pick back, is a picture already in memory, drawn in the next frame: about 8 to 17 ms.</p></div><nav class="sections"></nav></div></header>
+<main class="wrap">
+<section class="pane"><h2 id="sec-why" data-brief-anchor="sec-why"><span class="n">01</span> Why a quick pick back takes 0.15 to 0.2 s</h2>
+<p>Each pick, the first or the one straight after, asks the browser for a new photograph of the choice. That photograph is the 0.15 s. Pressing again quickly also lands while the first pick's save is redrawing the brief, and the two share one browser, which is likely why the second one can stretch to 0.2 s.</p>
+<p>15 ms is one frame of the screen. Nothing that asks the browser anything after the press can reach it. Only a picture that already exists when you press can.</p></section>
+
+<section class="pane"><h2 id="sec-ideas" data-brief-anchor="sec-ideas"><span class="n">02</span> Three ways to have the picture before the press</h2>
+<figure id="fig-ahead" data-brief-anchor="fig-ahead"><span class="lbl">02 · One choice with three cards: which pictures exist before you press, under idea 1</span>
+<svg viewBox="0 0 900 230" role="img" aria-label="Apple is picked now and on screen. Banana picked and Grapes picked are photographed ahead in the background. No pick is the picture from before the last pick. Each is drawn in one frame when pressed.">
+<rect x="10" y="20" width="200" height="90" rx="10" style="fill:#7fd19b;fill-opacity:.25;stroke:#7fd19b"/><text class="tb" x="24" y="48">Apple picked</text><text class="m" x="24" y="72">on screen now</text>
+<rect x="240" y="20" width="200" height="90" rx="10" style="fill:#e6b450;fill-opacity:.18;stroke:#e6b450"/><text class="tb" x="254" y="48">Banana picked</text><text class="m" x="254" y="72">photographed ahead</text><text class="m" x="254" y="92">~0.13 s, in the background</text>
+<rect x="470" y="20" width="200" height="90" rx="10" style="fill:#e6b450;fill-opacity:.18;stroke:#e6b450"/><text class="tb" x="484" y="48">Grapes picked</text><text class="m" x="484" y="72">photographed ahead</text><text class="m" x="484" y="92">~0.13 s, in the background</text>
+<rect x="700" y="20" width="190" height="90" rx="10" style="fill:#6ea8fe;fill-opacity:.15;stroke:#6ea8fe"/><text class="tb" x="714" y="48">No pick</text><text class="m" x="714" y="72">pressing Apple again</text><text class="m" x="714" y="92">photographed ahead too</text>
+<path d="M110 110 V150 H795 V110 M340 110 V150 M570 110 V150" style="stroke:var(--dim);fill:none"/>
+<text class="t" x="110" y="180">Any press swaps in a stored picture: the next frame, 8 to 17 ms.</text>
+<text class="m" x="110" y="205">Retaken in the background after each pick · yellow = not built</text></svg>
+<figcaption><b>A choice has as many outcomes as it has cards, plus none, so every outcome can be ready before the press.</b></figcaption>
+<p class="small">Drawn from the plan, not measured. 0.13 s per photograph is the pick time measured last round. Frame times are 1/60 s and 1/120 s.</p></figure>
+<ol>
+<li><b>Photograph every pick ahead (recommended).</b> As hover cards are: once the pointer is over a brief, each choice is photographed with each card picked and with none. A press, or a press back, shows a stored picture at once. Three cards cost four photographs, about half a second in the background.</li>
+<li><b>Do the same for every control whose outcomes can be counted.</b> Radio buttons, tabs, select lists, expandable sections and checkboxes have few outcomes too, so each is photographed one step ahead of where it stands. Buttons running the page's own code stay at about 0.2 s: nobody can say what they'll do.</li>
+<li><b>Draw the pick in Terminal Delight itself, without the page.</b> Also one frame, but only close to the brief's look, so the real picture replacing it would jump. Not recommended.</li>
+</ol></section>
+
+<section class="pane"><h2 id="sec-also" data-brief-anchor="sec-also"><span class="n">03</span> What else would go with idea 1</h2>
+<p>The redraw after a pick would stop sharing the browser with the next press. Once the stored picture is exact, the brief no longer needs drawing again at all when only a pick changed, only checking at the next ordinary redraw. That removes the 0.85 s redraw, which is the likely cause of your 0.2 s pick back.</p>
+<p>The cost is memory and background work. Each picture of a choice is roughly 2 to 4 MB in the graphics card, an estimate from the size of a choice at this screen's scale. A brief with five three-card choices would take about two seconds to photograph ahead, done nearest the screen first. Until a picture is ready, a press falls back to today's 0.15 s.</p></section>
+
+<section class="pane"><h2 id="sec-decide" data-brief-anchor="sec-decide"><span class="n">04</span> Which one do I build?</h2>
+<p>Grade 4 of 10 for idea 1: a wrong picture shows at once and one redraw undoes it. This page is its plan.</p>
+<div class="grill">
+  <div class="ask choice" id="q-instant" data-brief-anchor="q-instant">
+    <h3>1 · How far do picks and presses go toward one frame?</h3>
+    
+    <div class="options">
+      <div class="option" data-rec>
+        <h4>Picks ahead</h4>
+        <p class="meta">idea 1 · choice cards only</p>
+        <p>Picks and picks back draw in one frame once the pointer has rested on the brief.</p>
+        <ul class="stats">
+          <li style="--v:1"><span>A pick, a pick back</span><b>1 frame</b></li>
+          <li style="--v:.2"><span>Other presses</span><b>~0.2 s</b></li>
+          <li style="--v:.4"><span>Work</span><b>a few agent hours</b></li>
+        </ul>
+      </div>
+      <div class="option">
+        <h4>Every countable control ahead</h4>
+        <p class="meta">ideas 1 and 2 · picks, radios, tabs, lists, sections</p>
+        <p>The playground's controls all answer in one frame.</p>
+        <ul class="stats">
+          <li style="--v:1"><span>A pick, a pick back</span><b>1 frame</b></li>
+          <li style="--v:.85"><span>Other presses</span><b>1 frame, mostly</b></li>
+          <li style="--v:.2"><span>Work</span><b>about a day</b></li>
+        </ul>
+      </div>
+      <div class="option">
+        <h4>Keep 0.15 s</h4>
+        <p class="meta">nothing more built</p>
+        <p>Picks stay as they are now, which you called acceptable.</p>
+        <ul class="stats">
+          <li style="--v:.3"><span>A pick, a pick back</span><b>0.15–0.2 s</b></li>
+          <li style="--v:.2"><span>Other presses</span><b>~0.2 s</b></li>
+          <li style="--v:1"><span>Work</span><b>none</b></li>
+        </ul>
+      </div>
+    </div>
+  </div>
+</div></section>
+<footer><p>Primary artifact: this brief. Supporting: <a href="04-picks.html">the picks brief</a>, <a href="03-faster.html">the speed brief</a>.</p></footer></main>
+<script type="application/json" id="brief-names">[]</script>
+<!--/brief-content-->
+<!--BRIEF:notes--></body></html>
