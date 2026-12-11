@@ -414,6 +414,41 @@
         /* A script that takes the page to another file fires this as the
            navigation begins, before the new document replaces this one. */
         window.addEventListener('beforeunload', function () { leaving = true; });
+        /* Ticking a box or a radio changes a property, not the markup, so the
+           watcher above never sees it: the page's own change and input
+           events say it instead. A radio unticks its neighbours too. */
+        function felt(e) {
+          var t = e.target;
+          if (!t || t.nodeType !== 1) return;
+          changed.push(t.closest('label') || t);
+          if (t.type === 'radio' && t.name) {
+            Array.prototype.forEach.call(document.getElementsByName(t.name), function (r) { changed.push(r.closest('label') || r); });
+          }
+          quietSince = performance.now();
+        }
+        document.addEventListener('change', felt, true);
+        document.addEventListener('input', felt, true);
+        /* A select list opens a popup of the browser's own, outside the page,
+           which no photograph of the page holds. It is opened inside the page
+           instead, as a list, and closes once an option is pressed. */
+        document.addEventListener('mousedown', function (e) {
+          var s = e.target && e.target.closest ? e.target.closest('select') : null;
+          if (unfolded && unfolded !== s) fold(unfolded);
+          if (s && !s.multiple && !(s.size > 1) && !s.disabled) {
+            e.preventDefault();
+            unfolded = s;
+            justUnfolded = true;
+            s.setAttribute('data-td-size', s.getAttribute('size') || '');
+            s.size = Math.min(Math.max(s.options.length, 2), 10);
+            changed.push(s);
+            quietSince = performance.now();
+          }
+        }, true);
+        document.addEventListener('click', function (e) {
+          if (justUnfolded) { justUnfolded = false; return; }
+          if (unfolded && unfolded.contains(e.target)) fold(unfolded);
+        }, true);
+        document.addEventListener('change', function (e) { if (e.target === unfolded) fold(unfolded); }, true);
       }
       quietSince = performance.now();
       /* A scroll's event fires a frame later, and a page may close what the
@@ -458,6 +493,17 @@
   };
 
   var watcher = null, changed = [], quietSince = 0, leaving = false;
+  var unfolded = null, justUnfolded = false;
+
+  /* A select list opened in the page goes back to how it was. */
+  function fold(s) {
+    var was = s.getAttribute('data-td-size');
+    if (was) s.setAttribute('size', was); else s.removeAttribute('size');
+    s.removeAttribute('data-td-size');
+    if (unfolded === s) unfolded = null;
+    changed.push(s);
+    quietSince = performance.now();
+  }
 
   function ours(el) {
     return !el || el === document.documentElement || el === document.body || el.id === 'td-hide-notes-ui' ||

@@ -1692,3 +1692,92 @@ fn a_press_that_navigates_away_closes_the_page() {
     let _ = std::fs::remove_dir_all(&dir);
     rig.done();
 }
+
+/// A tick changes a property, not the markup, and a select list opens a
+/// popup outside the page: both used to leave the picture as it was. A tick
+/// now re-lays the page out, and a select list opens inside the page, taller,
+/// and takes the option pressed in it.
+#[test]
+fn a_tick_and_a_select_list_answer_a_press() {
+    let Some(mut rig) = Rig::new("press-form", Html::default(), Duration::from_secs(300)) else {
+        return;
+    };
+    let dir = scratch("press-form");
+    let page = dir.join("form.html");
+    std::fs::write(
+        &page,
+        "<!DOCTYPE html><html><body style=\"margin:0;font:16px sans-serif\">\
+         <input type=\"checkbox\" id=\"tick\" style=\"display:block;width:30px;height:30px;margin:0\">\
+         <select id=\"sel\" style=\"display:block;width:200px;font:16px sans-serif;margin:0\">\
+         <option>Red</option><option>Green</option><option>Blue</option></select>\
+         <p id=\"below\" style=\"margin:0\">below</p></body></html>",
+    )
+    .unwrap();
+    let layout = rig.open(&page, NARROW).unwrap();
+    let id = layout.page.expect("a live page");
+    let controls = layout.controls.clone().unwrap();
+    assert_eq!(controls.len(), 2, "{controls:?}");
+    let (tick, sel) = (controls[0], controls[1]);
+
+    let ticked = rig
+        .engine
+        .input(
+            id,
+            layout.generation,
+            PageInput::Press {
+                x: tick.x + 10.0,
+                y: tick.y + 10.0,
+            },
+        )
+        .unwrap();
+    let InputAnswer::Relaid(after_tick) = ticked else {
+        panic!("a tick changed nothing: {ticked:?}");
+    };
+
+    let opened = rig
+        .engine
+        .input(
+            id,
+            after_tick.generation,
+            PageInput::Press {
+                x: sel.x + 8.0,
+                y: sel.y + sel.h / 2.0,
+            },
+        )
+        .unwrap();
+    let InputAnswer::Relaid(open) = opened else {
+        panic!("the select list did not open in the page: {opened:?}");
+    };
+    let list = open.controls.as_ref().unwrap()[1];
+    assert!(
+        list.h > sel.h * 2.0,
+        "the list is {} px tall, closed it was {}",
+        list.h,
+        sel.h
+    );
+
+    // The middle of three rows is Green.
+    let picked = rig
+        .engine
+        .input(
+            id,
+            open.generation,
+            PageInput::Press {
+                x: list.x + 8.0,
+                y: list.y + list.h / 2.0,
+            },
+        )
+        .unwrap();
+    let InputAnswer::Relaid(closed) = picked else {
+        panic!("picking an option changed nothing: {picked:?}");
+    };
+    let back = closed.controls.as_ref().unwrap()[1];
+    assert!(
+        (back.h - sel.h).abs() < 2.0,
+        "the list folded back to {} px, not {}",
+        back.h,
+        sel.h
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+    rig.done();
+}
