@@ -1462,6 +1462,28 @@ impl PageEngine for SnapshotEngine {
         });
     }
 
+    fn set_pick(
+        &self,
+        page: PageId,
+        generation: u64,
+        nid: &str,
+        option: Option<&str>,
+    ) -> Result<(), EngineError> {
+        self.call(|| {
+            let live = self.live(page)?;
+            let p = lock(&live);
+            if p.generation != generation {
+                return Err(EngineError::Stale);
+            }
+            let call = format!(
+                "(window.__terminalDelight.showPick({}, {}), true)",
+                Value::from(nid),
+                option.map_or(Value::Null, Value::from)
+            );
+            Self::evaluate(&p.cdp, &p.session, &call, "leave the pick").map(|_| ())
+        })
+    }
+
     fn show_pick(
         &self,
         page: PageId,

@@ -388,6 +388,12 @@ pub fn tile_top(top_dev: u32, scroll_dev: u32, layout_scale: f32, stretch: f32) 
 /// Hand textures back to every window's atlas once the current effect cycle
 /// ends. Deferred because a window busy handling its own event is out of
 /// gpui's list while it does, and a drop made then would miss it.
+/// Where a choice's cards are in a render, in order.
+fn choice_cards(r: &Rendered, nid: &str) -> Option<Vec<Option<RectCss>>> {
+    let a = r.layout.anchors.iter().find(|a| a.nid == nid)?;
+    Some(a.choices.as_ref()?.iter().map(|o| o.rect).collect())
+}
+
 pub fn give_back(images: Vec<Arc<RenderImage>>, cx: &mut App) {
     if images.is_empty() {
         return;
@@ -538,6 +544,24 @@ struct OpenDialog {
 /// How long the redraw after a pick waits for the pick's own picture.
 const PICK_FIRST: std::time::Duration = std::time::Duration::from_millis(400);
 
+/// A choice and one of its outcomes: an option's name, or `None` for no pick.
+type PickKey = (String, Option<String>);
+
+/// A choice photographed with one outcome, ahead of any press, so a pick
+/// draws from memory in the next frame. Parker, 2026-12-11, on choice cards:
+/// *"exxactly - we just cache the cards"*.
+struct PickShot {
+    /// Where the choice's cards were when it was photographed. A layout that
+    /// moved them makes the picture wrong, and it is taken again.
+    cards: Vec<Option<RectCss>>,
+    /// The picture and the page area it covers; `None` when the page had no
+    /// such choice, so it is not asked again for this layout.
+    shot: Option<(RectCss, Arc<RenderImage>)>,
+}
+
+/// At most this many choice pictures are kept; the farthest from the view go.
+const PICKS_KEPT: usize = 24;
+
 /// A picture of what a hover opened on the page, drawn over the bands.
 struct HoverPatch {
     rect: RectCss,
@@ -682,7 +706,16 @@ pub struct PageDoc {
     /// A pick on a choice card, photographed on the kept page and drawn over
     /// the bands of the render it was made on, until the brief drawn again
     /// from the saved file covers it. Bumped `pick_seq` drops a late one.
-    pick_patch: Option<HoverPatch>,
+    picks_ahead: HashMap<PickKey, PickShot>,
+    /// The picks drawn over the brief, by choice: the outcome shown, and the
+    /// render count when it was picked. Each stays on top until a render
+    /// started after it has drawn the bands beneath it.
+    picks_on: HashMap<String, (Option<String>, u64)>,
+    /// A choice is being photographed ahead.
+    shooting: bool,
+    /// Renders started, and which of them is on screen.
+    starts: u64,
+    shown_start: u64,
     pick_seq: u64,
     /// A pick's picture is being taken: the redraw from the saved file waits
     /// for it (at most [`PICK_FIRST`]), so the two don't share the browser.
@@ -1280,7 +1313,11 @@ impl PageDoc {
             queued_mark: None,
             prefetch_ok: false,
             warming: false,
-            pick_patch: None,
+            picks_ahead: HashMap::new(),
+            picks_on: HashMap::new(),
+            shooting: false,
+            starts: 0,
+            shown_start: 0,
             pick_seq: 0,
             hold_redraw: false,
             redraw_waiting: false,
@@ -1425,6 +1462,7 @@ impl PageDoc {
     }
 
     fn start(&mut self, g: Geometry, zoom: f32, cx: &mut Context<DocumentView>) {
+        self.starts = self.starts.wrapping_add(1);
         if self.hidden {
             return;
         }
@@ -1924,7 +1962,9 @@ impl PageDoc {
                 }
             }
         }
+        self.shown_start = self.starts;
         self.clamp_scroll();
+        self.retire_picks();
     }
 
     /// Whether a press or a hover the reader does not answer itself may go to
@@ -2116,6 +2156,7 @@ impl PageDoc {
         if !self.prefetch_ok
             || self.warming
             || self.handing
+            || self.shooting
             || self.queued.is_some()
             || !self.can_hand_through()
         {
@@ -2129,6 +2170,14 @@ impl PageDoc {
         if !r.tiles.fetching.is_empty() || !self.residency(r).fetch.is_empty() {
             return;
         }
+        // Choices before hover cards: a pick is a press, and a press is
+        // what someone is waiting on.
+        if self.prefetch_pick(cx) {
+            return;
+        }
+        let Some(r) = self.current.as_ref() else {
+            return;
+        };
         let Some(hovers) = r.layout.hovers.as_deref() else {
             return;
         };
@@ -2279,7 +2328,8 @@ impl PageDoc {
                     .flat_map(|a| a.choices.iter().flatten())
                     .filter_map(|o| o.rect.map(|m| [m.x, m.y, m.w, m.h]))
                     .collect::<Vec<_>>(),
-                "pick_drawn": self.pick_patch.is_some(),
+                "picks_on": self.picks_on.len(),
+                "picks_ahead": self.picks_ahead.values().filter(|p| p.shot.is_some()).count(),
                 "timings": self.timings,
             })
             .to_string(),
@@ -2331,6 +2381,8 @@ impl PageDoc {
         self.hover_on = None;
         self.drop_patch(cx);
         self.clear_cards(cx);
+        // The kept page has every pick on it, so its bands show them.
+        self.picks_on.clear();
         self.epoch = self.epoch.wrapping_add(1);
         let zoom = self.current.as_ref().map_or(self.zoom, |r| r.zoom);
         let previous_scroll = self.scroll_css;
@@ -2459,7 +2511,7 @@ impl PageDoc {
             self.timed("press first band");
         }
         self.plan(cx);
-        self.retire_pick_patch(cx);
+        self.retire_picks();
         if self.prefetch_ok {
             self.warm(cx);
         }
@@ -3429,7 +3481,13 @@ impl PageDoc {
             Ok(()) => {
                 let now = layer.picked(&nid);
                 self.clock = Some((std::time::Instant::now(), "pick"));
-                self.hold_redraw = self.show_pick(nid, now, cx);
+                self.hold_redraw = false;
+                if self.pick_from_ahead(&nid, &now, cx) {
+                    self.timed("pick drawn, photographed ahead");
+                    self.keep_pick(nid, now, cx);
+                } else {
+                    self.hold_redraw = self.show_pick(nid, now, cx);
+                }
                 self.save(cx);
             }
             Err(why) => layer.say(Said::Refused(Words::as_is(why))),
@@ -3470,7 +3528,9 @@ impl PageDoc {
             .ok();
         })
         .detach();
-        let (seq, drawn_on) = (self.pick_seq, r.tiles.generation);
+        let (seq, at) = (self.pick_seq, self.starts);
+        let cards = choice_cards(r, &nid);
+        let key: PickKey = (nid.clone(), option.clone());
         let svg = cx.svg_renderer();
         cx.spawn(async move |this, cx| {
             let got = cx
@@ -3486,26 +3546,17 @@ impl PageDoc {
                 .await;
             this.update(cx, |view, cx| {
                 let Some(p) = page_of(view) else { return };
-                let Some((rect, image)) = got else {
+                let (Some((rect, image)), Some(cards)) = (got, cards) else {
                     p.release_redraw(cx);
                     return;
                 };
-                let showing = p.current.as_ref().map(|r| r.tiles.generation) == Some(drawn_on)
-                    || p.old.as_ref().map(|r| r.tiles.generation) == Some(drawn_on);
-                if seq != p.pick_seq || !showing {
-                    give_back(vec![image], cx);
-                    p.release_redraw(cx);
-                    return;
+                let nid = key.0.clone();
+                p.store_pick(key.clone(), cards, Some((rect, image)), cx);
+                if seq == p.pick_seq {
+                    p.picks_on.insert(nid, (key.1, at));
+                    p.timed("pick drawn");
+                    cx.notify();
                 }
-                if let Some(old) = p.pick_patch.replace(HoverPatch {
-                    rect,
-                    image,
-                    generation: drawn_on,
-                }) {
-                    give_back(vec![old.image], cx);
-                }
-                p.timed("pick drawn");
-                cx.notify();
                 p.release_redraw(cx);
             })
             .ok();
@@ -3525,18 +3576,208 @@ impl PageDoc {
         }
     }
 
-    /// The pick's picture goes once no render it was made on is drawn.
-    fn retire_pick_patch(&mut self, cx: &mut Context<DocumentView>) {
-        let Some(g) = self.pick_patch.as_ref().map(|p| p.generation) else {
+    /// Draw a pick from a picture taken ahead, if one fits the layout on
+    /// screen. Answers whether it did.
+    fn pick_from_ahead(
+        &mut self,
+        nid: &str,
+        option: &Option<String>,
+        cx: &mut Context<DocumentView>,
+    ) -> bool {
+        if self.touched {
+            return false;
+        }
+        let Some(r) = self.current.as_ref() else {
+            return false;
+        };
+        let cards = choice_cards(r, nid);
+        let key: PickKey = (nid.to_string(), option.clone());
+        let fits = self
+            .picks_ahead
+            .get(&key)
+            .is_some_and(|p| p.shot.is_some() && Some(&p.cards) == cards.as_ref());
+        if fits {
+            self.pick_seq = self.pick_seq.wrapping_add(1);
+            self.picks_on
+                .insert(nid.to_string(), (option.clone(), self.starts));
+            cx.notify();
+        }
+        fits
+    }
+
+    /// Put a pick drawn from memory on the page kept for presses too, so a
+    /// press photographed from that page before the redraw shows it.
+    fn keep_pick(&self, nid: String, option: Option<String>, cx: &mut Context<DocumentView>) {
+        let (Some((page, generation)), Ok(engine)) = (self.touch, self.engine.clone()) else {
             return;
         };
-        let shown = self.current.as_ref().map(|r| r.tiles.generation) == Some(g)
-            || self.old.as_ref().map(|r| r.tiles.generation) == Some(g);
-        if !shown {
-            if let Some(old) = self.pick_patch.take() {
-                give_back(vec![old.image], cx);
+        cx.background_spawn(async move {
+            let _ = engine.set_pick(page, generation, &nid, option.as_deref());
+        })
+        .detach();
+    }
+
+    /// Keep a choice's picture, giving back the one it replaces unless the
+    /// same picture is still in use.
+    fn store_pick(
+        &mut self,
+        key: PickKey,
+        cards: Vec<Option<RectCss>>,
+        shot: Option<(RectCss, Arc<RenderImage>)>,
+        cx: &mut Context<DocumentView>,
+    ) {
+        if let Some(old) = self.picks_ahead.insert(key, PickShot { cards, shot }) {
+            give_back(old.shot.map(|(_, i)| i).into_iter().collect(), cx);
+        }
+    }
+
+    /// Photograph the next outcome of the nearest choice not yet taken, on
+    /// the page kept for presses. Answers whether it started one.
+    fn prefetch_pick(&mut self, cx: &mut Context<DocumentView>) -> bool {
+        let (Some((page, generation)), Ok(engine), Some(r)) =
+            (self.touch, self.engine.clone(), self.current.as_ref())
+        else {
+            return false;
+        };
+        if self.touched {
+            return false;
+        }
+        let Some((top_dev, h_dev)) = self.view_dev(r) else {
+            return false;
+        };
+        let scale = r.layout.geometry.scale.max(0.01);
+        let (top, h) = (top_dev as f32 / scale, h_dev as f32 / scale);
+        let middle = top + h / 2.0;
+        let near = |y: f32, hh: f32| (y + hh / 2.0 - middle).abs();
+        // Each choice in reach, nearest first, with its outcomes not yet taken.
+        let mut next: Option<(f32, PickKey, Vec<Option<RectCss>>)> = None;
+        for a in &r.layout.anchors {
+            let Some(options) = a.choices.as_ref() else {
+                continue;
+            };
+            let rects: Vec<RectCss> = options.iter().filter_map(|o| o.rect).collect();
+            let (Some(y0), Some(y1)) = (
+                rects.iter().map(|m| m.y).reduce(f32::min),
+                rects.iter().map(|m| m.y + m.h).reduce(f32::max),
+            ) else {
+                continue;
+            };
+            if y1 < top - h || y0 > top + 3.0 * h {
+                continue;
+            }
+            let d = near(y0, y1 - y0);
+            if next.as_ref().is_some_and(|(best, ..)| *best <= d) {
+                continue;
+            }
+            let cards: Vec<Option<RectCss>> = options.iter().map(|o| o.rect).collect();
+            let outcomes =
+                std::iter::once(None).chain(options.iter().map(|o| Some(o.name.clone())));
+            for option in outcomes {
+                let key: PickKey = (a.nid.clone(), option);
+                let done = self.picks_ahead.get(&key).is_some_and(|p| p.cards == cards);
+                if !done {
+                    next = Some((d, key, cards.clone()));
+                    break;
+                }
             }
         }
+        let Some((d, key, cards)) = next else {
+            return false;
+        };
+        let held = self
+            .picks_ahead
+            .values()
+            .filter(|p| p.shot.is_some())
+            .count();
+        if held >= PICKS_KEPT {
+            let on: std::collections::HashSet<PickKey> = self
+                .picks_on
+                .iter()
+                .map(|(n, (o, _))| (n.clone(), o.clone()))
+                .collect();
+            let far = self
+                .picks_ahead
+                .iter()
+                .filter(|(k, p)| p.shot.is_some() && !on.contains(*k))
+                .map(|(k, p)| {
+                    let m = p.shot.as_ref().map(|(m, _)| *m).unwrap_or(RectCss {
+                        x: 0.0,
+                        y: 0.0,
+                        w: 0.0,
+                        h: 0.0,
+                    });
+                    (k.clone(), near(m.y, m.h))
+                })
+                .max_by(|a, b| a.1.total_cmp(&b.1));
+            match far {
+                Some((gone, fd)) if fd > d => {
+                    if let Some(old) = self.picks_ahead.remove(&gone) {
+                        give_back(old.shot.map(|(_, i)| i).into_iter().collect(), cx);
+                    }
+                }
+                _ => return false,
+            }
+        }
+        self.shooting = true;
+        let svg = cx.svg_renderer();
+        cx.spawn(async move |this, cx| {
+            let (nid, option) = key.clone();
+            let got = cx
+                .background_spawn(async move {
+                    match engine.show_pick(page, generation, &nid, option.as_deref()) {
+                        Ok(Some(patch)) => {
+                            let image = gpui::Image::from_bytes(gpui::ImageFormat::Png, patch.png)
+                                .to_image_data(svg)
+                                .ok()?;
+                            Some(Some((patch.rect, image)))
+                        }
+                        Ok(None) => Some(None),
+                        // The page went or changed: asked again when it is back.
+                        Err(_) => None,
+                    }
+                })
+                .await;
+            this.update(cx, |view, cx| {
+                let Some(p) = page_of(view) else { return };
+                p.shooting = false;
+                let Some(shot) = got else { return };
+                p.store_pick(key, cards, shot, cx);
+                p.prefetch_next(cx);
+            })
+            .ok();
+        })
+        .detach();
+        true
+    }
+
+    /// A pick drawn over the brief goes once a render started after it has
+    /// drawn every band beneath it, so the redraw never shows an older pick.
+    fn retire_picks(&mut self) {
+        let Some(r) = self.current.as_ref() else {
+            return;
+        };
+        let scale = r.layout.geometry.scale.max(0.01);
+        let covered = |m: &RectCss| {
+            let (y0, y1) = ((m.y * scale) as u32, ((m.y + m.h) * scale).ceil() as u32);
+            r.tiles
+                .bands
+                .iter()
+                .filter(|b| b.top_dev < y1 && b.top_dev + b.height_dev > y0)
+                .all(|b| {
+                    r.tiles.png.contains_key(&b.top_dev) || r.tiles.gpu.contains_key(&b.top_dev)
+                })
+        };
+        let shown = self.shown_start;
+        let ahead = &self.picks_ahead;
+        self.picks_on.retain(|nid, (option, at)| {
+            let rect = ahead
+                .get(&(nid.clone(), option.clone()))
+                .and_then(|p| p.shot.as_ref().map(|(m, _)| *m));
+            match rect {
+                None => false,
+                Some(m) => *at >= shown || !covered(&m),
+            }
+        });
     }
 
     /// A video on the page was pressed: its file goes to the pane, as a
@@ -3899,7 +4140,12 @@ impl PageDoc {
             images.extend(d.image);
         }
         images.extend(self.cards.drain().filter_map(|(_, c)| c.map(|c| c.image)));
-        images.extend(self.pick_patch.take().map(|p| p.image));
+        images.extend(
+            self.picks_ahead
+                .drain()
+                .filter_map(|(_, p)| p.shot.map(|(_, image)| image)),
+        );
+        self.picks_on.clear();
         self.pressing = None;
         if let (Some((page, _)), Ok(engine)) = (self.touch.take(), &self.engine) {
             let engine = engine.clone();
@@ -3990,33 +4236,42 @@ impl PageDoc {
             m.origin = origin;
         }
         self.view = Some(m);
-        // A pick drawn at once, over the bands it was photographed for: under
-        // the brief drawn again from the saved file, whose bands cover it as
-        // they land.
-        let pick_over = |r: &Rendered| -> Option<gpui::AnyElement> {
-            let patch = self.pick_patch.as_ref()?;
-            if patch.generation != r.tiles.generation {
-                return None;
-            }
-            let b = place(patch.rect, &self.map_for(r)?)?;
-            Some(
-                img(ImageSource::Render(patch.image.clone()))
-                    .absolute()
-                    .left(b.origin.x)
-                    .top(b.origin.y)
-                    .w(b.size.width)
-                    .h(b.size.height)
-                    .object_fit(ObjectFit::Fill)
-                    .into_any_element(),
-            )
-        };
+        // The picks drawn from memory, over every band, until a render made
+        // after them is in beneath ([`Self::retire_picks`]).
+        let mut picks: Option<Vec<gpui::AnyElement>> = self
+            .current
+            .as_ref()
+            .or(self.old.as_ref())
+            .and_then(|r| self.map_for(r))
+            .map(|map| {
+                self.picks_on
+                    .iter()
+                    .filter_map(|(nid, (option, _))| {
+                        let key: PickKey = (nid.clone(), option.clone());
+                        let (rect, image) = self.picks_ahead.get(&key)?.shot.as_ref()?;
+                        let b = place(*rect, &map)?;
+                        Some(
+                            img(ImageSource::Render(image.clone()))
+                                .absolute()
+                                .left(b.origin.x)
+                                .top(b.origin.y)
+                                .w(b.size.width)
+                                .h(b.size.height)
+                                .object_fit(ObjectFit::Fill)
+                                .into_any_element(),
+                        )
+                    })
+                    .collect()
+            });
         if let Some(old) = self.old.as_ref() {
             layers.extend(self.tiles_of(old, m));
-            layers.extend(pick_over(old));
+            if self.current.is_none() {
+                layers.extend(picks.take().into_iter().flatten());
+            }
         }
         if let Some(r) = self.current.as_ref() {
             layers.extend(self.tiles_of(r, m));
-            layers.extend(pick_over(r));
+            layers.extend(picks.take().into_iter().flatten());
             // What a hover opened, over the bands it was opened on.
             let card = self
                 .hover_on

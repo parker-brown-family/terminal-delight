@@ -117,6 +117,18 @@ pub trait PageEngine: Send + Sync {
     ) -> Result<Option<Patch>, EngineError> {
         Err(EngineError::Closed)
     }
+
+    /// Leave a pick on the page kept for presses, as the brief's own script
+    /// would show it, with no photograph.
+    fn set_pick(
+        &self,
+        _page: PageId,
+        _generation: u64,
+        _nid: &str,
+        _option: Option<&str>,
+    ) -> Result<(), EngineError> {
+        Err(EngineError::Closed)
+    }
     /// Complete local resource inventory after capture. Unknown means this
     /// render must not be reused from disk.
     fn dependencies(&self, _page: PageId) -> Option<Vec<Dependency>> {

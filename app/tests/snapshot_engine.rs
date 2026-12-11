@@ -1824,6 +1824,17 @@ fn a_pick_is_photographed_at_once_and_the_page_put_back() {
     // Put back: straight after the pick, the band is the file's again.
     let after = rig.engine.tile(id, layout.generation, band).unwrap().png;
     assert_eq!(before, after, "the pick stayed on the page");
+    // Left on the page, a pick changes the band; taken away, it is the file's again.
+    rig.engine
+        .set_pick(id, layout.generation, "q-fruit", Some("Banana"))
+        .unwrap();
+    let left = rig.engine.tile(id, layout.generation, band).unwrap().png;
+    assert_ne!(before, left, "a pick left on the page did not show");
+    rig.engine
+        .set_pick(id, layout.generation, "q-fruit", None)
+        .unwrap();
+    let cleared = rig.engine.tile(id, layout.generation, band).unwrap().png;
+    assert_eq!(before, cleared, "taking the pick away left it showing");
     let none = rig
         .engine
         .show_pick(id, layout.generation, "q-fruit", None)
