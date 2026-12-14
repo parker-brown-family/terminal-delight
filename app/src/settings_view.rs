@@ -422,8 +422,9 @@ impl Workspace {
         if let Some(b) = self.settings.take() {
             self.settings_last = Some(b.page);
         }
-        if self.take_agents_drag().is_some() {
-            agentcfg::save(&self.agents_prefs);
+        if let Some(which) = self.take_agents_drag() {
+            self.agents_prefs =
+                agentcfg::save_changed(&self.agents_prefs, &[agentcfg::Answer::of_slider(which)]);
         }
         cx.notify();
     }
@@ -2189,7 +2190,10 @@ impl Workspace {
                                     p.rest_on(),
                                     |ws, _| {
                                         ws.agents_prefs.rest = Some(!ws.agents_prefs.rest_on());
-                                        agentcfg::save(&ws.agents_prefs);
+                                        ws.agents_prefs = agentcfg::save_changed(
+                                            &ws.agents_prefs,
+                                            &[agentcfg::Answer::Rest],
+                                        );
                                     },
                                     cx,
                                 ),
@@ -2220,7 +2224,13 @@ impl Workspace {
                                         if on {
                                             ws.agents_prefs.rest = Some(true);
                                         }
-                                        agentcfg::save(&ws.agents_prefs);
+                                        let changed: &[agentcfg::Answer] = if on {
+                                            &[agentcfg::Answer::Sleep, agentcfg::Answer::Rest]
+                                        } else {
+                                            &[agentcfg::Answer::Sleep]
+                                        };
+                                        ws.agents_prefs =
+                                            agentcfg::save_changed(&ws.agents_prefs, changed);
                                     },
                                     cx,
                                 ),

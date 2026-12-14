@@ -1274,6 +1274,48 @@ pub const SLEEP_SCALE: Scale = Scale {
 pub const REST_SCALE: Scale = Scale {
     knots: &[2.0, 5.0, 10.0, 20.0, 30.0, 60.0, 120.0],
 };
+/// The slider for how many agents orchestrators may have running in a window
+/// at once (`agentcfg::Prefs::team_live_max`). The same track and the same
+/// click stops as the two above, counting agents where they count minutes,
+/// so a stop's `minutes` here is a number of agents: 4, 8 (the shipped
+/// count), 12, 16, 20 and 32. A drag reaches every count from 1 to 64. The
+/// stops are the agent's, 2026-12-14; Parker asked for the control and named
+/// only twenty.
+pub const TEAM_DETENTS: &[Detent] = &[
+    Detent {
+        minutes: 4,
+        from: 0,
+        to: 5,
+    },
+    Detent {
+        minutes: 8,
+        from: 6,
+        to: 9,
+    },
+    Detent {
+        minutes: 12,
+        from: 10,
+        to: 13,
+    },
+    Detent {
+        minutes: 16,
+        from: 14,
+        to: 17,
+    },
+    Detent {
+        minutes: 20,
+        from: 18,
+        to: 25,
+    },
+    Detent {
+        minutes: 32,
+        from: 26,
+        to: u32::MAX,
+    },
+];
+pub const TEAM_SCALE: Scale = Scale {
+    knots: &[1.0, 4.0, 8.0, 12.0, 16.0, 20.0, 32.0, 64.0],
+};
 
 impl Scale {
     fn segments(&self) -> f64 {
@@ -1334,6 +1376,40 @@ pub fn drag(scale: &Scale, pos: f64) -> u32 {
 
 #[cfg(test)]
 mod tests {
+
+    /// The team-count slider: its stops stand on the track's knots, a click
+    /// anywhere lands on one of them, every count from 1 to the ceiling is
+    /// some click's and some drag's, and the two ends are 1 and the ceiling.
+    #[test]
+    fn the_team_count_slider_reaches_every_count_and_clicks_land_on_its_stops() {
+        use super::{click, drag, TEAM_DETENTS, TEAM_SCALE};
+        let ceiling = crate::team::MAX_LIVE_CEILING as u32;
+        assert_eq!(drag(&TEAM_SCALE, 0.0), 1);
+        assert_eq!(drag(&TEAM_SCALE, 1.0), ceiling);
+        assert!(TEAM_DETENTS
+            .iter()
+            .any(|d| d.minutes as usize == crate::team::MAX_LIVE));
+        let mut next = 0;
+        for d in TEAM_DETENTS {
+            assert!(TEAM_SCALE.knots.contains(&f64::from(d.minutes)), "{d:?}");
+            assert_eq!(d.from, next, "the spans leave no count out: {d:?}");
+            assert!(d.from <= d.minutes && d.minutes <= d.to, "{d:?}");
+            assert_eq!(click(TEAM_DETENTS, f64::from(d.minutes)), d.minutes);
+            assert_eq!(
+                drag(&TEAM_SCALE, TEAM_SCALE.position_of(f64::from(d.minutes))),
+                d.minutes,
+                "a stop is where its label stands"
+            );
+            next = d.to.saturating_add(1);
+        }
+        assert_eq!(TEAM_DETENTS.last().map(|d| d.to), Some(u32::MAX));
+        for n in 1..=ceiling {
+            let pos = TEAM_SCALE.position_of(f64::from(n));
+            assert_eq!(drag(&TEAM_SCALE, pos), n, "a drag can choose {n}");
+            let landed = click(TEAM_DETENTS, f64::from(n));
+            assert!(TEAM_DETENTS.iter().any(|d| d.minutes == landed), "{n}");
+        }
+    }
 
     /// A signalled agent is asleep the moment it is seen gone, however late,
     /// and given up on only after a full minute still running.

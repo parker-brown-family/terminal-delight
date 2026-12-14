@@ -154,6 +154,10 @@ impl Workspace {
             promoted: seat.is_some_and(|s| self.team.orchestrators.contains(&s)),
             is_member: seat.is_some_and(|s| self.team.teams.is_member(s)),
             live: self.team_live(cx) + queued,
+            // Read from the file on every request, so the count a person
+            // set a moment ago on the Agents page, in any window, is the
+            // one that decides.
+            limit: crate::agentcfg::load().team_live_max(),
         };
         if let Err(why) = team::decide(&asker, spec.members.len()) {
             eprintln!(
