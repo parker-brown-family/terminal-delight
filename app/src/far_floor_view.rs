@@ -212,6 +212,18 @@ impl Workspace {
     /// Who another machine may see here.
     fn far_census_in(&mut self, from: &str, cx: &mut Context<Self>) -> mcp::AskReply {
         let ceiling = self.far_ceiling(from);
+        self.far_census_with(from, ceiling, cx)
+    }
+
+    /// The census for `from` at the ceiling a person set for it, read by the
+    /// caller. Apart from [`Self::far_census_in`] so a test can hold the
+    /// ceiling without writing a `sharing.toml` into the shared config dir.
+    fn far_census_with(
+        &mut self,
+        from: &str,
+        ceiling: Option<threshing_floor::Rung>,
+        cx: &mut Context<Self>,
+    ) -> mcp::AskReply {
         if ceiling.is_none() && !self.far_floor.knocked.iter().any(|k| k == from) {
             // Remembered so Settings can ask a person about it, and capped so
             // a caller inventing names cannot grow the list without end.
@@ -1873,5 +1885,110 @@ impl Workspace {
             this_rows,
         ));
         (rows, sections)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::threshing_floor::{AgentAccess, Reach, Rung};
+
+    /// What this window tells another machine about its agents is cut to the
+    /// ceiling a person here set for that machine, as `farfloor::FarAgent`
+    /// promises: nothing below `see`, a name and a state at `see` and `read`,
+    /// the agent's own note only from `ask` up, and an off-limits pane never.
+    /// The census goes over ssh to another computer, so a note that leaks here
+    /// has left the machine. Mutation: `may_read` from `Reach::Seen` instead of
+    /// `Reach::Ask` fails it at the `see` ceiling (run 2026-12-14).
+    #[gpui::test]
+    fn a_far_census_carries_a_note_only_from_ask_up_and_never_an_off_limits_pane(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (ws, cx, _) = crate::threshing_floor_view::floor_test_fixture(cx);
+        ws.update(cx, |ws, cx| {
+            ws.mcp.enabled = true;
+            let open = ws.leaf_by_pane_id(10, cx).unwrap();
+            let read_only = ws.leaf_by_pane_id(11, cx).unwrap();
+            open.update(cx, |v, cx| {
+                v.agent_access = AgentAccess::Open;
+                v.note_post(None, "canary-open-note".into(), false, cx);
+            });
+            read_only.update(cx, |v, cx| {
+                v.agent_access = AgentAccess::ReadOnly;
+                v.note_post(None, "canary-read-only-note".into(), false, cx);
+            });
+        });
+        let census = |ws: &Entity<Workspace>,
+                      cx: &mut gpui::VisualTestContext,
+                      ceiling: Option<Rung>|
+         -> serde_json::Value {
+            match ws.update(cx, |ws, cx| ws.far_census_with("far-box", ceiling, cx)) {
+                mcp::AskReply::Said(v) => v,
+                _ => panic!("a census is always said"),
+            }
+        };
+        // (ceiling, agents listed, notes carried, the reach each is given)
+        let cases: [(Option<Rung>, usize, bool, [Option<Reach>; 2]); 5] = [
+            (None, 0, false, [None, None]),
+            (
+                Some(Rung::See),
+                2,
+                false,
+                [Some(Reach::Seen), Some(Reach::Seen)],
+            ),
+            (
+                Some(Rung::Read),
+                2,
+                false,
+                [Some(Reach::Read), Some(Reach::Read)],
+            ),
+            (
+                Some(Rung::Ask),
+                2,
+                true,
+                [Some(Reach::Ask), Some(Reach::Ask)],
+            ),
+            (
+                Some(Rung::Prompt),
+                2,
+                true,
+                [Some(Reach::Prompt), Some(Reach::Ask)],
+            ),
+        ];
+        for (ceiling, listed, notes, reach) in cases {
+            let v = census(&ws, cx, ceiling);
+            let agents = v["structuredContent"]["agents"]
+                .as_array()
+                .unwrap_or_else(|| panic!("{ceiling:?}: no agents array in {v}"));
+            assert_eq!(agents.len(), listed, "{ceiling:?}: {v}");
+            let said = v.to_string();
+            for canary in ["canary-open-note", "canary-read-only-note"] {
+                assert_eq!(
+                    said.contains(canary),
+                    notes,
+                    "{ceiling:?}: a note reaches another machine only from ask up: {v}"
+                );
+            }
+            let mut got: Vec<Reach> = agents
+                .iter()
+                .map(|a| serde_json::from_value(a["reach"].clone()).unwrap())
+                .collect();
+            got.sort();
+            let mut want: Vec<Reach> = reach.into_iter().flatten().collect();
+            want.sort();
+            assert_eq!(got, want, "{ceiling:?}: {v}");
+        }
+        // A pane closed to agents is not listed at all, at the highest ceiling.
+        ws.update(cx, |ws, cx| {
+            let read_only = ws.leaf_by_pane_id(11, cx).unwrap();
+            read_only.update(cx, |v, _| v.agent_access = AgentAccess::OffLimits);
+        });
+        let v = census(&ws, cx, Some(Rung::Prompt));
+        assert_eq!(
+            v["structuredContent"]["agents"].as_array().map(Vec::len),
+            Some(1),
+            "{v}"
+        );
+        assert!(!v.to_string().contains("canary-read-only-note"), "{v}");
     }
 }
