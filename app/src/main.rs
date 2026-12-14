@@ -5150,7 +5150,7 @@ struct Workspace {
     skills_importing: bool,
     skills_import_generation: u64,
     /// Where the two sliders' tracks were drawn, for mapping a pointer.
-    agents_tracks: [std::sync::Arc<std::sync::Mutex<Option<Bounds<Pixels>>>>; 2],
+    agents_tracks: [std::sync::Arc<std::sync::Mutex<Option<Bounds<Pixels>>>>; 3],
     /// What the last rest-and-sleep tick did, for the Agents page's readout.
     rest_census: RestCensus,
     /// The sleepers and pins last written for the next window.
@@ -19403,17 +19403,18 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> gpui::Div {
         let (scale, detents) = Self::agents_scale(which);
-        let minutes = if which == 0 {
-            self.agents_prefs.rest_after_min()
-        } else {
-            self.agents_prefs.sleep_after_rest_min()
+        // For the third slider the number is a count of agents, not minutes.
+        let minutes = match which {
+            0 => self.agents_prefs.rest_after_min(),
+            2 => u32::try_from(self.agents_prefs.team_live_max()).unwrap_or(u32::MAX),
+            _ => self.agents_prefs.sleep_after_rest_min(),
         };
         let frac = scale.position_of(f64::from(minutes)) as f32;
         let store = self.agents_tracks[usize::from(which)].clone();
-        let id = if which == 0 {
-            "agents-rest-track"
-        } else {
-            "agents-sleep-track"
+        let id = match which {
+            0 => "agents-rest-track",
+            2 => "agents-team-track",
+            _ => "agents-sleep-track",
         };
         let track = div()
             .id(id)
@@ -19488,7 +19489,11 @@ impl Workspace {
                         div()
                             .font_weight(gpui::FontWeight::EXTRA_BOLD)
                             .text_color(th.accent)
-                            .child(SharedString::from(self.agents_minutes_label(minutes))),
+                            .child(SharedString::from(if which == 2 {
+                                minutes.to_string()
+                            } else {
+                                self.agents_minutes_label(minutes)
+                            })),
                     ),
             )
             .child(div().flex().flex_col().gap_0p5().child(track).child(ticks))
@@ -20097,6 +20102,15 @@ impl Workspace {
                         .child(SharedString::from(format!("{} {why}", ui.ag_not_resting))),
                 )
             })
+            .child(section(ui.ag_team_hdr))
+            .child(
+                div()
+                    .px_2()
+                    .text_size(sk.text_px(8.5))
+                    .text_color(th.text.alpha(0.7))
+                    .child(SharedString::from(ui.ag_team_blurb.to_string())),
+            )
+            .child(self.agents_slider(2, Some(ui.ag_team_max), th, &sk, cx))
             .child(self.render_launch_defaults(th, cx))
             .child(section(ui.ag_more_hdr))
             .child(
@@ -21963,12 +21977,12 @@ impl Workspace {
     const CARD_MAX: f32 = 1.6;
     /// Window-x → 0..1 fraction along the dashboard card-size slider track.
     /// The track and the click thresholds of an Agents-page slider: 0 rest,
-    /// 1 sleep.
+    /// 1 sleep, 2 the count of agents orchestrators may have running.
     fn agents_scale(which: u8) -> (agentrest::Scale, &'static [agentrest::Detent]) {
-        if which == 0 {
-            (agentrest::REST_SCALE, agentrest::REST_DETENTS)
-        } else {
-            (agentrest::SLEEP_SCALE, agentrest::SLEEP_DETENTS)
+        match which {
+            0 => (agentrest::REST_SCALE, agentrest::REST_DETENTS),
+            2 => (agentrest::TEAM_SCALE, agentrest::TEAM_DETENTS),
+            _ => (agentrest::SLEEP_SCALE, agentrest::SLEEP_DETENTS),
         }
     }
 
@@ -21987,10 +22001,11 @@ impl Workspace {
 
     /// Set a threshold. Written to `agents.toml` when the press or drag ends.
     fn set_agents_minutes(&mut self, which: u8, minutes: u32) {
-        if which == 0 {
-            self.agents_prefs.rest_after_min = Some(minutes);
-        } else {
-            self.agents_prefs.sleep_after_rest_min = Some(minutes);
+        match which {
+            0 => self.agents_prefs.rest_after_min = Some(minutes),
+            // The third slider's number is a count of agents.
+            2 => self.agents_prefs.team_live_max = Some(minutes),
+            _ => self.agents_prefs.sleep_after_rest_min = Some(minutes),
         }
     }
 

@@ -8,6 +8,7 @@
 //! file can always tell a decision from a default.
 
 use crate::agentrest::Thresholds;
+use crate::team::{MAX_LIVE, MAX_LIVE_CEILING};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -27,6 +28,9 @@ pub struct Prefs {
     pub sleep: Option<bool>,
     /// Minutes of rest before an agent sleeps.
     pub sleep_after_rest_min: Option<u32>,
+    /// The most agents started by agents that may be running in one window
+    /// at once (`team::decide`). `None` = nobody chose.
+    pub team_live_max: Option<u32>,
 }
 
 impl Prefs {
@@ -45,6 +49,16 @@ impl Prefs {
         self.sleep_after_rest_min
             .unwrap_or(SLEEP_AFTER_REST_MIN)
             .clamp(1, 7 * 24 * 60)
+    }
+    /// The count `start_team` is held to: the shipped [`MAX_LIVE`] where
+    /// nobody chose, and never none and never past [`MAX_LIVE_CEILING`]
+    /// whatever the file says.
+    pub fn team_live_max(&self) -> usize {
+        self.team_live_max.map_or(MAX_LIVE, |n| {
+            usize::try_from(n)
+                .unwrap_or(MAX_LIVE_CEILING)
+                .clamp(1, MAX_LIVE_CEILING)
+        })
     }
     pub fn thresholds(&self) -> Thresholds {
         Thresholds {
@@ -88,7 +102,37 @@ mod tests {
         assert_eq!(p, Prefs::default());
         assert!(p.rest_on() && p.sleep_on());
         assert_eq!(p.thresholds(), Thresholds::default());
+        assert_eq!(p.team_live_max(), MAX_LIVE);
         assert_eq!(toml::to_string(&p).unwrap().trim(), "");
+    }
+
+    /// The count of team agents is a person's to choose, it round trips, and
+    /// no number in the file reads as none or as more than the ceiling.
+    #[test]
+    fn a_chosen_count_of_team_agents_round_trips_and_stays_in_range() {
+        let p = Prefs {
+            team_live_max: Some(20),
+            ..Default::default()
+        };
+        let body = toml::to_string(&p).unwrap();
+        assert_eq!(body.trim(), "team_live_max = 20");
+        let back: Prefs = toml::from_str(&body).unwrap();
+        assert_eq!(back.team_live_max(), 20);
+        let at = |n| {
+            Prefs {
+                team_live_max: Some(n),
+                ..Default::default()
+            }
+            .team_live_max()
+        };
+        assert_eq!(at(0), 1, "the switch turns teams off, not this count");
+        assert_eq!(at(1), 1);
+        assert_eq!(at(64), MAX_LIVE_CEILING);
+        assert_eq!(at(65), MAX_LIVE_CEILING);
+        assert_eq!(at(u32::MAX), MAX_LIVE_CEILING);
+        // Choosing it leaves the other answers unset.
+        assert_eq!(back.rest, None);
+        assert_eq!(back.thresholds(), Thresholds::default());
     }
 
     #[test]

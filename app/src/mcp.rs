@@ -3655,6 +3655,7 @@ where
                     promoted: false,
                     is_member: false,
                     live: 0,
+                    limit: crate::team::MAX_LIVE,
                 },
                 0,
             )
