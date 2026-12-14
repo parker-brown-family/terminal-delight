@@ -42,7 +42,7 @@ use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{sync_channel, Sender, SyncSender};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use crate::vt::{self, Event as TermEvent, Listener, Msg, Notifier, TermMode, WindowSize};
@@ -160,12 +160,7 @@ impl vt::pump::Tap for HostTap {
         // A window attached since the last chunk has a snapshot taken between
         // two chunks, and if that fell inside a picture being copied through,
         // what is left of it is not for this window (`join_mid_stream`).
-        let attached = self
-            .sink
-            .lock()
-            .expect("sink lock")
-            .as_ref()
-            .map(|sink| sink.serial);
+        let attached = self.sink.held().as_ref().map(|sink| sink.serial);
         if attached.is_some() && attached != self.fed {
             self.pictures.join_mid_stream();
         }
@@ -175,7 +170,7 @@ impl vt::pump::Tap for HostTap {
         if bytes.is_empty() {
             return;
         }
-        let mut held = self.sink.lock().expect("sink lock");
+        let mut held = self.sink.held();
         if let Some(sink) = held.as_ref() {
             if !sink.send(&bytes) {
                 // Gone or hopelessly behind: drop it here rather than letting
@@ -183,6 +178,26 @@ impl vt::pump::Tap for HostTap {
                 *held = None;
             }
         }
+    }
+}
+
+/// Take a `std` lock whether or not a thread panicked while holding it.
+///
+/// The host is never restarted and owns every pane, so a lock that stays
+/// poisoned after one panic would leave a process that is up while every
+/// window and agent has lost it: each later request panics on its first look.
+/// Every lock in this file guards state that is valid between any two of its
+/// statements — single assignments, a map insert or remove, a counter, the
+/// `()` that serialises writers of a file replaced by an atomic rename — so
+/// the value a recovered lock hands back is one a reader could have seen
+/// anyway. The commit that brought this in names what each lock can expose.
+trait Held<T: ?Sized> {
+    fn held(&self) -> MutexGuard<'_, T>;
+}
+
+impl<T: ?Sized> Held<T> for Mutex<T> {
+    fn held(&self) -> MutexGuard<'_, T> {
+        self.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
@@ -277,20 +292,20 @@ impl HostPane {
     fn runs(&self, recipe: &str) -> bool {
         crate::session::resume_session_id(recipe).is_some()
             && !self.ended.load(Ordering::SeqCst)
-            && self.runtime.lock().expect("runtime lock").resume.as_deref() == Some(recipe)
+            && self.runtime.held().resume.as_deref() == Some(recipe)
     }
 
     fn info(&self, pane: PaneId) -> PaneInfo {
-        let runtime = self.runtime.lock().expect("runtime lock");
+        let runtime = self.runtime.held();
         PaneInfo {
             pane,
             shell_pid: self.shell_pid,
             cwd: runtime.cwd.clone(),
             resume: runtime.resume.clone(),
-            mode: self.mode.lock().expect("mode lock").clone(),
-            attached: self.sink.lock().expect("sink lock").is_some(),
+            mode: self.mode.held().clone(),
+            attached: self.sink.held().is_some(),
             ended: self.ended.load(Ordering::SeqCst),
-            geom: *self.geom.lock().expect("geom lock"),
+            geom: *self.geom.held(),
         }
     }
 }
@@ -380,7 +395,7 @@ impl Conn {
 
     /// Write one line. `false` means this connection is finished.
     fn say(&self, line: &str) -> bool {
-        let mut out = self.write.lock().expect("conn write");
+        let mut out = self.write.held();
         out.write_all(line.as_bytes()).is_ok()
     }
 }
@@ -441,17 +456,17 @@ impl Upkeep {
     }
 
     fn ring(&self) {
-        *self.rung.lock().expect("upkeep") += 1;
+        *self.rung.held() += 1;
         self.bell.notify_all();
     }
 
     /// Sleep until the bell rings or `period` is up, whichever comes first.
     fn listen(&self, heard: &mut u64, period: Duration) {
-        let rung = self.rung.lock().expect("upkeep");
+        let rung = self.rung.held();
         let (rung, _) = self
             .bell
             .wait_timeout_while(rung, period, |rung| *rung == *heard)
-            .expect("upkeep");
+            .unwrap_or_else(PoisonError::into_inner);
         *heard = *rung;
     }
 }
@@ -578,7 +593,7 @@ impl Host {
         // conversation, both billing, both writing the same transcript. Only
         // the process that holds the table and does the spawning can check
         // without a gap.
-        let mut panes = self.panes.lock().expect("panes");
+        let mut panes = self.panes.held();
         if let Some(recipe) = resume.as_deref() {
             if let Some((id, running)) = panes.iter().find(|(_, pane)| pane.runs(recipe)) {
                 return Ok(Spawn {
@@ -676,7 +691,7 @@ impl Host {
                     // this reads. (`CSI 16 t` arrives as a `PtyWrite`: the
                     // core answers it from the cell size it was last told.)
                     TermEvent::TextAreaSizeRequest(format) => {
-                        let now = *live_geom.lock().expect("geom lock");
+                        let now = *live_geom.held();
                         answers.notify(format(window_size(now)).into_bytes());
                     }
                     // The program in this terminal is gone, so the stream
@@ -698,7 +713,7 @@ impl Host {
                     // last. A pane whose status was lost has still ended.
                     TermEvent::ChildExit(_) | TermEvent::Exit => {
                         exit_flag.store(true, Ordering::SeqCst);
-                        *exit_sink.lock().expect("sink lock") = None;
+                        *exit_sink.held() = None;
                     }
                     _ => {}
                 }
@@ -753,7 +768,7 @@ impl Host {
     }
 
     pub fn list_panes(&self) -> Vec<PaneInfo> {
-        let panes = self.panes.lock().expect("panes");
+        let panes = self.panes.held();
         let mut out: Vec<PaneInfo> = panes.iter().map(|(id, p)| p.info(*id)).collect();
         out.sort_by_key(|i| i.pane);
         out
@@ -761,16 +776,12 @@ impl Host {
 
     /// Whether any client currently holds a pane's stream.
     pub fn attended(&self) -> bool {
-        self.panes
-            .lock()
-            .expect("panes")
-            .values()
-            .any(|p| p.sink.lock().expect("sink lock").is_some())
+        self.panes.held().values().any(|p| p.sink.held().is_some())
     }
 
     /// Type into a pane.
     pub fn write_to(&self, pane: PaneId, bytes: Vec<u8>) -> bool {
-        let panes = self.panes.lock().expect("panes");
+        let panes = self.panes.held();
         match panes.get(&pane) {
             Some(p) => p.input.send(Msg::Input(bytes.into())),
             None => false,
@@ -788,14 +799,14 @@ impl Host {
     ///
     /// [`pane_list`]: Host::pane_list
     fn pane(&self, pane: PaneId) -> Option<Arc<HostPane>> {
-        self.panes.lock().expect("panes").get(&pane).cloned()
+        self.panes.held().get(&pane).cloned()
     }
 
     pub fn resize(&self, pane: PaneId, geom: PaneGeom) -> Outcome<()> {
         let Some(p) = self.pane(pane) else {
             return Outcome::Err(format!("no pane {pane}"));
         };
-        *p.geom.lock().expect("geom lock") = geom;
+        *p.geom.held() = geom;
         p.input.resize(window_size(geom));
         p.term.lock().resize(term_size(geom));
         Outcome::Ok(())
@@ -827,7 +838,7 @@ impl Host {
         if !sink.send(&snapshot) {
             return Outcome::Err("client went away during the handover".into());
         }
-        *p.sink.lock().expect("sink lock") = Some(sink);
+        *p.sink.held() = Some(sink);
 
         drop(term);
         // The same rule, through the other door: a client can attach to a pane
@@ -841,7 +852,7 @@ impl Host {
         // that was not there yet, and this would install one over a pane whose
         // child had already gone.
         if p.ended.load(Ordering::SeqCst) {
-            *p.sink.lock().expect("sink lock") = None;
+            *p.sink.held() = None;
         }
         // Somebody is watching again. Both clocks are sleeping through a
         // detached period, and waiting one out before serving a window that has
@@ -856,9 +867,9 @@ impl Host {
     /// Let go of a pane's stream, but only if it is still the one this client
     /// was given. A client that has been superseded owns nothing to release.
     pub fn detach(&self, pane: PaneId, serial: u64) {
-        let panes = self.panes.lock().expect("panes");
+        let panes = self.panes.held();
         let Some(p) = panes.get(&pane) else { return };
-        let mut held = p.sink.lock().expect("sink lock");
+        let mut held = p.sink.held();
         if held.as_ref().is_some_and(|sink| sink.serial == serial) {
             *held = None;
         }
@@ -883,7 +894,7 @@ impl Host {
             return Outcome::Err(format!("no pane {pane}"));
         };
         let term = p.term.lock();
-        let held = p.sink.lock().expect("sink lock");
+        let held = p.sink.held();
         let Some(sink) = held.as_ref() else {
             // Nobody is reading this pane, so there is no stream and no offset
             // into one. Answering zero would hand a client a number it could
@@ -903,7 +914,7 @@ impl Host {
     /// This is the only thing that kills. A client disconnecting, crashing or
     /// being replaced does not come through here.
     pub fn close_pane(&self, pane: PaneId) -> Outcome<ClosedPane> {
-        let Some(p) = self.panes.lock().expect("panes").remove(&pane) else {
+        let Some(p) = self.panes.held().remove(&pane) else {
             return Outcome::Err(format!("no pane {pane}"));
         };
         // The loop owns the unreaped child. A number cached in this table must
@@ -918,7 +929,7 @@ impl Host {
     }
 
     pub fn pane_count(&self) -> usize {
-        self.panes.lock().expect("panes").len()
+        self.panes.held().len()
     }
 
     /// Every pane, out from under the table's lock.
@@ -928,8 +939,7 @@ impl Host {
     /// process that happens to be stopped.
     fn pane_list(&self) -> Vec<(PaneId, Arc<HostPane>)> {
         self.panes
-            .lock()
-            .expect("panes")
+            .held()
             .iter()
             .map(|(id, pane)| (*id, pane.clone()))
             .collect()
@@ -947,14 +957,14 @@ impl Host {
         let seed = found
             .as_deref()
             .and_then(|body| body.parse::<toml::Value>().ok());
-        *self.last_written.lock().expect("last written") = found;
+        *self.last_written.held() = found;
         if let Some(body) = seed {
             // Assumed to be this build's shape, because it is what this build
             // and its predecessors wrote. A newer client will say otherwise on
             // its first save and the assumption is replaced.
-            *self.layout.lock().expect("layout") = Some((LAYOUT_SCHEMA, body));
+            *self.layout.held() = Some((LAYOUT_SCHEMA, body));
         }
-        *self.state_file.lock().expect("state file") = Some(path);
+        *self.state_file.held() = Some(path);
     }
 
     /// Take a client's layout and write it.
@@ -983,13 +993,22 @@ impl Host {
         allow_shrink: bool,
     ) -> Outcome<Persisted> {
         // One writer at a time, for the whole read-decide-write. See `writing`.
-        let _writing = self.writing.lock().expect("writing");
-        let Some(path) = self.state_file.lock().expect("state file").clone() else {
+        let _writing = self.writing.held();
+        let Some(path) = self.state_file.held().clone() else {
             return Outcome::Err("this host was never told where to write".into());
         };
+        // A write with nothing offered is the host's own clock — a checkpoint
+        // or the idle exit — and the layout it holds may be older than the
+        // file. Look under this same hold, or a backup a person restored in
+        // between is written over: the idle exit never looked at all, and a
+        // checkpoint looked under a hold of its own, released before this one.
+        // A window's save is not asked: it is showing the live tree, and wins.
+        if offered.is_none() {
+            self.adopt_while_writing(&path);
+        }
         let (schema, layout) = match offered.as_ref() {
             Some((schema, layout)) => (*schema, layout.clone()),
-            None => match self.layout.lock().expect("layout").clone() {
+            None => match self.layout.held().clone() {
                 Some(existing) => existing,
                 None => return Outcome::Err("no layout has been handed over yet".into()),
             },
@@ -1024,7 +1043,7 @@ impl Host {
         // Only install an offered layout once it has passed the shrink guard,
         // so a refused shrink cannot poison later periodic checkpoints.
         if let Some(accepted) = offered {
-            *self.layout.lock().expect("layout") = Some(accepted);
+            *self.layout.held() = Some(accepted);
         }
 
         let mut body = body;
@@ -1040,7 +1059,7 @@ impl Host {
         crate::rotate_state_backup(&path);
         match crate::session::write_atomic(&path, &text) {
             Ok(()) => {
-                *self.last_written.lock().expect("last written") = Some(text);
+                *self.last_written.held() = Some(text);
                 Outcome::Ok(Persisted::Written {
                     leaves,
                     tabs,
@@ -1067,12 +1086,19 @@ impl Host {
     /// A file that will not parse is left for the next tick and this host keeps
     /// what it has — half a write is not a layout.
     fn adopt_a_foreign_write(&self) {
-        let _writing = self.writing.lock().expect("writing");
-        let Some(path) = self.state_file.lock().expect("state file").clone() else {
+        let _writing = self.writing.held();
+        let Some(path) = self.state_file.held().clone() else {
             return;
         };
+        self.adopt_while_writing(&path);
+    }
+
+    /// The body of [`Host::adopt_a_foreign_write`], for a caller that already
+    /// holds `writing` — which is what lets `persist_layout` look and write
+    /// under one hold rather than two (`verify/layout-writers`).
+    fn adopt_while_writing(&self, path: &std::path::Path) {
         let found = std::fs::read_to_string(&path).ok();
-        if *self.last_written.lock().expect("last written") == found {
+        if *self.last_written.held() == found {
             return;
         }
         let Some(body) = found
@@ -1086,21 +1112,21 @@ impl Host {
              from what is there rather than writing over it",
             path.display()
         );
-        *self.layout.lock().expect("layout") = Some((LAYOUT_SCHEMA, body));
-        *self.last_written.lock().expect("last written") = found;
+        *self.layout.held() = Some((LAYOUT_SCHEMA, body));
+        *self.last_written.held() = found;
     }
 
     /// What the last checkpoint read from each pane.
     fn runtimes(&self) -> std::collections::BTreeMap<u64, PaneRuntime> {
         self.pane_list()
             .into_iter()
-            .map(|(id, pane)| (id.0, pane.runtime.lock().expect("runtime lock").clone()))
+            .map(|(id, pane)| (id.0, pane.runtime.held().clone()))
             .collect()
     }
 
     /// Start telling this connection about changes.
     fn watch(&self, conn: &Arc<Conn>) {
-        let mut watchers = self.watchers.lock().expect("watchers");
+        let mut watchers = self.watchers.held();
         if !watchers.iter().any(|w| w.id == conn.id) {
             watchers.push(conn.clone());
         }
@@ -1110,10 +1136,7 @@ impl Host {
     /// that outlived its socket would be a write to a closed descriptor on
     /// every tick, for the life of the host.
     fn unwatch(&self, id: u64) {
-        self.watchers
-            .lock()
-            .expect("watchers")
-            .retain(|w| w.id != id);
+        self.watchers.held().retain(|w| w.id != id);
     }
 
     /// Tell every watching connection about something that happened.
@@ -1123,7 +1146,7 @@ impl Host {
     /// fails costs that connection its subscription rather than costing the
     /// host its clock.
     fn broadcast(&self, push: &Push) {
-        let watching: Vec<Arc<Conn>> = self.watchers.lock().expect("watchers").clone();
+        let watching: Vec<Arc<Conn>> = self.watchers.held().clone();
         if watching.is_empty() {
             return;
         }
@@ -1137,10 +1160,7 @@ impl Host {
             .map(|conn| conn.id)
             .collect();
         if !gone.is_empty() {
-            self.watchers
-                .lock()
-                .expect("watchers")
-                .retain(|w| !gone.contains(&w.id));
+            self.watchers.held().retain(|w| !gone.contains(&w.id));
         }
     }
 
@@ -1164,7 +1184,7 @@ impl Host {
     /// session somebody has open. The cost of being too generous is a process
     /// that lingers; the cost of being too eager is somebody's work.
     fn being_used(&self) -> bool {
-        self.attended() || !self.watchers.lock().expect("watchers").is_empty()
+        self.attended() || !self.watchers.held().is_empty()
     }
 
     /// One look at whether this host is still wanted, and the end of it if not.
@@ -1177,7 +1197,7 @@ impl Host {
         // Cleared whether or not it is needed: this is the only reader, and a
         // flag left set would make the next look think somebody had spoken.
         let spoke = self.spoke.swap(false, Ordering::Relaxed);
-        let mut since = self.idle_since.lock().expect("idle");
+        let mut since = self.idle_since.held();
         if self.being_used() || spoke {
             *since = None;
             return;
@@ -1227,7 +1247,7 @@ impl Host {
             let was_on_alt = pane.on_alt.swap(on_alt, Ordering::SeqCst);
 
             let next = {
-                let mut held = pane.mode.lock().expect("mode lock");
+                let mut held = pane.mode.held();
                 let next = next_mode(held.as_ref(), detected, on_alt);
                 let changed = *held != next;
                 *held = next.clone();
@@ -1277,7 +1297,7 @@ impl Host {
     fn heal_after_the_alternate_screen(&self, pane: &HostPane) {
         let mut term = pane.term.lock();
         term.flush_sync();
-        let mut held = pane.sink.lock().expect("sink lock");
+        let mut held = pane.sink.held();
         let Some(sink) = held.as_ref() else {
             return;
         };
@@ -1324,7 +1344,7 @@ impl Host {
     /// know what a terminal is showing without drawing it.
     #[cfg(test)]
     fn row_text(&self, pane: PaneId, row: i32) -> Option<String> {
-        let panes = self.panes.lock().expect("panes");
+        let panes = self.panes.held();
         let p = panes.get(&pane)?;
         let term = p.term.lock();
         Some(
@@ -1399,7 +1419,7 @@ fn record_reading(pane: &HostPane) {
         return;
     };
     let fresh = crate::session::capture(Some(&master), pane.shell_pid);
-    let mut held = pane.runtime.lock().expect("runtime lock");
+    let mut held = pane.runtime.held();
     if fresh.cwd.is_some() {
         held.cwd = fresh.cwd;
     }
@@ -1837,7 +1857,7 @@ fn handle_control_line(host: &Arc<Host>, line: &str, conn: Option<&Arc<Conn>>) -
                 pane,
                 outcome: match resized {
                     Outcome::Ok(()) => {
-                        let panes = host.panes.lock().expect("panes");
+                        let panes = host.panes.held();
                         match panes.get(&pane) {
                             Some(p) => Outcome::Ok(p.info(pane)),
                             None => Outcome::Err(format!("no pane {pane}")),
@@ -2259,6 +2279,72 @@ mod owning {
         host.spawn_pane(None, None, PaneGeom::default())
             .expect("start a pane")
             .info
+    }
+
+    /// A panic on any thread holding the pane table must not make the host
+    /// refuse every request after it.
+    ///
+    /// The host is never restarted and owns every pane, so a poisoned table
+    /// with `expect` behind it is a process that stays up while every window
+    /// and every agent loses it: each later connection panics on its first
+    /// look at the table. The drill panics a thread under the real lock, checks
+    /// that the lock really is poisoned (a drill that poisoned nothing would
+    /// pass with the guard removed), and then asks for the census over a real
+    /// control line and starts a second pane.
+    #[test]
+    fn a_panic_under_the_pane_table_does_not_take_the_host_with_it() {
+        let (host, pane) = host_with_cat_pane();
+        let poisoner = host.clone();
+        let _ = std::thread::spawn(move || {
+            let _held = poisoner.panes.lock();
+            panic!("drill: a bug in some verb while the pane table is held");
+        })
+        .join();
+        assert!(
+            host.panes.is_poisoned(),
+            "the drill must poison the pane table, or this test proves nothing"
+        );
+
+        let listed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            answer(&host, r#"{"verb":"list-panes"}"#)
+        }));
+        assert!(
+            matches!(listed, Ok(Reply::Panes { ref panes }) if panes.iter().any(|p| p.pane == pane)),
+            "after a panic under the pane table, list-panes must still answer with the pane"
+        );
+        let spawned =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| spawn_guarded(&host)));
+        assert!(
+            spawned.is_ok(),
+            "after a panic under the pane table, a new pane must still start"
+        );
+    }
+
+    /// The same promise for the lock a save holds from read to write: a panic
+    /// there must not refuse every later save for the life of the host.
+    #[test]
+    fn a_panic_during_a_write_does_not_refuse_every_later_save() {
+        let scratch = scratch("poisoned-write");
+        let host = Host::with_shell("test", Some("/bin/cat".into()));
+        host.persist_to(state_file_in(&scratch));
+        let poisoner = host.clone();
+        let _ = std::thread::spawn(move || {
+            let _held = poisoner.writing.lock();
+            panic!("drill: a bug between the read and the write");
+        })
+        .join();
+        assert!(
+            host.writing.is_poisoned(),
+            "the drill must poison `writing`"
+        );
+
+        let saved = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            host.save(LAYOUT_SCHEMA, "[[tabs]]\nname = \"one\"\n", false)
+        }));
+        assert!(
+            matches!(saved, Ok(Outcome::Ok(Persisted::Written { .. }))),
+            "a save after a panic mid-write must still be written"
+        );
     }
 
     #[test]
@@ -4565,6 +4651,43 @@ resume = "claude"
         assert!(
             written.contains("WHAT THE WINDOW IS SHOWING") && !written.contains("STALE"),
             "a live window's own layout lost to a file: {written}"
+        );
+    }
+
+    /// A person restores a backup while no window is open — the documented
+    /// recovery for a bad save, and the moment a person would do it — and the
+    /// host's idle exit then checkpoints on its way out.
+    ///
+    /// `checkpoint_once` looks for a foreign write before it writes, but the
+    /// idle exit called `persist_now` with no look at all, so the host wrote
+    /// the layout it had been holding over the restore. Found by the
+    /// `verify/layout-writers` model (`NeverRevertsARestore`, path: restore →
+    /// idle exit), and reproduced here on the real host.
+    #[test]
+    fn a_restore_made_while_nobody_is_attached_survives_the_idle_exit() {
+        let scratch = scratch("restore-then-idle");
+        let path = state_file_in(&scratch);
+        let host = Host::with_shell("test", None);
+        host.persist_to(path.clone());
+        assert!(host
+            .save(
+                LAYOUT_SCHEMA,
+                "active = 0\n\n[[tabs]]\nname = \"THE BAD SAVE\"\n\n[tabs.node.Leaf]\ncwd = \"/tmp\"\n",
+                false,
+            )
+            .is_ok());
+
+        std::fs::write(
+            &path,
+            "active = 0\n\n[[tabs]]\nname = \"THE RESTORED BACKUP\"\n\n[tabs.node.Leaf]\ncwd = \"/tmp\"\n",
+        )
+        .expect("restore a backup");
+        host.idle_once(Duration::ZERO);
+
+        let after = std::fs::read_to_string(&path).expect("the session file");
+        assert!(
+            after.contains("THE RESTORED BACKUP") && !after.contains("THE BAD SAVE"),
+            "the idle exit wrote the host's old layout over a restored backup: {after}"
         );
     }
 
