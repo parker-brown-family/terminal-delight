@@ -25,6 +25,13 @@ reaches 1.0. Until then, `0.x` minor bumps may include breaking changes.
   window, such as *Folio asks to open a tab in ~/Work/x that runs: claude*.
   Enter or Open makes the tab under UNFILED; Esc drops it. Nothing opens without
   your press, which is why an ordinary window takes it when it refuses `adopt`.
+- **A press on your Omarchy desktop opens its tab at once, already named.** When
+  something in the desktop shell asks for a tab because you pressed it, such as a
+  card on the Do Everything Strap, the window opens it without asking you again.
+  The window asks the shell itself whether the press happened, so an agent or a
+  script that only says so still gets the question. `request-tab` also takes
+  `--tab <name>` and `--pane <name>`, which name the tab in the left bar and the
+  pane it opens.
 - **Typing cannot approve a page an agent opens.** A page an agent opens over its
   pane writes no note and no CONCUR stamp from the keyboard until you press ↑, ↓,
   PgUp, PgDn, Home or End, or use the pointer on it. The strip under the page says

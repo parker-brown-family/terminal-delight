@@ -1002,7 +1002,10 @@ mod tests {
         assert_eq!((code, seen.as_ref()), (0, Some(&expect)), "{err}");
         assert!(err.contains("the program it slept with is gone"), "{err}");
 
-        let (code, err, seen) = run_wake(&script, "/usr/bin:/bin", &log);
+        // A folder of its own: this machine may have a real agent in /usr/bin.
+        let none = dir.join("no-agents");
+        std::fs::create_dir_all(&none).unwrap();
+        let (code, err, seen) = run_wake(&script, &none.to_string_lossy(), &log);
         assert_eq!((code, seen), (127, None));
         assert!(
             err.contains("cannot wake: claude is not installed"),

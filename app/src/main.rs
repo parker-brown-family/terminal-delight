@@ -57,6 +57,7 @@ mod defaultterm;
 mod demo;
 mod derive;
 mod desktop_glass;
+mod desktop_press;
 mod diag;
 mod dirlogo;
 mod doc;
@@ -5050,6 +5051,9 @@ struct Workspace {
     /// a window context: queued by the window-less ctl ticker, drained by
     /// render() via defer_in.
     pending_adopts: Vec<ctl::AdoptReq>,
+    /// Tabs a person asked for with a press in the desktop shell, waiting for
+    /// the same window context.
+    pending_tab_presses: Vec<ctl::TabRequestReq>,
     /// A tab somebody outside the window asked for (`ctl request-tab`, e.g. the
     /// Folio launcher), drawn as a question until a person answers it. One at a
     /// time and never replaced: a second request that arrives while this one is
@@ -7075,6 +7079,7 @@ impl Workspace {
             dead_menu: false,
             dead_filter: None,
             pending_adopts: Vec::new(),
+            pending_tab_presses: Vec::new(),
             tab_request: None,
             tab_request_quiet_until: None,
             pending_pointer: Vec::new(),
@@ -10629,10 +10634,56 @@ impl Workspace {
             return;
         };
         if open {
-            self.adopt_pane(Some(r.cwd), r.run, Seat::Loose, window, cx);
+            self.open_requested_tab(r, window, cx);
         } else {
             self.tab_request_quiet_until = Some(std::time::Instant::now() + TAB_REQUEST_QUIET);
         }
+        cx.notify();
+    }
+
+    /// A tab request whose press was already made, in the desktop shell: it
+    /// opens without a question, because the person has answered it. The proof
+    /// is what makes that true, and only [`desktop_press::DesktopPress::of`]
+    /// can make one.
+    pub(crate) fn queue_tab_press(
+        &mut self,
+        r: ctl::TabRequestReq,
+        _press: desktop_press::DesktopPress,
+        cx: &mut Context<Self>,
+    ) {
+        self.pending_tab_presses.push(r);
+        cx.notify();
+    }
+
+    fn drain_pending_tab_presses(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        for r in std::mem::take(&mut self.pending_tab_presses) {
+            self.open_requested_tab(r, window, cx);
+        }
+    }
+
+    /// The tab a request asked for, agreed to: opened, then named as the
+    /// request named it. The same names a person would type into the tab's and
+    /// the pane's own boxes, so they rename and save the same way.
+    fn open_requested_tab(
+        &mut self,
+        r: ctl::TabRequestReq,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.adopt_pane(Some(r.cwd), r.run, Seat::Loose, window, cx);
+        let Some(tab) = self.tabs.get_mut(self.active) else {
+            return;
+        };
+        tab.name = r.tab;
+        let mut leaves = vec![];
+        tab.root.leaves(&mut leaves);
+        if let (Some(leaf), Some(name)) = (leaves.first(), r.pane) {
+            leaf.update(cx, |v, cx| {
+                v.name = Some(name);
+                cx.notify();
+            });
+        }
+        self.save(cx);
         cx.notify();
     }
 
@@ -32274,7 +32325,9 @@ mod tab_request_rules {
         let req = |cwd: &str| ctl::TabRequestReq {
             from: Some("Folio".into()),
             cwd: cwd.into(),
-            run: None,
+            tab: Some("The band".into()),
+            pane: Some("Riverside Hall".into()),
+            ..Default::default()
         };
         let enter = gpui::Keystroke::parse("enter").unwrap();
         let escape = gpui::Keystroke::parse("escape").unwrap();
@@ -32316,6 +32369,23 @@ mod tab_request_rules {
                 assert!(ws.tab_request_key(&enter, w, cx));
                 assert!(ws.tab_request.is_none());
                 assert_eq!(ws.tabs.len(), tabs + 1, "an armed Enter opens one tab");
+
+                // A press already made in the desktop shell opens at once, named,
+                // even in the quiet after a dismissal and behind a question that
+                // is still up, which stays as it was.
+                ws.queue_tab_request(req("/etc"), cx);
+                ws.tab_request_quiet_until = Some(std::time::Instant::now() + TAB_REQUEST_QUIET);
+                ws.queue_tab_press(req("/tmp"), desktop_press::DesktopPress::for_test(), cx);
+                ws.drain_pending_tab_presses(w, cx);
+                assert_eq!(ws.tabs.len(), tabs + 2, "a desktop press opens one tab");
+                assert!(ws.tab_request.is_some(), "and answers nothing else");
+                assert!(ws.pending_tab_presses.is_empty());
+                let opened = &ws.tabs[ws.active];
+                assert_eq!(opened.name.as_deref(), Some("The band"));
+                let mut leaves = vec![];
+                opened.root.leaves(&mut leaves);
+                assert_eq!(leaves.len(), 1);
+                assert_eq!(leaves[0].read(cx).name.as_deref(), Some("Riverside Hall"));
             })
         });
     }
@@ -33929,6 +33999,11 @@ impl Render for Workspace {
             // Adoptions queued by the window-less ctl ticker land here, where a
             // Window exists; defer so the tab build never runs mid-render.
             cx.defer_in(window, |ws, window, cx| ws.drain_pending_adopts(window, cx));
+        }
+        if !self.pending_tab_presses.is_empty() {
+            cx.defer_in(window, |ws, window, cx| {
+                ws.drain_pending_tab_presses(window, cx)
+            });
         }
         if !self.pending_pointer.is_empty() {
             cx.defer_in(window, |ws, window, cx| {

@@ -222,6 +222,7 @@ fn a_tab_request_keeps_typing_from_the_shell(cx: &mut gpui::TestAppContext) {
                     from: Some("Folio".into()),
                     cwd: "/tmp".into(),
                     run: Some("echo opened".into()),
+                    ..Default::default()
                 },
                 cx,
             )
