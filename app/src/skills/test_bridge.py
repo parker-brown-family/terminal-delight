@@ -87,6 +87,75 @@ class Fixture(unittest.TestCase):
         self.assertFalse((self.work / "should-not-exist").exists())
         self.assertEqual(self.receipt()["status"], "not_attached")
 
+    def account_launchers(self):
+        """A launcher per agent, as Omarchy 4.6 installs them: pick the account, then
+        run whatever PATH holds besides the launchers, which may be this bridge."""
+        launchers = self.home / ".local/state/omarchy/agent-accounts/bin"
+        binaries = self.root / "usr-bin"
+        launchers.mkdir(parents=True)
+        binaries.mkdir()
+        (self.package / "bridge.py").chmod(0o755)  # as skills.rs installs it; PATH lookups skip it otherwise
+        for provider in ("codex", "claude"):
+            (launchers / provider).write_text(f'''#!/bin/bash
+echo hop >> "$HOPS"
+[[ $(wc -l < "$HOPS") -lt 6 ]] || exit 99
+export CLAUDE_CONFIG_DIR="$HOME/work-account"
+exec "$(type -aP {provider} | grep -vF /omarchy/agent-accounts/bin/ | head -1)" "$@"
+''')
+            (binaries / provider).write_text("""#!/usr/bin/env python3
+import json,os,sys
+keep=('CLAUDE_CONFIG_DIR','TD_SKILLS_DISPATCHED','PATH')
+open(os.environ['ARGV_LOG'],'w').write(json.dumps([sys.argv[1:],{k:os.environ.get(k) for k in keep}]))
+sys.exit(27)
+""")
+            (launchers / provider).chmod(0o755)
+            (binaries / provider).chmod(0o755)
+        for provider in ("CLAUDE", "CODEX"):
+            self.env.pop("TD_SKILLS_REAL_" + provider, None)
+        self.system_path = os.environ["PATH"]
+        return launchers, binaries
+
+    def launch(self, provider, args, *order):
+        hops = self.root / "hops"
+        hops.unlink(missing_ok=True)
+        self.env.update(HOPS=str(hops), PATH=os.pathsep.join([*map(str, order), self.system_path]))
+        result = self.run_provider(provider, args)
+        self.assertEqual(result.returncode, 27, result.stderr)
+        self.assertEqual(hops.read_text().count("hop"), 1)
+        argv, env = json.loads((self.root / "argv.json").read_text())
+        self.assertIsNone(env["TD_SKILLS_DISPATCHED"], "the agent's own children start clean")
+        return argv, env
+
+    def test_omarchy_account_launcher_does_not_bounce_the_agent_back_forever(self):
+        launchers, binaries = self.account_launchers()
+        shim = self.package / "bin"
+        alias = self.root / "another-name"
+        alias.symlink_to(launchers)
+        for provider in ("codex", "claude"):
+            for order in ((launchers, shim, binaries), (shim, launchers, binaries), (launchers, binaries)):
+                with self.subTest(provider=provider, order=[o.parent.name for o in order]):
+                    argv, env = self.launch(provider, ["--version"], *order)
+                    self.assertEqual(argv, ["--version"])
+                    self.assertEqual(env["CLAUDE_CONFIG_DIR"], str(self.home / "work-account"))
+                    self.assertEqual(env["PATH"].split(os.pathsep).count(str(shim)), order.count(shim))
+        self.env["TD_SKILLS_REAL_CODEX"] = str(launchers / "codex")
+        self.launch("codex", ["--version"], shim, binaries)
+        del self.env["TD_SKILLS_REAL_CODEX"]
+        self.assertEqual(bridge.is_account_launcher(alias / "codex"), True)
+
+    def test_skills_are_attached_after_omarchy_has_chosen_the_account(self):
+        launchers, binaries = self.account_launchers()
+        account = self.home / "work-account"
+        account.mkdir()
+        (account / "settings.json").write_text(json.dumps({"skillOverrides": {"td-extra": "off"}}))
+        shim = self.package / "bin"
+        for order in ((launchers, shim, binaries), (shim, launchers, binaries), (launchers, binaries)):
+            argv, _ = self.launch("claude", ["my task"], *order)
+            self.assertEqual(argv, ["my task"], "the chosen account turned this skill off")
+        (account / "settings.json").write_text("{}")
+        argv, _ = self.launch("claude", ["my task"], launchers, binaries)
+        self.assertEqual(argv.count("--add-dir"), 1, "and it is attached, once, where the account allows it")
+
     def test_claude_receives_native_directory_and_preserves_user_settings_and_hooks(self):
         supplied = {"model": "personal-model", "permissions": {"deny": ["Read(secret)"]},
                     "hooks": {"SessionStart": [{"hooks": [{"type": "command", "command": "echo user-hook"}]}]}}
