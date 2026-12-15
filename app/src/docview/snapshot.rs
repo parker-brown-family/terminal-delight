@@ -71,7 +71,8 @@ pub const EXTRACT_JS: &str = include_str!("extract.js");
 /// 9: viewport-sized bands and a validated local-resource inventory.
 /// 11: the option cards on each decision anchor.
 /// 12: the controls a press is handed through to, and the hover-card marks.
-pub const EXTRACT_VERSION: u32 = 12;
+/// 13: a brief is photographed without its panels' backdrop blur.
+pub const EXTRACT_VERSION: u32 = 13;
 /// With no call for this long, the browser is closed.
 pub const IDLE_SHUTDOWN: Duration = Duration::from_secs(300);
 /// The names looked for on PATH, in order.
@@ -95,13 +96,33 @@ const NOTES_UI_HIDE: &str =
     ".notebar, .note-btn, .concur-zone, nav.sections[data-reader-ui] { visibility: hidden !important; }\n\
     .notable.has-note, tr.notable.has-note > td:first-child { box-shadow: none !important; }";
 
+/// A brief's glass panels, photographed without the blur of what is behind
+/// them. The engine draws on the CPU, and that one effect was 29 to 58% of
+/// the processor time Chromium spent on a brief, about a second an open
+/// (seven briefs, optimized builds, 2026-12-15). The first picture came only
+/// 60 ms sooner at the median, since the page is read while it is drawn. The
+/// brief kit has already blurred the wallpaper behind the panels, so going
+/// without shows as a slightly crisper painting.
+///
+/// A brief is known by the kit's own `--glass-blur`, set on its root and
+/// inherited from there; a page that never sets it keeps its blur, since what
+/// is behind its glass may be sharp. A dialog and a hover card (`.tip`) keep
+/// theirs too: they lie over text, which has to go soft. A filter also holds
+/// positioned children in place, so taking one away can move them: on the 156
+/// briefs of the archive, at two widths, nothing moved. Chromium older than
+/// 111 does not know the query, skips the rule and draws as before.
+const BRIEF_UNBLURRED: &str = "@container style(--glass-blur) { \
+    :not(dialog, dialog *, .tip, .tip *), :not(dialog, dialog *, .tip, .tip *)::before, \
+    :not(dialog, dialog *, .tip, .tip *)::after { backdrop-filter: none !important; } }";
+
 /// Run before the page's own first byte, beside [`ERROR_HOOK`]: the notes
 /// chrome is hidden from the first frame on, so the frame drawn at load is the
 /// frame photographed and nothing is drawn twice. Hiding it only once the
 /// probe ran repainted what the load had already drawn. A page that refuses
 /// the sheet is still hidden by the probe; this is the fast way, not the only.
 fn new_document_script() -> String {
-    let css = serde_json::to_string(NOTES_UI_HIDE).unwrap_or_default();
+    let css =
+        serde_json::to_string(&format!("{NOTES_UI_HIDE}\n{BRIEF_UNBLURRED}")).unwrap_or_default();
     format!(
         "{ERROR_HOOK}\ntry {{ var s = new CSSStyleSheet(); s.replaceSync({css}); \
          document.adoptedStyleSheets = document.adoptedStyleSheets.concat([s]); }} catch (e) {{}}"
@@ -1789,6 +1810,7 @@ mod tests {
         assert!(script.starts_with(ERROR_HOOK));
         assert!(script.contains("adoptedStyleSheets"));
         assert!(script.contains(".notebar, .note-btn, .concur-zone"));
+        assert!(script.contains("@container style(--glass-blur)"));
     }
 
     #[test]
