@@ -686,9 +686,22 @@ def run_codex(real, args, entries, value, run_dir):
             signal.signal(signum, handler)
 
 
-def real_binary(provider):
+# Omarchy 4.6 puts a launcher per agent on PATH to pick the subscription account.
+# It then runs the first `codex` on PATH that is not itself, and that is this
+# bridge, which would find the launcher again: each side steps over itself and
+# neither steps over the other. So the launcher goes first, marked, and when it
+# comes back here the account is known and the bridge finds the program itself.
+ACCOUNT_LAUNCHERS = "omarchy/agent-accounts/bin"
+DISPATCHED = "TD_SKILLS_DISPATCHED"
+
+
+def is_account_launcher(path):
+    return Path(path).resolve().parent.as_posix().endswith(ACCOUNT_LAUNCHERS)
+
+
+def real_binary(provider, launchers=True):
     candidate = os.environ.get("TD_SKILLS_REAL_" + provider.upper())
-    if candidate:
+    if candidate and (launchers or not is_account_launcher(candidate)):
         return str(Path(candidate).resolve())
     for directory in os.get_exec_path():
         candidate = Path(directory) / provider
@@ -698,12 +711,25 @@ def real_binary(provider):
                 continue
             if resolved.name == "bridge.py" and (resolved.parent / "bundle/software-factory/SKILL.md").is_file():
                 continue
+            if not launchers and is_account_launcher(candidate):
+                continue
             return str(candidate)
     raise FileNotFoundError(provider + " is not on PATH")
 
 
 def run(provider, args):
-    real = real_binary(provider)
+    ours = str(ROOT / "bin")
+    came_back = os.environ.pop(DISPATCHED, None) == provider
+    if came_back:
+        path = os.environ["PATH"].split(os.pathsep)
+        if ours in path:
+            path.remove(ours)  # the one added below, so the launcher could not miss us
+        os.environ["PATH"] = os.pathsep.join(path)
+    real = real_binary(provider, launchers=not came_back)
+    if not came_back and is_account_launcher(real):
+        os.environ[DISPATCHED] = provider
+        os.environ["PATH"] = ours + os.pathsep + os.environ.get("PATH", os.defpath)
+        os.execv(real, [real, *args])
     if not receipt_path():
         os.execv(real, [real, *args])
     value = receipt(provider)
