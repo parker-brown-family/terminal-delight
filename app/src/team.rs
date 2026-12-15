@@ -29,7 +29,9 @@
 //!   ENGINEERING work"*. An agent a team started is not promoted, so teams
 //!   are one level deep unless a person promotes a member on purpose.
 //! - **A count, held.** At most [`MAX_LIVE`] agents started this way may be
-//!   running in a window at once, however many coordinators ask.
+//!   running in a window at once, however many coordinators ask. A person
+//!   may choose another count on the Agents page, up to [`MAX_LIVE_CEILING`]
+//!   (`agentcfg::Prefs::team_live_max`); an agent is never asked.
 //! - **Lines only downward, only to its own.** The coordinator gets a line to
 //!   each agent it started and nothing else: no line back, none between
 //!   members, none to any pane that was already there. Those remain a
@@ -50,7 +52,16 @@ pub const MAX_MEMBERS: usize = 4;
 
 /// The most agents started by agents that may be running in one window at
 /// once. Two full teams.
+///
+/// This is the shipped count, used where a person has not chosen one.
+/// Parker, 2026-12-14, when a window holding six finished agents refused an
+/// orchestrator five times: *"increase the limit to 20"*, then *"make it a
+/// variable from here please - MANY MANY sub agents should be config"*,
+/// pointing at the Agents page.
 pub const MAX_LIVE: usize = 8;
+
+/// The most a person may set that count to on the Agents page.
+pub const MAX_LIVE_CEILING: usize = 64;
 
 /// The longest a team's or a member's name may be.
 pub const NAME_MAX: usize = 40;
@@ -232,12 +243,15 @@ pub struct Asker {
     pub is_member: bool,
     /// Agents started by agents and still running in this window.
     pub live: usize,
+    /// The most of those the window allows: [`MAX_LIVE`], or the count a
+    /// person chose on the Agents page.
+    pub limit: usize,
 }
 
 /// Whether a team of `asking` agents may start, or the sentence that says why
 /// not. Checked in this order: the window's MCP switch, the High trust
 /// agentic switch, a caller that is an agent, a caller a person promoted to
-/// orchestrator, and room under [`MAX_LIVE`].
+/// orchestrator, and room under the asker's limit.
 pub fn decide(asker: &Asker, asking: usize) -> Result<(), String> {
     if !asker.mcp {
         return Err("MCP exposure is disabled.".into());
@@ -260,10 +274,10 @@ pub fn decide(asker: &Asker, asking: usize) -> Result<(), String> {
                 .into()
         });
     }
-    if asker.live + asking > MAX_LIVE {
+    if asker.live + asking > asker.limit {
         return Err(format!(
-            "this window already has {} agents that agents started; the most at once is {MAX_LIVE}, and this asks for {asking} more. Close some first, or ask your person.",
-            asker.live
+            "this window already has {} agents that agents started; the most at once is {}, and this asks for {asking} more. Close some first, or ask your person.",
+            asker.live, asker.limit
         ));
     }
     Ok(())
@@ -337,7 +351,47 @@ mod tests {
             promoted: true,
             is_member: false,
             live: 0,
+            limit: MAX_LIVE,
         }
+    }
+
+    /// The count the rule holds is the one it was handed, at its edge, and
+    /// the refusal says that count and not the shipped one.
+    /// The rule holds a person's count only if the window hands it over, and
+    /// one line does that. With the shipped constant there instead, every
+    /// other test of the count passes and the slider decides nothing.
+    #[test]
+    fn the_window_hands_the_rule_the_count_read_from_the_file() {
+        let expected = "limit: crate::agentcfg::load().team_live_max(),";
+        let limits: Vec<&str> = include_str!("team_view.rs")
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.starts_with("//") && l.starts_with("limit:"))
+            .collect();
+        assert_eq!(
+            limits,
+            [expected],
+            "team_request must give the rule one limit, read from agents.toml on each request"
+        );
+    }
+
+    #[test]
+    fn the_rule_holds_the_count_a_person_chose() {
+        let chosen = Asker {
+            live: 19,
+            limit: 20,
+            ..asker()
+        };
+        assert!(decide(&chosen, 1).is_ok(), "the last place under twenty");
+        let over = decide(&chosen, 2).unwrap_err();
+        assert!(over.contains("the most at once is 20"), "{over}");
+        let fewer = Asker {
+            live: 3,
+            limit: 4,
+            ..asker()
+        };
+        assert!(decide(&fewer, 1).is_ok());
+        assert!(decide(&fewer, 2).is_err(), "a person may also choose fewer");
     }
 
     /// The limits hold at their edges. The first cargo-mutants run

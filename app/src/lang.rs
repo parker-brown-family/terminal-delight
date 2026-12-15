@@ -3294,6 +3294,7 @@ mod tests {
         "chrome.upd_stable",
         // de: Teams is the ordinary German word for working teams.
         "settings.s_team",
+        "chrome.ag_team_hdr",
         // Names, not words: the UI CONFIG section, and the face chips, which
         // read TERM | BENCH in every language.
         "chrome.cfg_ui",
