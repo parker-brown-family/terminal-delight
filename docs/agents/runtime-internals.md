@@ -182,6 +182,11 @@ keys and the workbench each have rules that no compiler checks.
   regress after a Chromium update, trace one open and list renderer URLs per pid before
   touching code; wall time under load is noise. The plan is
   `docs/plans/html-open-latency/`.
+- **A brief is photographed without its panels' backdrop blur.** `BRIEF_UNBLURRED` in
+  `app/src/docview/snapshot.rs` applies where the kit's `--glass-blur` is set; dialogs, `.tip`
+  cards and other pages keep theirs. A brief that looks crisper here than in a browser is this
+  rule. Judge such a change inside Terminal Delight and by processor time as well as first
+  paint: the browser alone promised half the wait, and the app gave 60 ms.
 - **Video and sound play through libmpv, loaded at first use.** `app/src/docview/mpv.rs` opens
   libmpv with `dlopen` the first time a video opens (no crate, no link): a control thread owns
   the handle and a render thread the software render context. A video in the floating square

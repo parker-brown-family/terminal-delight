@@ -729,6 +729,75 @@ fn the_first_screen_taken_early_is_the_picture_a_clipped_capture_takes() {
     rig.done();
 }
 
+/// A brief's panels are photographed without the blur behind them. Three things keep theirs: a
+/// page that is not a brief, a dialog, and a hover card. Sharp stripes behind each piece of
+/// glass tell which is which: blurred, they come out one grey.
+#[test]
+fn only_a_briefs_panels_are_photographed_without_their_blur() {
+    let Some(mut rig) = Rig::new("brief-blur", Html::default(), Duration::from_secs(300)) else {
+        return;
+    };
+    let dir = scratch("brief-blur-pages");
+    let page = |name: &str, root: &str| {
+        let path = dir.join(name);
+        std::fs::write(
+            &path,
+            format!(
+                "<!doctype html><style>:root {{ {root} }} \
+                 body {{ margin: 0; height: 800px; background: repeating-linear-gradient(90deg, #000 0 8px, #fff 8px 16px); }} \
+                 .pane, .before::before, .tip {{ position: absolute; left: 0; width: 400px; height: 100px; content: ''; }} \
+                 .pane {{ top: 0; }} .before::before {{ top: 200px; }} .tip {{ top: 400px; }} .inner {{ top: 600px; backdrop-filter: none !important; }} .inner i {{ position: absolute; inset: 0; backdrop-filter: blur(20px); }} \
+                 .pane, .before::before, .tip, dialog {{ backdrop-filter: blur(20px); }} \
+                 dialog {{ margin: 0; left: 0; top: 0; width: 400px; height: 100px; padding: 0; border: 0; background: none; }} \
+                 dialog::backdrop {{ background: none; }}</style>\
+                 <section class=pane></section><div class=before></div><div class=tip></div><div class=\"tip inner\"><i></i></div><dialog id=d></dialog>"
+            ),
+        )
+        .unwrap();
+        path
+    };
+    // Light against dark along one row through the middle of a piece of
+    // glass, well inside its edges.
+    let contrast = |png: &[u8], y: u32| {
+        let img = image::load_from_memory(png).unwrap().to_luma8();
+        let row = (100..300).map(|x| img.get_pixel(x, y).0[0]);
+        row.clone().max().unwrap() - row.min().unwrap()
+    };
+    let g = Geometry {
+        scale: 1.0,
+        ..NARROW
+    };
+    let mut seen = Vec::new();
+    for (name, root) in [
+        ("brief.html", "--glass-blur: blur(16px) saturate(1.5);"),
+        ("other.html", "--another: 1;"),
+    ] {
+        let layout = rig.open(&page(name, root), g).unwrap();
+        let id = layout.page.unwrap();
+        let png = rig
+            .engine
+            .tile(id, layout.generation, layout.bands()[0])
+            .unwrap()
+            .png;
+        let dialog = rig.engine.dialog(id, layout.generation, "d").unwrap().png;
+        seen.push([50, 250, 450, 650].map(|y| contrast(&png, y) > 200));
+        // The panel under the dialog is sharp in a brief; the dialog's own
+        // blur softens it either way.
+        assert!(
+            contrast(&dialog, 50) < 60,
+            "{name}: the dialog lost its blur"
+        );
+        rig.engine.close(id);
+    }
+    assert_eq!(
+        seen,
+        [[true, true, false, false], [false; 4]],
+        "sharp behind the panel, its ::before, the hover card and glass inside one; a brief, then another page"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+    rig.done();
+}
+
 #[test]
 fn resource_inventory_includes_css_and_missing_images_and_detects_edits() {
     let Some(mut rig) = Rig::new("resources", Html::default(), Duration::from_secs(300)) else {
