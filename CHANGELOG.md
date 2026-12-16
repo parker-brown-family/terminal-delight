@@ -9,10 +9,10 @@ reaches 1.0. Until then, `0.x` minor bumps may include breaking changes.
 
 ### Upgrading from 0.5.5
 
-- **Restart everything to finish the update.** 0.5.6 talks to its session host
-  differently from 0.5.5, so the new window cannot take over terminals an older
-  host is running. Your tabs, folders and agent conversations come back;
-  scrollback and programs running in a plain shell do not.
+- **Restart everything to finish the update.** 0.5.6 changes what a session host
+  sends a window, so the updater installs it once no host is running, or when you
+  choose Restart everything. Your tabs, folders and agent conversations come
+  back; scrollback and programs running in a plain shell do not.
 
 ### Agents
 
