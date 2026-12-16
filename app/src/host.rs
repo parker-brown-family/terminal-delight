@@ -3487,7 +3487,18 @@ mod owning {
         assert!(host.attach(pane, server).is_ok());
         host.write_to(pane, b"first\n".to_vec());
         assert!(within(Duration::from_secs(5), || {
-            host.row_text(pane, 0).as_deref() == Some("first")
+            // The terminal's echo is row 0 and `cat`'s own copy is row 1, each
+            // with a line ending. The hash counts the cursor, so the grid is
+            // still only once the second line ending has put it on row 2.
+            host.row_text(pane, 1).as_deref() == Some("first")
+                && host.panes.lock().expect("panes")[&pane]
+                    .term
+                    .lock()
+                    .cursor()
+                    .point
+                    .line
+                    .0
+                    == 2
         }));
 
         let hash_of = |host: &Arc<Host>| match host.grid_check(pane) {
