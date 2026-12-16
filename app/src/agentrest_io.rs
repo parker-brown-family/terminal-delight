@@ -41,7 +41,7 @@ pub struct Job {
     pub thresholds: Thresholds,
     pub rest_on: bool,
     pub sleep_on: bool,
-    /// The gate's write count when the window looked.
+    /// [`Gate::epoch`] when the window looked: its writes and its resizes.
     pub epoch: u64,
     /// An agent the sleep signalled earlier that had not gone yet: its pid,
     /// its start time, and the sleep it becomes.
@@ -140,8 +140,9 @@ pub fn run(mut job: Job) -> Outcome {
     let frozen = panegroup::frozen(&group);
     match job.stage {
         Stage::Awake if frozen == Some(true) => {
-            job.gate.adopt_frozen(&group);
-            out.act = Act::FoundResting;
+            if job.gate.adopt_frozen(&group) {
+                out.act = Act::FoundResting;
+            }
             return out;
         }
         Stage::Resting { .. } if frozen != Some(true) || !job.gate.holds() => {
@@ -642,7 +643,7 @@ fn sleep(
     }
     // Thaw, then make sure nobody typed in the moment between the look and now.
     gate.release();
-    if gate.writes() != epoch {
+    if gate.epoch() != epoch {
         return Err(Refusal::Touched);
     }
     // The pid is the pane's own agent, read from the pane's own shell a moment

@@ -7,6 +7,12 @@ reaches 1.0. Until then, `0.x` minor bumps may include breaking changes.
 
 ## [Unreleased]
 
+- **A resting agent's pane no longer comes back cut off on the right.** Opening a
+  panel or a second pane beside an agent that had gone to rest, or closing one,
+  cropped its screen while the agent was frozen and could not redraw. The right
+  side stayed empty, or the prompt box stayed short, until something made the
+  agent draw again. A change of size now wakes the agent for long enough to
+  repaint, and it goes back to rest by the usual rule.
 - **Re-snapshots preserve `ORIGIN` cursor position and reset scroll margins and
   alt screen.** `gridwire::encode_snapshot` now restores `TermMode::ORIGIN`
   (`?6h`/`?6l`) before cursor placement (preventing `?6h` from homing the cursor

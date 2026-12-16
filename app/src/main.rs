@@ -8336,7 +8336,7 @@ impl Workspace {
                 thresholds,
                 rest_on: prefs.rest_on(),
                 sleep_on: prefs.sleep_on(),
-                epoch: v.rest.gate.writes(),
+                epoch: v.rest.gate.epoch(),
                 stopping: v
                     .rest
                     .stopping
