@@ -341,5 +341,8 @@ launcher by hand under the deploy lock.
   window only when `desk-reserve status` says away (or `--now`) and the wire and core match
   the running window. State is `~/.local/state/terminal-delight/wave-follow.json`, logs
   under `~/.cache/td-wave-follow/`. When the integration branch moves to a new version,
-  update the drop-in. The landing rule itself is in `RELEASING.md` (Waves on the
+  update the drop-in. `refused-not-on-branch … left alone` in `wave-follow.json` means it
+  still names an older branch (or the launcher runs a local preview): set `TD_WAVE_BRANCH`
+  there, then `systemctl --user daemon-reload`. `waiting-held` means the host still holds
+  panes the window has closed; the follower looks again on each tick. The landing rule itself is in `RELEASING.md` (Waves on the
   development branch).
