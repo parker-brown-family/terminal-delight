@@ -792,11 +792,21 @@ mod tests {
         reopened
             .sample(Duration::ZERO, Activity::Active, &[], &[])
             .unwrap();
-        persist_in(&page, expected, &reopened.checkpoint().unwrap(), &pending).unwrap();
-        assert_eq!(
-            read(&std::fs::read(&page).unwrap()).unwrap().sessions.len(),
-            2
-        );
+        // The first session's journal is taken only if its lock is free, and a
+        // process another test starts can hold a copy of that lock for an
+        // instant (see `testsync.rs`, which this file's own test target does
+        // not carry). A later checkpoint takes it then.
+        let second = reopened.checkpoint().unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        let recovered = loop {
+            persist_in(&page, expected, &second, &pending).unwrap();
+            let sessions = read(&std::fs::read(&page).unwrap()).unwrap().sessions.len();
+            if sessions == 2 || std::time::Instant::now() >= deadline {
+                break sessions;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        assert_eq!(recovered, 2);
         assert!(!pending.join(format!("{}.json", first.session)).exists());
         std::fs::remove_dir_all(root).unwrap();
     }
