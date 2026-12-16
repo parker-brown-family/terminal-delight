@@ -36,6 +36,10 @@ reaches 1.0. Until then, `0.x` minor bumps may include breaking changes.
   pane writes no note and no CONCUR stamp from the keyboard until you press ↑, ↓,
   PgUp, PgDn, Home or End, or use the pointer on it. The strip under the page says
   so. In 0.5.5, `]` and `c` typed as it opened saved an approval.
+- **Opening a brief takes less of your processor.** Terminal Delight draws a brief
+  without the blur behind its glass panels, which the brief's own soft wallpaper
+  mostly hid. That saves 29 to 58% of the browser's processor time, about a second
+  a brief. Dialogs, hover cards and other pages keep their blur.
 
 ## [0.5.5] — 2026-11-25
 
