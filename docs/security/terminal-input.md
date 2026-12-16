@@ -104,6 +104,24 @@ over 400 characters is refused, not tidied, a second request never replaces the 
 Enter answers only after 600 ms, so a return already on its way to a shell cannot answer a question
 that appeared under it.
 
+**Since 2026-12-15, one press outside the window counts: the one made in the desktop shell.** A card
+dropped on the Do Everything Strap was already a person saying open this, and the question asked them
+to say it again. `request-tab` with `"pressed": "<who>:<code>"` makes the window check two things
+itself, in `DesktopPress::of` (`app/src/desktop_press.rs`). First, who is connected (`SO_PEERCRED`,
+then `/proc`): the caller must have been started by the Omarchy shell, the root-owned
+`/usr/bin/quickshell` running `/usr/share/omarchy/shell`, at most three processes above, all of one
+user and on the shell's own terminal. Then it asks that shell, by pid, whether `<who>` made `<code>`
+for a press, and only a `yes` opens the tab: `Workspace::queue_tab_press` → `open_requested_tab` →
+`adopt_pane`. The proof is a type whose only maker is that check, so a path that skips it does not
+compile. Anything unread, unplaced, late or unconfirmed is not a press and gets the question.
+
+The first check alone was not enough. Omarchy's menu runs the command it is given over IPC, so an
+agent can have the shell start a caller for it; the review that found this is why the second exists.
+Checking a pid is what the fence refuses to do, and it is sound here because it fails the other way:
+the fence would have had to trust every caller it could not place, and an agent behind a shared daemon
+is one. What this does not stop is a program that moves the real pointer or rewrites a shell plugin.
+Either could also answer the question on screen, or run a command without asking a terminal emulator.
+
 **Corrected 2026-10-15: the socket also reaches an agent that is already running — through its
 bench.** `ctl bench say`, `ctl bench choose`, `ctl bench submit` and `ctl bench click` are the
 workbench's own gestures driven from outside (`click` presses whatever is under the point, pause and
