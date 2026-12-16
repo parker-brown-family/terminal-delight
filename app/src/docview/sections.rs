@@ -17,8 +17,16 @@
 //! So nothing sits on the page at rest. Each `h2` section has a pip on the
 //! rail at the height its start is at in the document, labelled `§` and its
 //! number; a press on one goes there. The list, with every passage and its
-//! visible time, opens only while the pointer is within [`EDGE`] of the right
-//! edge or on the list itself.
+//! visible time, opens only while the pointer is on the progress rail itself
+//! ([`OPEN_EDGE`]), and stays open while it is within [`EDGE`] of the right
+//! edge or on the list.
+//!
+//! The opening strip was once the whole of [`EDGE`], pips and all. In a split
+//! pane the page's own note button sits right beside the pips, so reaching for
+//! it opened the list over it instead. Parker, 2026-12-01: *"the navigation
+//! hover needs to be less forgiving and just go much further to the right. All
+//! the way over to the very far right bar that shows the progress on the
+//! page."*
 //!
 //! # What is here
 //!
@@ -37,9 +45,14 @@ pub const PIP_H: f32 = 16.0;
 const PIP_GAP: f32 = 2.0;
 /// The percentage sits in the rail's top corner; the first pip starts under it.
 const UNDER_PERCENT: f32 = 26.0;
-/// How far in from the view's right edge the pointer opens the list: the
-/// pips, and a little more so the pointer need not be exact.
+/// How far in from the view's right edge the pointer holds an open list
+/// open: the pips, and a little more so the pointer need not be exact on its
+/// way from the rail across them to the list.
 pub const EDGE: f32 = progress::INSET + PIP_W + 8.0;
+/// How far in from the view's right edge the pointer opens a shut list: the
+/// progress rail and the gap beside it, and nothing over the page. A pip is
+/// still pressed without the list opening.
+pub const OPEN_EDGE: f32 = progress::GUTTER;
 
 /// The list's widest, its heading's height, one row's height, and where its
 /// top is: under the percentage, like the first pip.
@@ -181,11 +194,13 @@ pub fn list(
 }
 
 /// Pure. Whether a pointer at `at` (view-local; `None` when it is elsewhere)
-/// holds the list open: it is on the edge strip, or on the list as it was
-/// last drawn (`open`, `None` while the list is shut).
+/// holds the list open. A shut list (`open` is `None`) opens only from the
+/// rail, [`OPEN_EDGE`]; an open one, as it was last drawn, stays open across
+/// the wider [`EDGE`] strip and on the list itself.
 pub fn opens(at: Option<(f32, f32)>, view_w: f32, open: Option<List>) -> bool {
     let Some((x, y)) = at else { return false };
-    let on_edge = x >= view_w - EDGE && x <= view_w;
+    let strip = if open.is_some() { EDGE } else { OPEN_EDGE };
+    let on_edge = x >= view_w - strip && x <= view_w;
     let on_list = open.is_some_and(|l| x >= l.x && x <= l.x + l.w && y >= l.y && y <= l.y + l.h);
     on_edge || on_list
 }
@@ -352,16 +367,30 @@ mod tests {
         assert_eq!(list(1200.0, 900.0, 0, 0, None), None);
     }
 
-    /// The pointer opens the list from the edge strip, keeps it open while on
-    /// the list, and shuts it anywhere else; a list that is shut is not there
-    /// to be on.
+    /// The pointer opens the list only from the rail, keeps it open across
+    /// the pips and on the list, and shuts it anywhere else; a list that is
+    /// shut is not there to be on.
     #[test]
     fn the_pointer_opens_the_list_from_the_edge_and_holds_it_from_the_list() {
         let l = list(1200.0, 900.0, 12, 0, None);
         let on_list = Some((1000.0, 100.0));
         assert!(opens(Some((1195.0, 400.0)), 1200.0, None));
-        assert!(opens(Some((1200.0 - EDGE, 2.0)), 1200.0, None));
-        assert!(!opens(Some((1200.0 - EDGE - 1.0, 400.0)), 1200.0, None));
+        assert!(opens(Some((1200.0 - OPEN_EDGE, 2.0)), 1200.0, None));
+        assert!(!opens(
+            Some((1200.0 - OPEN_EDGE - 1.0, 400.0)),
+            1200.0,
+            None
+        ));
+        // On a pip, or where a note button sits beside the pips, a shut list
+        // stays shut, and an open one stays open on the way to the list.
+        let on_pip = Some((1200.0 - EDGE + 10.0, 400.0));
+        assert!(!opens(on_pip, 1200.0, None), "a pip does not open it");
+        assert!(opens(on_pip, 1200.0, l), "a pip holds it open");
+        assert!(opens(Some((1200.0 - EDGE, 2.0)), 1200.0, l));
+        assert!(
+            !opens(Some((1200.0 - EDGE - 1.0, 880.0)), 1200.0, l),
+            "left of the strip, under the list"
+        );
         assert!(!opens(on_list, 1200.0, None), "shut, so not there");
         assert!(opens(on_list, 1200.0, l));
         assert!(!opens(Some((300.0, 100.0)), 1200.0, l));

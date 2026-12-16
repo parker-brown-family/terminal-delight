@@ -235,15 +235,17 @@ pub fn encode_snapshot(term: &Term) -> Vec<u8> {
     let mode = term.mode();
     let mut out = String::new();
 
-    // Land in a known state before painting: an alt screen is entered first so
+    // Land in a known state before painting: enter or exit the alt screen so
     // the paint lands on the right grid, then hard reset attributes, put G0
     // back to ASCII (the grid holds characters already mapped through whatever
-    // charset wrote them), and guarantee the three modes the paint itself
-    // depends on.
-    if mode.contains(TermMode::ALT_SCREEN) {
-        out.push_str("\x1b[?1049h");
-    }
-    out.push_str("\x1b[0m\x1b(B\x1b[?7h\x1b[4l\x1b[?6l");
+    // charset wrote them), clear any active scroll region (`\x1b[r`), and
+    // guarantee the three modes the paint itself depends on.
+    out.push_str(if mode.contains(TermMode::ALT_SCREEN) {
+        "\x1b[?1049h"
+    } else {
+        "\x1b[?1049l"
+    });
+    out.push_str("\x1b[0m\x1b(B\x1b[?7h\x1b[4l\x1b[?6l\x1b[r");
     out.push_str("\x1b[H\x1b[2J\x1b[3J");
 
     let mut style = Style::default();
@@ -387,7 +389,16 @@ pub fn encode_snapshot(term: &Term) -> Vec<u8> {
     });
 
     // The cursor is placed after the paint, never during it: painting moves it.
+    // Restore ORIGIN (?6h/?6l) BEFORE placing the cursor because enabling ?6h
+    // homes the cursor to (0, 0) (DEC STD 070, implemented by both alacritty
+    // and vt/text.rs). Because the preamble reset scroll margins (`\x1b[r`),
+    // CUP lands on the exact row and column even when ORIGIN is set.
     out.push_str("\x1b[0m");
+    out.push_str(if mode.contains(TermMode::ORIGIN) {
+        "\x1b[?6h"
+    } else {
+        "\x1b[?6l"
+    });
     let cursor = term.cursor().point;
     out.push_str(&format!(
         "\x1b[{};{}H",
@@ -402,6 +413,9 @@ pub fn encode_snapshot(term: &Term) -> Vec<u8> {
 
     // Modes last, for the reasons in RESTORED_MODES.
     for (bit, code) in RESTORED_MODES {
+        if *bit == TermMode::ORIGIN {
+            continue;
+        }
         if MOUSE_PROTOCOLS.iter().any(|(mouse, _)| mouse == bit) {
             // Written once, as a setting, where the first of them falls.
             if *bit == MOUSE_PROTOCOLS[0].0 {
@@ -1711,5 +1725,33 @@ mod roundtrip {
             grid_hash(&c),
             "a colour change must move the hash"
         );
+    }
+
+    #[test]
+    fn origin_mode_preserves_cursor_position_across_snapshot() {
+        let source = term_fed(20, 5, b"\x1b[?6hhello\r\nworld");
+        assert!(source.mode().contains(TermMode::ORIGIN));
+        assert_eq!(source.cursor().point, Point::new(Line(1), Column(5)));
+        assert_same(&source, &replay(&source), "origin mode cursor position");
+    }
+
+    #[test]
+    fn resnapshot_recovers_from_client_scroll_region() {
+        let host = term_fed(20, 5, b"r0\r\nr1\r\nr2\r\nr3\r\nr4\r\nr5\r\nr6");
+        let mut with_margins = term_fed(20, 5, b"\x1b[2;4r");
+        feed(&mut with_margins, &encode_snapshot(&host));
+        assert_same(
+            &host,
+            &with_margins,
+            "re-snapshot over custom scroll region",
+        );
+    }
+
+    #[test]
+    fn resnapshot_recovers_from_client_alt_screen() {
+        let host = term_fed(20, 5, b"r0\r\nr1\r\nr2\r\nr3\r\nr4\r\nr5\r\nr6");
+        let mut stuck_alt = term_fed(20, 5, b"\x1b[?1049hstale alt");
+        feed(&mut stuck_alt, &encode_snapshot(&host));
+        assert_same(&host, &stuck_alt, "re-snapshot from alt onto primary");
     }
 }

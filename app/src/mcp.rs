@@ -221,12 +221,58 @@ pub struct PaneInfo {
     /// that is not an agent, never "awake".
     #[serde(default)]
     pub dormancy: Option<Dormancy>,
+    /// A Claude agent's prompt cache, read from its transcript: warm or cold,
+    /// its lifetime, the tokens a cold message writes again, and keep warm.
+    /// A coordinator reads a cold thread from outside rather than waking it.
+    /// `None` (absent) for a pane the clock does not read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache: Option<CacheReport>,
     /// The pane's *effective* grade — what it actually renders with (its own
     /// override, else the inherited outer) — in the config API's percentages
     /// and explicit milliseconds. `#[serde(skip)]` so `list_panes` stays an
     /// identity-only listing; `get_pane_config` serialises it explicitly.
     #[serde(skip)]
     pub grade: GradeReport,
+}
+
+/// A pane's prompt cache, for `list_panes`. Every field that could not be
+/// read is null, never zero: `state` says `unmeasured` when the lifetime is
+/// unknown, and `holds_tokens` is null before a call reported its size.
+#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub struct CacheReport {
+    /// `warm`, `cold` or `unmeasured`.
+    pub state: String,
+    /// `1h` or `5m`; null when unknown.
+    pub life: Option<String>,
+    /// The tokens the conversation holds: what its next message re-sends, and
+    /// what it writes again if the cache is cold.
+    pub holds_tokens: Option<u64>,
+    /// When the cache goes or went cold, in Unix milliseconds.
+    pub cold_at_ms: Option<u64>,
+    /// Until when a person is keeping it warm; null when they are not.
+    pub keep_warm_until_ms: Option<u64>,
+}
+
+impl CacheReport {
+    pub fn of(
+        reading: &crate::cacheclock::Reading,
+        keep_warm: Option<&crate::keepwarm::KeepWarm>,
+        now_ms: u64,
+    ) -> Self {
+        use crate::cacheclock::State;
+        Self {
+            state: match reading.state(now_ms) {
+                State::Warm { .. } => "warm",
+                State::Cold { .. } => "cold",
+                State::Unmeasured => "unmeasured",
+            }
+            .to_string(),
+            life: reading.life.map(|l| l.word().to_string()),
+            holds_tokens: reading.holds(),
+            cold_at_ms: reading.cold_at_ms(),
+            keep_warm_until_ms: keep_warm.map(|k| k.until_ms),
+        }
+    }
 }
 
 /// How an answer refers to a pane in its sentence: by name, the way a person
@@ -839,6 +885,13 @@ pub struct Snapshot {
     /// an org reaches whoever the org holds right now, so the membership is
     /// read live beside the chart rather than baked into the line.
     pub orgs: crate::threshing_floor::Orgs,
+    /// The seats a person promoted to orchestrator: the panes wearing them may
+    /// start a team of their own. A separate fact from the chart: the role
+    /// `floor_position` names is what a seat's lines make it, and a promoted
+    /// seat with no lines yet is still "alone" by its lines. Without this an
+    /// agent could learn it was promoted only by calling `start_team`, which
+    /// starts agents when it succeeds (issue 1539).
+    pub promoted: std::collections::BTreeSet<crate::threshing_floor::SeatId>,
     /// The wakes this window remembers: an agent's old shell pid, and the pid
     /// of the pane it woke in. Read only to tell a caller holding an old pid
     /// where its agent went ([`Snapshot::moved_answer`]), never to re-aim a
@@ -1029,9 +1082,26 @@ impl Snapshot {
         self.caller.as_ref().and_then(|c| c.pane)
     }
 
-    /// How far the caller reaches `p`. An unknown caller is no seat: it still
-    /// reads a pane nobody seated, and reaches no seated pane at all.
+    /// How far the caller reaches `p`, census included: a pane the window
+    /// shows and a person has not put off-limits is always at least seen, so
+    /// no agent vanishes from another's census for want of a line
+    /// (`threshing_floor::census_reach`). Reading, asking and prompting still
+    /// need a line to a seated pane; an unknown caller reads only unseated ones.
     fn reach_of(&self, p: &PaneInfo) -> crate::threshing_floor::Reach {
+        let caller = self.caller_info().map(PaneInfo::party);
+        crate::threshing_floor::census_reach(
+            &self.config,
+            &self.chart,
+            &self.orgs,
+            caller.as_ref(),
+            &p.party(),
+            self.is_callers(p.pid),
+        )
+    }
+
+    /// How far a drawn line from the caller reaches `p`, with no census floor:
+    /// for questions about which lines run where.
+    fn line_reach_of(&self, p: &PaneInfo) -> crate::threshing_floor::Reach {
         let caller = self.caller_info().map(PaneInfo::party);
         crate::threshing_floor::reach(
             &self.config,
@@ -1080,6 +1150,12 @@ impl Snapshot {
         }
         if reach == crate::threshing_floor::Reach::Hidden {
             Err(format!("no pane with pid {pid}"))
+        } else if reach < crate::threshing_floor::Reach::Read {
+            // Listed by the census, with no line that reads it.
+            Err(format!(
+                "pane {pid} takes no writes from here — you can see it, but no line on \
+                 the Threshing Floor runs from you to it; only a person draws one"
+            ))
         } else {
             Err(format!(
                 "pane {pid} takes no writes from here — it is read-only to you; \
@@ -1304,6 +1380,7 @@ impl Snapshot {
             documents: vec![],
             chart: crate::threshing_floor::Chart::default(),
             orgs: crate::threshing_floor::Orgs::default(),
+            promoted: Default::default(),
             moved: vec![],
             far: vec![],
         }
@@ -2218,7 +2295,7 @@ fn tool_defs() -> Value {
         },
         {
             "name": "floor_position",
-            "description": "Where you stand on the Threshing Floor, read now: whether a person has seated your pane, your org and role, the panes you reach along a line and how far (see, read, ask or prompt), and the panes that reach you, including ones you cannot see. A person draws every line, so this changes while you run: read it again before you rely on it. Read-only.",
+            "description": "Where you stand on the Threshing Floor, read now: whether a person has seated your pane, your org and role, whether a person promoted you to orchestrator (`promoted`: you may start a team with start_team; your role says only what your lines make you, so a promoted pane with no team yet is still \"alone\"), the panes you reach along a line and how far (see, read, ask or prompt), and the panes that reach you, including ones you cannot see. A person draws every line, so this changes while you run: read it again before you rely on it. Read-only.",
             "annotations": { "readOnlyHint": true },
             "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false }
         },
@@ -2910,7 +2987,7 @@ fn floor_position(snap: &Snapshot) -> Value {
                     the Threshing Floor (the agent counter, top right).";
         return tool_ok(
             text.to_string(),
-            json!({ "seated": false, "role": null, "org": null,
+            json!({ "seated": false, "role": null, "org": null, "promoted": false,
                     "lines_out": [], "lines_in": [] }),
         );
     };
@@ -2919,7 +2996,7 @@ fn floor_position(snap: &Snapshot) -> Value {
     // by any line, so it is not one of these.
     let out: Vec<(&PaneInfo, Reach)> = others()
         .filter(|p| p.seat.is_some())
-        .map(|p| (p, snap.reach_of(p)))
+        .map(|p| (p, snap.line_reach_of(p)))
         .filter(|(_, r)| *r >= Reach::Seen)
         .collect();
     let mine = me.party();
@@ -2983,10 +3060,28 @@ fn floor_position(snap: &Snapshot) -> Value {
         Some(name) => format!(" in the org \"{name}\""),
         None => String::new(),
     };
+    // The promotion is said apart from the role: the role is what the lines
+    // make the seat, and a person promotes a seat whether or not any line runs.
+    let promoted = snap.promoted.contains(&seat);
+    let promotion = match (promoted, snap.config.team) {
+        (true, true) => {
+            " A person promoted you to orchestrator: you may start a team of your own with \
+             start_team."
+        }
+        (true, false) => {
+            " A person promoted you to orchestrator, but High trust agentic is off in this \
+             window, so start_team will refuse until a person switches it on."
+        }
+        (false, _) => {
+            " You have not been promoted to orchestrator, so start_team will refuse; a \
+             person promotes a pane from its right-click menu or its card on the Threshing \
+             Floor."
+        }
+    };
     let text = format!(
         "You are seated on the Threshing Floor{org_text}, as {role_word}. \
          You may: {}. These may reach you: {}. A person draws every line; \
-         a prompt to you opens with a header naming its sender.",
+         a prompt to you opens with a header naming its sender.{promotion}",
         list(&out),
         list(&inbound),
     );
@@ -2996,6 +3091,7 @@ fn floor_position(snap: &Snapshot) -> Value {
             "seated": true,
             "role": role,
             "org": org,
+            "promoted": promoted,
             "lines_out": out.iter().map(|(p, r)| ident(p, *r)).collect::<Vec<_>>(),
             "lines_in": inbound.iter().map(|(p, r)| ident(p, *r)).collect::<Vec<_>>(),
         }),
@@ -3559,6 +3655,7 @@ where
                     promoted: false,
                     is_member: false,
                     live: 0,
+                    limit: crate::team::MAX_LIVE,
                 },
                 0,
             )
@@ -5591,6 +5688,7 @@ mod tests {
             name: None,
             agent: None,
             dormancy: None,
+            cache: None,
             grade: GradeReport::default(),
         }
     }
@@ -5720,6 +5818,7 @@ mod tests {
             documents: vec![],
             chart: crate::threshing_floor::Chart::default(),
             orgs: crate::threshing_floor::Orgs::default(),
+            promoted: Default::default(),
             moved: vec![],
             far: vec![],
         }
@@ -6224,6 +6323,61 @@ mod tests {
         assert!(copy.to_string().contains("not offered across machines"));
     }
 
+    /// The promotion is a person's grant to a seat, said apart from the role
+    /// its lines make it. Before issue 1539 a promoted pane with no team read
+    /// "alone" and nothing else, so an agent that checked before starting one
+    /// concluded it had not been promoted and worked without a team.
+    #[test]
+    fn floor_position_says_a_promotion_apart_from_the_role() {
+        use crate::threshing_floor::SeatId;
+        let mut me = agent_pane(100, true);
+        me.seat = Some(SeatId(1));
+        let mut s = snap(true, true, vec![me, agent_pane(200, true)]);
+        s.caller = Some(Caller {
+            session: "s".into(),
+            pane: Some(u64::from(100u32 % 97)),
+        });
+        let read = |s: &Snapshot, tool: &str| {
+            let r = call(s, tool, json!({}));
+            assert_ne!(r["isError"], true, "{r}");
+            let text = r["content"][0]["text"].as_str().unwrap().to_string();
+            (r["structuredContent"].clone(), text)
+        };
+
+        let (data, text) = read(&s, "floor_position");
+        assert_eq!(data["role"], "alone");
+        assert_eq!(data["promoted"], false);
+        assert!(text.contains("have not been promoted"), "{text}");
+
+        // Promoted, with no line drawn: still alone by its lines, and told so
+        // plainly that it was promoted. The window's switch is off.
+        s.promoted.insert(SeatId(1));
+        let (data, text) = read(&s, "floor_position");
+        assert_eq!(data["role"], "alone", "the role still says only the lines");
+        assert_eq!(data["promoted"], true);
+        assert!(text.contains("promoted you to orchestrator"), "{text}");
+        assert!(text.contains("High trust agentic is off"), "{text}");
+
+        s.config.team = true;
+        let (data, text) = read(&s, "floor_position");
+        assert_eq!(data["promoted"], true);
+        assert!(text.contains("you may start a team"), "{text}");
+        // whoami answers from the same reading.
+        let (who, _) = read(&s, "whoami");
+        assert_eq!(who["promoted"], true);
+
+        // Another seat's promotion is not the caller's.
+        s.promoted.clear();
+        s.promoted.insert(SeatId(2));
+        assert_eq!(read(&s, "floor_position").0["promoted"], false);
+
+        // An unseated pane cannot carry a promotion: it is kept by seat.
+        s.panes[0].seat = None;
+        let (data, _) = read(&s, "floor_position");
+        assert_eq!(data["seated"], false);
+        assert_eq!(data["promoted"], false);
+    }
+
     #[test]
     fn floor_position_names_the_lines_out_and_in() {
         use crate::threshing_floor::{AgentAccess, Rung, SeatId};
@@ -6265,16 +6419,17 @@ mod tests {
         };
         assert_eq!(pairs("lines_out"), vec![(300, "ask".into(), true)]);
         // The coordinator reaches the caller at prompt, and the caller has no
-        // line to it, so it is not in the caller's census.
-        assert_eq!(pairs("lines_in"), vec![(200, "prompt".into(), false)]);
+        // line back: it is still in the caller's census (team members cannot
+        // vanish), and the caller's role still counts no line out to it.
+        assert_eq!(pairs("lines_in"), vec![(200, "prompt".into(), true)]);
         let text = r["content"][0]["text"].as_str().unwrap();
         assert!(text.contains("prompt pid 200"), "{text}");
         assert!(
             !r.to_string().contains("secret-title"),
             "a title leaked: {r}"
         );
-        // A pane the caller cannot see is not even said to be an agent.
-        assert!(data["lines_in"][0]["agent"].is_null(), "{r}");
+        // The census lists every pane, so a line in names what it comes from.
+        assert_eq!(data["lines_in"][0]["agent"], true, "{r}");
         assert_eq!(data["lines_out"][0]["agent"], true);
 
         // A read-only mark on the caller caps the coordinator's reach at ask.
@@ -6320,14 +6475,16 @@ mod tests {
         assert_eq!(call(&s, "floor_position", json!({}))["isError"], true);
     }
 
-    /// A seated pane is reachable only along a line from the caller: absent
-    /// from the census, grep, the event tail and appearance reads without one,
-    /// present along one, and a pane nobody seated behaves exactly as before.
+    /// A seated pane is read only along a line from the caller: listed by the
+    /// census without one (team members cannot vanish, Parker 2026-12-02), but
+    /// absent from grep, the event tail and appearance reads, present in them
+    /// along a read line, and a pane nobody seated behaves exactly as before.
     /// The agent inside a seated pane still finds itself.
     ///
-    /// Mutation-tested: a seated target with no line read as `Read` fails this.
+    /// Mutation-tested: a seated target with no line read as `Read` fails this,
+    /// and so does one left out of the census.
     #[test]
-    fn a_seated_pane_is_hidden_from_every_reading_verb_without_a_line() {
+    fn a_seated_pane_is_listed_but_unread_without_a_line() {
         use crate::threshing_floor::{Chart, Reach, Rung, SeatId};
         let mut me = agent_pane(100, true);
         me.seat = Some(SeatId(1));
@@ -6387,7 +6544,15 @@ mod tests {
                 .contains("\"grade\"")
         };
 
-        assert_eq!(listed(&s), vec![(100, "read".into()), (300, "read".into())]);
+        assert_eq!(
+            listed(&s),
+            vec![
+                (100, "read".into()),
+                (200, "seen".into()),
+                (300, "read".into())
+            ],
+            "no line still lists the pane: team members cannot vanish"
+        );
         assert_eq!(grepped(&s), vec![100, 300]);
         assert!(!tails(&s), "no line, no tail");
         assert!(!reads_look(&s), "no line, no appearance");
@@ -6419,9 +6584,14 @@ mod tests {
         s.caller = None;
         assert_eq!(
             listed(&s),
-            vec![(300, "read".into())],
-            "an unknown caller reaches no seat"
+            vec![
+                (100, "seen".into()),
+                (200, "seen".into()),
+                (300, "read".into())
+            ],
+            "an unknown caller sees every seat and reads none"
         );
+        assert_eq!(grepped(&s), vec![300], "an unknown caller reads no seat");
     }
 
     /// The writing twin of the reading test above: with writes ON, a seated pane
@@ -6481,7 +6651,9 @@ mod tests {
             ]
         };
 
-        // Seated pane 200, no line: every write verb refuses, as if 200 weren't here.
+        // Seated pane 200, no line: every write verb refuses. The census lists
+        // 200 (team members cannot vanish), so the refusal names the missing
+        // line rather than pretending the pane is absent.
         for (name, args) in verbs(200) {
             let r = run(&s, name, args);
             assert_eq!(
@@ -6492,8 +6664,8 @@ mod tests {
                 r["content"][0]["text"]
                     .as_str()
                     .unwrap()
-                    .contains("no pane with pid 200"),
-                "{name}: a fenced pane must look absent, got {}",
+                    .contains("no line on the Threshing Floor runs from you to it"),
+                "{name}: a pane with no line names the missing line, got {}",
                 r["content"][0]["text"]
             );
         }
@@ -8762,6 +8934,7 @@ mod tests {
                     dialog: None,
                     rect: Some(rect),
                     button: None,
+                    choices: None,
                     concur_zone: a["concurrable"].as_bool().unwrap().then_some(rect),
                     has_note: None,
                     has_concur: None,
@@ -9398,6 +9571,7 @@ mod tests {
             name: None,
             agent: None,
             dormancy: None,
+            cache: None,
             grade: GradeReport::default(),
         };
         let hidden_agent = agent_pane(8, false);

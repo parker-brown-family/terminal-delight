@@ -39,7 +39,7 @@ audited 2026-09-08:
 | 8 | `pane.rs:2471` | `new_restored` | a **freshly spawned** shell is handed its recorded command line — session restore, the dead-agent *resurrect* menu, `ctl adopt --run`, or `TD_SEED_RESUME` at launch | see below |
 | 9 | `pane.rs` | `send_notes` | a press on **↪** in a brief's notes bar, or its chord **ctrl+shift+enter** over the square while the button is drawn — the brief's notes map, pasted into the prompt of the agent pane the brief sits beside, bracketed and **never followed by Enter**; on the bench face it goes into the composer instead and writes nothing here; see below | pointer + keystroke |
 | 11 | `pane.rs` | `nudge_program` | scroll mode (`alt+[`) over an alt-screen program: `k`/`j` a line, `u`/`d` half a screen, sent as synthetic wheel notches, or one PageUp/PageDown when the program has not asked for mouse reports; one write per keypress, see below | keystroke |
-| 10 | `pane.rs` | `type_prompt` | **another agent**, along a line a person drew at `prompt` in the Threshing Floor: `prompt_agent` over MCP, typed by `Workspace::prompt_tick` when `prompt.rs` decides. One bracketed paste of the cleaned words, then one carriage return after the paste shows at the worker's own prompt; see below | agent, under a person's grant |
+| 10 | `pane.rs` | `type_prompt` | **another agent**, along a line a person drew at `prompt` in the Threshing Floor: `prompt_agent` over MCP, typed by `Workspace::prompt_tick` when `prompt.rs` decides. One bracketed paste of the cleaned words, then one carriage return after the paste shows at the worker's own prompt; see below. **Or keep warm**, a person's switch on that one Claude pane, for at most 24 hours: the same book, the same tick, the same proofs; see *Keep warm* below | agent or keep warm, under a person's grant |
 
 The editing keys share site #1. Shift+Backspace sends backward-word deletion;
 Ctrl+Shift+Backspace computes the entire current logical line, including soft wraps, and walks
@@ -56,7 +56,8 @@ created shell. Everything
 else is the terminal answering its own program (#2, #3), a pointer gesture the person made (#4, #6,
 #7, #9), site #8 handing a command line to a shell it just spawned, or site #10 typing a prompt
 another agent sent. Fresh-shell setup through #1, #8 and #10 can start without a keystroke. #10
-starts only along a line a person drew, for that pair of panes.
+starts only along a line a person drew, for that pair of panes, or under the keep warm a person
+switched on for that one pane.
 
 The skills bridge reaches a shell through the environment its host spawns it with, and no window
 types setup into a shell. A window attached to a host that predates the bridge therefore gets
@@ -92,11 +93,40 @@ expressible request that writes into a session already running. The socket itsel
 `0700` directory keyed to the owning pid, so the caller is already this user — and a process running
 as this user can execute commands without asking a terminal emulator to do it.
 
+**Since 2026-11-30, `ctl request-tab` reaches site #8 only through a person.** The fence refuses
+`adopt` on every live window, so a launcher outside the window asks instead: `request-tab
+{"cwd","run","from"}` travels `TabRequestReq` → `Workspace::queue_tab_request`, which only stores it
+and draws it as a question. The tab is made by `answer_tab_request` → `adopt_pane`, and the only
+callers of that are the card's own buttons and its Enter and Esc in the capture phase
+(`tab_request_key`), which `access::tests::no_agent_facing_surface_can_answer_an_ask` keeps out of
+`ctl.rs` and `mcp.rs`. What is shown is what runs: a payload with a control character or a command
+over 400 characters is refused, not tidied, a second request never replaces the one on screen, and
+Enter answers only after 600 ms, so a return already on its way to a shell cannot answer a question
+that appeared under it.
+
+**Since 2026-12-15, one press outside the window counts: the one made in the desktop shell.** A card
+dropped on the Do Everything Strap was already a person saying open this, and the question asked them
+to say it again. `request-tab` with `"pressed": "<who>:<code>"` makes the window check two things
+itself, in `DesktopPress::of` (`app/src/desktop_press.rs`). First, who is connected (`SO_PEERCRED`,
+then `/proc`): the caller must have been started by the Omarchy shell, the root-owned
+`/usr/bin/quickshell` running `/usr/share/omarchy/shell`, at most three processes above, all of one
+user and on the shell's own terminal. Then it asks that shell, by pid, whether `<who>` made `<code>`
+for a press, and only a `yes` opens the tab: `Workspace::queue_tab_press` → `open_requested_tab` →
+`adopt_pane`. The proof is a type whose only maker is that check, so a path that skips it does not
+compile. Anything unread, unplaced, late or unconfirmed is not a press and gets the question.
+
+The first check alone was not enough. Omarchy's menu runs the command it is given over IPC, so an
+agent can have the shell start a caller for it; the review that found this is why the second exists.
+Checking a pid is what the fence refuses to do, and it is sound here because it fails the other way:
+the fence would have had to trust every caller it could not place, and an agent behind a shared daemon
+is one. What this does not stop is a program that moves the real pointer or rewrites a shell plugin.
+Either could also answer the question on screen, or run a command without asking a terminal emulator.
+
 **Corrected 2026-10-15: the socket also reaches an agent that is already running — through its
 bench.** `ctl bench say`, `ctl bench choose`, `ctl bench submit` and `ctl bench click` are the
 workbench's own gestures driven from outside (`click` presses whatever is under the point, pause and
-end agent included), and they land in `pane/bench.rs` (`bench_deliver`, `bench_keystroke`,
-`dial_answer`), which this file's audit does not count because it scans `pane.rs` and `pane/doc.rs`.
+end agent included), and they land in `app/src/pane/bench.rs` (`bench_deliver`, `bench_keystroke`,
+`dial_answer`), which this file's audit does not count because it scans `pane.rs` and `app/src/pane/doc.rs`.
 Those writes have their own scan, `every_bench_write_goes_through_the_gate`, and their own bounds:
 the pane must be on screen with an agent in it, a picker the dial raised holds them back, and a
 line arrives prefixed `[workbench:<tag>]`, so the agent can tell its own person's line from anyone
@@ -105,7 +135,7 @@ sentence above is true of `adopt` and not of the socket: any process running as 
 in front of an agent on screen, the bench's way. **Since 0.5 development a pane marked off-limits
 or read-only (`docs/mcp.md`) takes none of them:** the bench verbs skip it when they pick a pane
 (`main.rs`, with `v.agent_access.takes_writes()` in each write picker), and a synthetic click or
-hover is refused again at dispatch (`pane/bench.rs`), so a pane whose position changed after the
+hover is refused again at dispatch (`app/src/pane/bench.rs`), so a pane whose position changed after the
 pick still takes nothing.
 
 **The Threshing Floor's asks add no way in.** `ask_agent` answers from what the window already shows, and
@@ -197,7 +227,7 @@ These look like the concern and are not. Recorded so the next reader does not re
   person reads them in the prompt and presses Enter. An agent showing its **bench** face — where a
   brief opened from a bench card sits — takes the map into the bench's composer instead, as a draft:
   that branch writes nothing to the terminal, and the composer's own send (`bench_deliver` in
-  `pane/bench.rs`, the bench's one road to the terminal) is the write, made when the person makes
+  `app/src/pane/bench.rs`, the bench's one road to the terminal) is the write, made when the person makes
   it. A pane showing a document takes nothing. Unsaved notes are sent as shown and saved into
   the file by the same press (a write to the file, not to a terminal; the button reads "save &
   send" while there is something to save); where the file cannot take a save, the bar says how
@@ -269,6 +299,48 @@ person's view, says where it came from.
 The walk-back, if the trade stops looking worth it, is to keep the paste and never press Enter:
 `prompt.rs` stops emitting `Act::Enter`, and a person submits each prompt. That costs the feature
 its point and keeps everything else.
+
+## Keep warm: the removed keepalive, brought back under a person's switch
+
+**Keep warm is the cache keepalive above, returned, and saying so is the first line of its
+defence.** Parker, 2026-12-04, choosing it with that history in front of him: *"it's security
+concern to allow a terminal delay program to access the terminal. And especially while an agent's
+running, prompt that agent. But it's something that I'm willing to do because this is for our own
+purposes."* What it is for: a conversation he will come back to after hours away, kept warm so the
+first question costs a read of the cache rather than a rewrite of all of it.
+
+It types through row #10, never through a write of its own, so everything *A prompt from another
+agent* says about when a prompt may be pasted and when Enter may follow holds for it unchanged: rest
+read off the screen for five seconds, never a dialog, never a pane its person typed in during the
+last minute, Enter only on the paste's own number showing, and once. That is the answer to the
+failure keepalive recorded, the trust dialog read as idle. What differs from keepalive, and from an
+agent's prompt:
+
+- **One pane, by a person's click, for hours they chose.** Off by default. It is a row of the pane's
+  own menu (right-click, or the cache chip on its header), for a Claude Code pane only, for 2, 4, 8,
+  16 or 24 hours, and it ends itself at the end of them. No verb, socket line or far machine turns it
+  on; `only_a_persons_click_and_a_restore_switch_keep_warm_on` in `keepwarm.rs` lists every line of
+  shipped source that does, and the restore is of a choice a person made, dropped once its hours have
+  run out. Keepalive ran on every idle agent; this runs on the one a person picked.
+- **The pane's access mark still holds.** A pane marked read-only or off-limits cannot be kept warm,
+  and `type_prompt` refuses it again at the write. Switching keep warm off, or its hours running out,
+  withdraws a ping that has not been typed: the prompt's look reads the switch every time.
+- **It must prove itself or stop.** The ping is sent five minutes before the cache's hour runs out.
+  The next call's own usage, in the transcript, says whether it read the cache or wrote it again. A
+  ping that found the cache cold, one that failed, or one that never reached its pane, ends keep warm
+  with the reason on the menu; it does not try again. A pane on the five-minute cache is refused, since
+  a ping every four minutes is not keeping anything warm, it is a conversation.
+- **It says who sent it.** The ping's first line carries its prompt number, says Terminal Delight sent
+  it and not a person or an agent, names when and for how long the person switched it on, and asks for
+  the single word `warm`. The record (`askrecord`) logs it as `keep-warm`, with its length and
+  fingerprint, never its words.
+- **A kept-warm pane may rest but never sleep.** Rest is a freeze the ping thaws. Sleep ends the
+  process, and a resumed conversation's first call is not known to find the old cache, so
+  `agentrest::may_sleep` refuses with `KeptWarm`.
+
+What it still trusts is what row #10 trusts, and once more: a ping lands in a conversation nobody is
+watching, every hour, for as long as the person chose. The walk-back is the same as keepalive's
+removal: take the keep-warm rows out of the pane's menu, and nothing else can switch it on.
 
 ---
 

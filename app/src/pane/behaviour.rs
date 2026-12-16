@@ -1431,7 +1431,7 @@ fn ctrl_wheel_over_a_brief_lays_it_out_again_at_the_zoom(cx: &mut TestAppContext
     pane.click(at, Pane::alt());
     pane.redraw();
     let view = pane.float_view().expect("the brief opens in a square");
-    let laid = |pane: &mut Pane| view.update(pane.cx, |v, _| v.page_laid_out());
+    let laid = |pane: &mut Pane| view.update(pane.cx, |v, _| v.page_laid_out().map(|l| l.geometry));
     let before = laid(&mut pane).expect("the brief is laid out");
     let looks = pane.read(|v| v.appearance.clone());
     let body = Pane::middle(pane.float_zone(FloatHit::Body).expect("its body"));
@@ -3740,6 +3740,123 @@ fn a_document_face_lends_its_view_to_the_reader_and_gets_it_back(cx: &mut TestAp
     assert_eq!(block(&mut pane), read_to, "at the place it was read to");
 }
 
+#[gpui::test]
+fn choice_card_presses_pick_replace_and_take_back_one_note(cx: &mut TestAppContext) {
+    use super::harness::FakeDecisionEngine;
+    let (mut pane, _dir, brief, _) = pane_showing_a_brief(cx, "reader-choice");
+    pane.html_engine(Ok(std::sync::Arc::new(FakeDecisionEngine)));
+    open_the_brief_with_a_note(&mut pane, &brief, true);
+    let mut reader = pane.open_reader((1200., 800.));
+    reader.wait(&mut pane, 300);
+
+    let view = pane.lent().unwrap();
+    let (nid, title) = BRIEF_ANCHORS[0];
+    for (x, expected) in [
+        (100., Some("Picked: Steady")),
+        (240., Some("Picked: Slow breathe (recommended)")),
+        (240., None),
+    ] {
+        reader.click(&mut pane, point(px(x), px(165.)));
+        let bytes = std::fs::read(&brief).unwrap();
+        let notes = crate::docview::notes::read(&bytes).notes.unwrap().unwrap();
+        let rendered = view.update(pane.cx, |v, _| v.page_laid_out().unwrap().rendered);
+        assert_eq!(rendered.picks.is_some(), expected.is_some());
+        assert_eq!(
+            rendered.picks,
+            notes.pick_hash(),
+            "the displayed page reflects this pick"
+        );
+        let actual = notes.on(nid);
+        assert_eq!(actual.len(), 1 + usize::from(expected.is_some()));
+        assert_eq!(actual[0].text, "Keep the tiles.");
+        assert_eq!(actual.get(1).map(|n| n.text), expected);
+        let report = pane.doc_notes().unwrap();
+        assert_eq!(report["unsaved"], 0);
+        let map = report["map"].as_str().unwrap();
+        assert_eq!(
+            map.matches("· Picked: ").count(),
+            usize::from(expected.is_some())
+        );
+        if let Some(text) = expected {
+            assert_eq!(actual[1].title, Some(title));
+            assert!(map.contains(text), "{map}");
+        }
+    }
+}
+
+/// A press or a hover the reader does not answer itself goes to the page's
+/// own script (docs/plans/html-press-through). A press on a control reaches
+/// the page at the point pressed, in the page's CSS px, and the page's new
+/// layout is the one drawn; a press on plain text reaches nothing. The
+/// pointer coming onto a hover mark hands the hover through, and leaving it
+/// tells the page the pointer left. With `interactive = false` nothing
+/// reaches the page at all.
+#[gpui::test]
+fn a_press_on_a_control_and_a_hover_on_a_mark_reach_the_page(cx: &mut TestAppContext) {
+    use super::harness::{FakePressEngine, HOVER_MARK, PRESS_CONTROL};
+    use crate::docview::engine::PageInput;
+    for interactive in [true, false] {
+        let (mut pane, _dir, brief, _) = pane_showing_a_brief(cx, "reader-press-through");
+        let engine = std::sync::Arc::new(FakePressEngine::new(interactive));
+        let (inputs, left) = (engine.inputs.clone(), engine.left.clone());
+        pane.html_engine(Ok(engine));
+        open_the_brief_with_a_note(&mut pane, &brief, true);
+        let mut reader = pane.open_reader((1200., 800.));
+        reader.wait(&mut pane, 300);
+        let view = pane.lent().unwrap();
+        let height =
+            |pane: &mut Pane| view.update(pane.cx, |v, _| v.page_laid_out().unwrap().height_css);
+        let before = height(&mut pane);
+
+        // Plain text, between the control and the mark: nothing reaches the page.
+        reader.click(&mut pane, point(px(600.), px(360.)));
+        reader.wait(&mut pane, 50);
+        assert!(
+            inputs.lock().unwrap().is_empty(),
+            "a press on text is the reader's"
+        );
+
+        let (cx_, cy) = (PRESS_CONTROL.x + 20., PRESS_CONTROL.y + 10.);
+        reader.click(&mut pane, point(px(cx_), px(cy)));
+        reader.wait(&mut pane, 50);
+        let (hx, hy) = (HOVER_MARK.x + 10., HOVER_MARK.y + 5.);
+        reader.hover(&mut pane, point(px(hx), px(hy)));
+        reader.wait(&mut pane, 50);
+        reader.hover(&mut pane, point(px(hx + 2.), px(hy)));
+        reader.wait(&mut pane, 50);
+        reader.hover(&mut pane, point(px(700.), px(700.)));
+        reader.wait(&mut pane, 50);
+
+        let got = inputs.lock().unwrap().clone();
+        if !interactive {
+            assert!(
+                got.is_empty(),
+                "interactive = false keeps the page a picture: {got:?}"
+            );
+            assert_eq!(height(&mut pane), before);
+            continue;
+        }
+        assert_eq!(
+            got,
+            vec![
+                PageInput::Press { x: cx_, y: cy },
+                PageInput::Hover { x: hx, y: hy },
+            ],
+            "the press where it landed, then one hover for the mark however the pointer moves on it"
+        );
+        assert_eq!(
+            height(&mut pane),
+            before + 600.0,
+            "the page as the press left it is the one drawn"
+        );
+        assert_eq!(
+            left.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "leaving the mark told the page once"
+        );
+    }
+}
+
 /// A brief read through Alt+R takes notes in the reader exactly as it does on
 /// its pane. With Alt held over it, a press inside an element opens that
 /// element's note box; the keys write the note, and Ctrl+Enter adds it; Escape
@@ -3792,7 +3909,7 @@ fn a_brief_in_the_reader_takes_notes_and_stamps_and_sends_them(cx: &mut TestAppC
         "it is drawn at the reader's size, and the square draws it nowhere"
     );
     let laid = square
-        .update(pane.cx, |v, _| v.page_laid_out())
+        .update(pane.cx, |v, _| v.page_laid_out().map(|l| l.geometry))
         .expect("the brief is laid out in the reader");
     assert_eq!(laid.css_width, 1200, "at the reader's width");
 
@@ -4354,6 +4471,94 @@ fn an_agents_page_takes_the_reading_keys_while_its_pane_has_them(cx: &mut TestAp
         !screen.contains("wxwx"),
         "nothing typed at the page reached the shell: {screen}"
     );
+}
+
+/// A brief with a decision in it, opened by the agent over its own pane.
+fn an_agents_decision_page(cx: &mut TestAppContext, tag: &str) -> (Pane, Scratch, String) {
+    use super::harness::FakeDecisionEngine;
+    let (mut pane, dir, brief, _png) = pane_showing_a_brief(cx, tag);
+    pane.html_engine(Ok(std::sync::Arc::new(FakeDecisionEngine)));
+    let target = crate::docopen::drawable_document(std::path::Path::new(&brief)).expect("a page");
+    let said = pane.view.update(pane.cx, |v, cx| v.open_here(target, cx));
+    pane.redraw();
+    assert!(said.starts_with("ok float"), "{said}");
+    pane.settle();
+    (pane, dir, brief)
+}
+
+/// A page an agent opened over a prompt somebody may be typing writes nothing
+/// from that typing. On 2026-11-25, in a real window, `]` and `c` at one saved a
+/// CONCUR stamp nobody had given.
+#[gpui::test]
+fn keys_typed_as_an_agents_page_opens_mark_nothing(cx: &mut TestAppContext) {
+    let (mut pane, _dir, brief) = an_agents_decision_page(cx, "agent-marks");
+    let bytes = std::fs::read(&brief).expect("the page");
+    // What a person types, and the pair that did it.
+    pane.keys("f o o [ 0 ] c space tab enter c ] enter y");
+    pane.redraw();
+    let report = pane.doc_notes().expect("notes");
+    assert_eq!(report["concurs"], 0, "no stamp: {report}");
+    assert_eq!(report["notes"], 0, "no note: {report}");
+    assert_eq!(report["open"], serde_json::Value::Null, "no note box");
+    assert_eq!(
+        std::fs::read(&brief).expect("the page"),
+        bytes,
+        "and nothing written to the file"
+    );
+    assert!(pane.float_path().is_some(), "the page stays up");
+}
+
+/// A key nobody types in a prompt is the hand on the page: from then on it is
+/// marked from the keyboard like any other.
+#[gpui::test]
+fn an_agents_page_is_marked_once_a_hand_has_been_on_it(cx: &mut TestAppContext) {
+    let (mut pane, _dir, _brief) = an_agents_decision_page(cx, "agent-hand");
+    pane.keys("down ] c");
+    pane.redraw();
+    assert_eq!(
+        pane.doc_notes().expect("notes")["concurs"],
+        1,
+        "c stamps it"
+    );
+    pane.keys("enter");
+    pane.redraw();
+    assert_ne!(
+        pane.doc_notes().expect("notes")["open"],
+        serde_json::Value::Null,
+        "and Enter opens a note"
+    );
+}
+
+/// The pointer is a hand too: a press on the page's strip, or a wheel turn over
+/// it. Neither can be typed into a prompt.
+#[gpui::test]
+fn a_wheel_turn_or_a_press_is_a_hand_on_an_agents_page(cx: &mut TestAppContext) {
+    let (mut pane, _dir, _brief) = an_agents_decision_page(cx, "agent-wheel");
+    let body = Pane::middle(pane.float_zone(FloatHit::Body).expect("its body"));
+    pane.wheel(body, -1.0, gpui::Modifiers::default());
+    pane.keys("] c");
+    pane.redraw();
+    assert_eq!(pane.doc_notes().expect("notes")["concurs"], 1, "the wheel");
+
+    let (mut pane, _dir, _brief) = an_agents_decision_page(cx, "agent-press");
+    let strip = Pane::middle(pane.float_zone(FloatHit::Strip).expect("its strip"));
+    pane.click(strip, gpui::Modifiers::default());
+    pane.keys("] c");
+    pane.redraw();
+    assert_eq!(pane.doc_notes().expect("notes")["concurs"], 1, "the press");
+}
+
+/// A person's own open needs no hand first: opening it was one.
+#[gpui::test]
+fn a_page_a_person_opens_is_marked_at_once(cx: &mut TestAppContext) {
+    use super::harness::FakeDecisionEngine;
+    let (mut pane, _dir, brief, _png) = pane_showing_a_brief(cx, "person-marks");
+    pane.html_engine(Ok(std::sync::Arc::new(FakeDecisionEngine)));
+    read_the_brief_in_the_glow_pane(&mut pane, &brief);
+    pane.settle();
+    pane.keys("] c");
+    pane.redraw();
+    assert_eq!(pane.doc_notes().expect("notes")["concurs"], 1);
 }
 
 /// A picture an agent opens is looked at, never read: every key still reaches
@@ -6286,4 +6491,96 @@ fn an_armed_comment_does_not_swallow_another_buttons_action(cx: &mut TestAppCont
         armed.is_some_and(|(id, verb)| id.as_str() == "second" && verb == Action::Comment),
         "Approve left the armed comment where it was"
     );
+}
+
+/// Keep warm, end to end on a real pane: the header's cache chip shows the
+/// time left and the conversation's size in tokens; a left click on it opens
+/// keep warm alone, with the cache's detail; a length switches it on and the
+/// chip turns to the kept-warm glyph; the right-click menu carries the same
+/// rows and stops it. A shell pane draws no chip and offers no keep warm.
+#[gpui::test]
+fn the_cache_chip_opens_keep_warm_and_the_menu_stops_it(cx: &mut TestAppContext) {
+    use crate::cacheclock::{Call, Life, Reading};
+    let mut pane = Pane::running(cx, "printf 'ready\\n'; exec cat");
+    pane.wait_for("ready");
+    let now = crate::prompt::now_ms();
+    let reading = Reading::from_calls(&[Call {
+        at_ms: now - 18 * 60 * 1000,
+        holds: 83_000,
+        wrote: 400,
+        life: Some(Life::Hour),
+    }]);
+    // A shell: no chip, and its right-click menu offers no keep warm.
+    pane.view.update(pane.cx, |v, cx| {
+        v.cache = Some(reading.clone());
+        v.ctx_menu = Some(point(px(140.), px(100.)));
+        cx.notify();
+    });
+    pane.redraw();
+    assert!(pane.cx.debug_bounds("pane-cache").is_none());
+    assert!(pane.cx.debug_bounds("ctx-keep-warm").is_none());
+
+    pane.view.update(pane.cx, |v, cx| {
+        v.ctx_menu = None;
+        v.mode = super::PaneMode::Claude;
+        cx.notify();
+    });
+    pane.redraw();
+    let chip = pane
+        .read(|v| v.cache_chip(now))
+        .expect("a Claude pane's chip");
+    assert_eq!(chip.0, "\u{25d4} 42m \u{b7} \u{166}83k");
+    let at = pane
+        .cx
+        .debug_bounds("pane-cache")
+        .expect("the chip is drawn")
+        .center();
+    pane.press(at);
+    pane.release(at);
+    assert!(pane.read(|v| v.ctx_menu.is_some() && v.ctx_menu_warm));
+    assert!(
+        pane.read(|v| v.keep_warm.is_none()),
+        "opening the menu changes nothing"
+    );
+    let eight = pane
+        .cx
+        .debug_bounds("ctx-keep-warm-8h")
+        .expect("the lengths are offered")
+        .center();
+    pane.press(eight);
+    pane.release(eight);
+    assert_eq!(
+        pane.read(|v| v.keep_warm.as_ref().map(|k| k.hours)),
+        Some(8)
+    );
+    assert!(pane.read(|v| v.ctx_menu.is_none()));
+    let kept = pane
+        .read(|v| v.cache_chip(crate::prompt::now_ms()))
+        .unwrap();
+    assert!(kept.0.starts_with("\u{2668} 7h5"), "{}", kept.0);
+    assert_eq!(kept.1, super::CacheTone::Kept);
+
+    // The right-click menu: the time left, and the row that stops it.
+    pane.view.update(pane.cx, |v, cx| {
+        v.ctx_menu = Some(point(px(140.), px(60.)));
+        v.ctx_menu_warm = false;
+        cx.notify();
+    });
+    pane.redraw();
+    assert!(pane.cx.debug_bounds("ctx-keep-warm-on").is_some());
+    let stop = pane
+        .cx
+        .debug_bounds("ctx-keep-warm-stop")
+        .expect("a way to stop it")
+        .center();
+    pane.press(stop);
+    pane.release(stop);
+    assert!(pane.read(|v| v.keep_warm.is_none()));
+
+    // A pane marked read-only may not be kept warm, and the menu says why.
+    pane.view.update(pane.cx, |v, cx| {
+        v.agent_access = crate::threshing_floor::AgentAccess::ReadOnly;
+        v.set_keep_warm(Some(4), cx);
+    });
+    assert!(pane.read(|v| v.keep_warm.is_none()));
 }

@@ -129,6 +129,23 @@ mod tests {
     use super::*;
     use futures::FutureExt;
 
+    /// Whether the watch's queue becomes readable within two seconds. A
+    /// close-write event can land a moment after `write` returns, because the
+    /// kernel may finish the close after the syscall does. Under the full
+    /// parallel suite, sampling once with no wait missed it (the wave
+    /// follower's gate on 3c2e6d63, 2026-12-01), so the test waits as the live
+    /// reactor does, and asserts what the event says only once it is there.
+    fn arrives(watch: &Watch) -> bool {
+        use std::os::fd::AsRawFd;
+        let mut fd = libc::pollfd {
+            fd: watch.fd.get_ref().as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        // SAFETY: one initialized pollfd; the timeout bounds the wait.
+        unsafe { libc::poll(&mut fd, 1, 2000) > 0 }
+    }
+
     #[test]
     fn idle_file_watch_leaves_sibling_traffic_in_the_kernel() {
         use std::os::fd::AsRawFd;
@@ -168,6 +185,7 @@ mod tests {
         assert!(watch.changed().now_or_never().unwrap().is_ok());
         let watch = Watch::new(std::slice::from_ref(&file)).unwrap();
         std::fs::write(&file, "two").unwrap();
+        assert!(arrives(&watch), "the write's close never reached the watch");
         assert!(watch.changed().now_or_never().unwrap().is_ok());
         std::fs::remove_dir_all(root).unwrap();
     }

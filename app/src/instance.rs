@@ -781,24 +781,23 @@ pub fn resolve_hosted_in(
     }
 
     // Tier 4: nothing to adopt at all. The id has to be one nothing else is
-    // using, and on this path the only claim that means anything is the host's
-    // own, taken when it binds the socket — so a name that no session file uses
-    // is the whole of what is needed here.
+    // using — neither a saved session file nor a running/unresponsive host
+    // socket that has not written its file yet.
     Resolved {
-        id: fresh_hosted_id(config),
+        id: fresh_hosted_id(config, &live),
         route: Route::SpawnHost,
     }
 }
 
-/// The lowest ordinal no saved session is using.
+/// The lowest ordinal no saved session or live host socket is using.
 ///
 /// Deliberately not [`fresh_session`], which claims as it goes: on the hosted
 /// path there is nothing for a window to claim, and the arbitration that
 /// matters happens when a host binds its socket.
-fn fresh_hosted_id(config: &Path) -> String {
+fn fresh_hosted_id(config: &Path, live: &[String]) -> String {
     for n in 1..=MAX_SESSIONS {
         let id = n.to_string();
-        if !state_file_in(config, &id).exists() {
+        if !state_file_in(config, &id).exists() && !live.iter().any(|l| l == &id) {
             return id;
         }
     }
@@ -1059,6 +1058,37 @@ mod tests {
         });
         assert_eq!(resolved.id, "7");
         assert_eq!(resolved.route, Route::AttachLive);
+    }
+
+    #[test]
+    fn fresh_hosted_id_skips_live_and_unresponsive_hosts_without_state_files() {
+        let _guard = crate::testsync::forks_and_locks();
+        let config = tmp("hosted-unsaved-attended");
+        let resolved = resolve_hosted_in(&config, None, None, &|| vec!["1".to_string()], &|id| {
+            if id == "1" {
+                live("1", true)
+            } else {
+                crate::hostctl::HostProbe::NoSocket
+            }
+        });
+        assert_eq!(
+            resolved.id, "2",
+            "must not hand back an attended live host's id before its .toml exists"
+        );
+        assert_eq!(resolved.route, Route::SpawnHost);
+
+        let wedged = resolve_hosted_in(&config, None, None, &|| vec!["1".to_string()], &|id| {
+            if id == "1" {
+                crate::hostctl::HostProbe::Unresponsive
+            } else {
+                crate::hostctl::HostProbe::NoSocket
+            }
+        });
+        assert_eq!(
+            wedged.id, "2",
+            "must not hand back an unresponsive host's id before its .toml exists"
+        );
+        assert_eq!(wedged.route, Route::SpawnHost);
     }
 
     #[test]

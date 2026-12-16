@@ -41,7 +41,7 @@ pub struct Job {
     pub thresholds: Thresholds,
     pub rest_on: bool,
     pub sleep_on: bool,
-    /// The gate's write count when the window looked.
+    /// [`Gate::epoch`] when the window looked: its writes and its resizes.
     pub epoch: u64,
     /// An agent the sleep signalled earlier that had not gone yet: its pid,
     /// its start time, and the sleep it becomes.
@@ -140,8 +140,9 @@ pub fn run(mut job: Job) -> Outcome {
     let frozen = panegroup::frozen(&group);
     match job.stage {
         Stage::Awake if frozen == Some(true) => {
-            job.gate.adopt_frozen(&group);
-            out.act = Act::FoundResting;
+            if job.gate.adopt_frozen(&group) {
+                out.act = Act::FoundResting;
+            }
             return out;
         }
         Stage::Resting { .. } if frozen != Some(true) || !job.gate.holds() => {
@@ -642,7 +643,7 @@ fn sleep(
     }
     // Thaw, then make sure nobody typed in the moment between the look and now.
     gate.release();
-    if gate.writes() != epoch {
+    if gate.epoch() != epoch {
         return Err(Refusal::Touched);
     }
     // The pid is the pane's own agent, read from the pane's own shell a moment
@@ -722,6 +723,11 @@ pub struct Store {
     pub asleep: std::collections::BTreeMap<String, Asleep>,
     #[serde(default)]
     pub keep_awake: std::collections::BTreeSet<u64>,
+    /// Keep warm, by pane: what a person chose and until when (`keepwarm.rs`).
+    /// Kept so a window swap does not end it; a window of an older build
+    /// ignores the table, and so does nothing to the pane.
+    #[serde(default)]
+    pub keep_warm: std::collections::BTreeMap<String, crate::keepwarm::KeepWarm>,
     /// Wakes, oldest first: an agent's old shell pid and the one it woke
     /// behind. Kept so a window swap does not forget them, and an MCP caller
     /// holding an old pid is still told where the agent went; read by a person
@@ -997,7 +1003,10 @@ mod tests {
         assert_eq!((code, seen.as_ref()), (0, Some(&expect)), "{err}");
         assert!(err.contains("the program it slept with is gone"), "{err}");
 
-        let (code, err, seen) = run_wake(&script, "/usr/bin:/bin", &log);
+        // A folder of its own: this machine may have a real agent in /usr/bin.
+        let none = dir.join("no-agents");
+        std::fs::create_dir_all(&none).unwrap();
+        let (code, err, seen) = run_wake(&script, &none.to_string_lossy(), &log);
         assert_eq!((code, seen), (127, None));
         assert!(
             err.contains("cannot wake: claude is not installed"),

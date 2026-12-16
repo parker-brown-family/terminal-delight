@@ -293,6 +293,8 @@ pub struct Vitals {
     pub ballast: Option<u64>,
     /// Size and mtime of the transcript this was computed from — the cache key.
     pub stamp: (u64, u64),
+    /// When the prompt cache goes cold, and what waking it writes again.
+    pub cache: crate::cacheclock::Reading,
 }
 
 impl Vitals {
@@ -341,6 +343,8 @@ struct Turn {
     ctx: u64,
     created: u64,
     out: u64,
+    /// The cache lifetime this call wrote under, for the cache clock.
+    life: Option<crate::cacheclock::Life>,
 }
 
 struct CallRec {
@@ -710,6 +714,7 @@ fn parse_transcript(body: &str) -> Transcript {
                         ctx,
                         created: g("cache_creation_input_tokens"),
                         out: g("output_tokens"),
+                        life: crate::cacheclock::life_of(u),
                     });
                 }
             }
@@ -1458,7 +1463,25 @@ pub fn from_body(body: &str, stamp: (u64, u64)) -> Option<Vitals> {
         turns_left: win.turns_left,
         ballast: rel.ballast,
         stamp,
+        cache: cache_reading(&t.turns),
     })
+}
+
+/// The cache clock's reading of a transcript's calls. A call with no time on
+/// it cannot place the cold moment, so it is left out rather than dated 1970.
+fn cache_reading(turns: &[Turn]) -> crate::cacheclock::Reading {
+    let calls: Vec<crate::cacheclock::Call> = turns
+        .iter()
+        .filter_map(|t| {
+            Some(crate::cacheclock::Call {
+                at_ms: u64::try_from(t.ts).ok().filter(|ms| *ms > 0)?,
+                holds: t.ctx,
+                wrote: t.created,
+                life: t.life,
+            })
+        })
+        .collect();
+    crate::cacheclock::Reading::from_calls(&calls)
 }
 
 /// Read and measure one transcript. `None` for a file that is missing, empty, or
@@ -1595,6 +1618,9 @@ fn from_codex(body: &str, stamp: (u64, u64)) -> Option<Vitals> {
         turns_left: None,
         ballast: None,
         stamp,
+        // Codex runs on another provider's cache, which this clock does not
+        // read: unmeasured, never warm.
+        cache: crate::cacheclock::Reading::default(),
     })
 }
 
@@ -2348,6 +2374,27 @@ mod tests {
         }
         b.assistant(ctx, 0, 50, &[]);
         b.body()
+    }
+
+    #[test]
+    fn the_cache_clock_reads_the_last_call_its_lifetime_and_its_size() {
+        // Two calls as Claude Code 2.1 writes them: a cold first call that
+        // wrote the hour-long entry, then one that only read it.
+        let body = concat!(
+            r#"{"type":"assistant","timestamp":"2026-12-04T10:00:00.000Z","message":{"model":"claude-opus-5-5","usage":{"input_tokens":2,"cache_creation_input_tokens":90000,"cache_read_input_tokens":10000,"cache_creation":{"ephemeral_5m_input_tokens":0,"ephemeral_1h_input_tokens":90000},"output_tokens":40},"content":[{"type":"text","text":"a"}]}}"#,
+            "\n",
+            r#"{"type":"assistant","timestamp":"2026-12-04T10:20:00.000Z","message":{"model":"claude-opus-5-5","usage":{"input_tokens":2,"cache_creation_input_tokens":0,"cache_read_input_tokens":100500,"output_tokens":4},"content":[{"type":"text","text":"b"}]}}"#,
+            "\n",
+        );
+        let vit = v(body);
+        let r = &vit.cache;
+        assert_eq!(r.life, Some(crate::cacheclock::Life::Hour));
+        assert_eq!(r.holds(), Some(100_502));
+        let last = r.last().expect("a last call");
+        assert_eq!(last.wrote, 0);
+        // 2026-12-04T10:20:00Z
+        assert_eq!(last.at_ms, 1_796_379_600_000);
+        assert_eq!(r.cold_at_ms(), Some(1_796_379_600_000 + 3_600_000));
     }
 
     fn v(body: &str) -> Vitals {

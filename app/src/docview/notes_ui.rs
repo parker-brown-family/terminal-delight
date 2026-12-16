@@ -447,12 +447,18 @@ pub enum Said {
     Working(Words),
     /// Something was refused or failed: nothing was written.
     Refused(Words),
+    /// A save going or gone as asked: in the report, never on the bar. The
+    /// thing saved already shows it, and a status line that came and went
+    /// on every save made the bar jump. Parker, 2026-12-11: *"the saved into
+    /// html note is not sueful and causes an important persisten element ot
+    /// jump around … the element being highlighted should be enough"*.
+    Quiet(Words),
 }
 
 impl Said {
     fn words(&self) -> &Words {
         match self {
-            Said::Done(w) | Said::Working(w) | Said::Refused(w) => w,
+            Said::Done(w) | Said::Working(w) | Said::Refused(w) | Said::Quiet(w) => w,
         }
     }
 
@@ -1746,6 +1752,51 @@ impl NotesLayer {
         self.refresh();
     }
 
+    pub fn pick(
+        &mut self,
+        nid: String,
+        title: String,
+        option: &super::engine::ChoiceOption,
+        now: SystemTime,
+    ) -> Result<(), String> {
+        self.can_edit()?;
+        let picked = self
+            .notes()
+            .and_then(|n| n.picks().get(nid.as_str()).copied());
+        let text = (picked != Some(option.name.as_str())).then(|| {
+            let suffix = if option.recommended {
+                " (recommended)"
+            } else {
+                ""
+            };
+            format!("Picked: {}{suffix}", option.name)
+        });
+        self.pending.push(NoteEdit::SetPick {
+            nid,
+            title,
+            text,
+            ts: utc_minute(now),
+        });
+        self.said = None;
+        self.sent = None;
+        self.refresh();
+        Ok(())
+    }
+
+    /// The option picked on a decision, as the page now shows it: what was
+    /// saved with what is waiting to be.
+    pub fn picked(&self, nid: &str) -> Option<String> {
+        self.notes()
+            .and_then(|n| n.picks().get(nid).map(|s| (*s).to_string()))
+    }
+
+    pub fn saved_pick_hash(&self) -> Option<u64> {
+        match &self.base {
+            Shown::Notes { notes, .. } => notes.pick_hash(),
+            _ => None,
+        }
+    }
+
     /// Put a stamp down on a decision, or peel it off. Only where the brief
     /// takes concurs; undoing an unsaved one takes it back rather than
     /// saving a pair of edits that cancel.
@@ -1792,7 +1843,7 @@ impl NotesLayer {
         // A note kept as it is written says nothing while it is kept.
         if !self.in_store() {
             let file = &self.label;
-            self.said = Some(Said::Working(Words::said(|l| {
+            self.said = Some(Said::Quiet(Words::said(|l| {
                 fill(l.strings().parts.notes_saving_into, &[("file", file)])
             })));
         }
@@ -1853,7 +1904,7 @@ impl NotesLayer {
             (None, _) => ConcurMap::default(),
         };
         self.base = Shown::Notes { notes, concurs };
-        self.said = Some(Said::Working(Words::said(|l| {
+        self.said = Some(Said::Quiet(Words::said(|l| {
             fill(
                 l.strings().parts.notes_saved_reading_back,
                 &[("file", file)],
@@ -1864,7 +1915,7 @@ impl NotesLayer {
 
     /// The written file, reopened fresh, shows what was written.
     pub fn confirmed(&mut self, file: &str) {
-        self.said = Some(Said::Done(Words::said(|l| {
+        self.said = Some(Said::Quiet(Words::said(|l| {
             fill(l.strings().parts.notes_saved_ok, &[("file", file)])
         })));
     }
@@ -2211,10 +2262,19 @@ impl NotesLayer {
             .child(self.record(zone))
     }
 
+    /// What the bar draws besides its counts: delivery, then persistence,
+    /// never a quiet save.
+    fn on_bar(&self) -> impl Iterator<Item = &Said> {
+        [&self.sent, &self.said]
+            .into_iter()
+            .flatten()
+            .filter(|s| !matches!(s, Said::Quiet(_)))
+    }
+
     fn said_colour(said: &Said, th: &Theme) -> Hsla {
         match said {
             Said::Refused(_) => th.ansi[9],
-            Said::Working(_) => th.text.alpha(0.7),
+            Said::Working(_) | Said::Quiet(_) => th.text.alpha(0.7),
             Said::Done(_) => th.accent,
         }
     }
@@ -2304,7 +2364,7 @@ impl NotesLayer {
             }
         }
         // Delivery and persistence have separate status messages.
-        for said in [&self.sent, &self.said].into_iter().flatten() {
+        for said in self.on_bar() {
             row = row.child(
                 div()
                     .text_color(Self::said_colour(said, th))
@@ -2725,6 +2785,7 @@ pub fn caret_span(line: &str, at: usize) -> (String, std::ops::Range<usize>) {
 fn nid_of(e: &NoteEdit) -> &str {
     match e {
         NoteEdit::Add { nid, .. }
+        | NoteEdit::SetPick { nid, .. }
         | NoteEdit::Delete { nid, .. }
         | NoteEdit::Concur { nid, .. }
         | NoteEdit::Unconcur { nid } => nid,
@@ -2827,6 +2888,7 @@ mod tests {
             dialog: None,
             rect,
             button: rect.map(|r| rect_css(r.x + r.w - 34.0, r.y + 8.0, 26.0, 26.0)),
+            choices: None,
             concur_zone: (concur && rect.is_some()).then(|| {
                 let r = rect.unwrap();
                 rect_css(r.x + r.w - 134.0, r.y + 42.0, 120.0, 120.0)
@@ -3659,6 +3721,32 @@ mod tests {
         assert_eq!(l.count_on("a"), 2, "one in the file, one on top of it");
         l.confirmed("b.html");
         assert_eq!(l.report(&[])["said"], "saved into b.html ✓");
+    }
+
+    /// A save that works says so to an agent reading the report, and puts
+    /// nothing on the bar: the line came and went on every pick and made the
+    /// bar jump. A refusal is still drawn.
+    #[test]
+    fn a_save_that_works_draws_nothing_on_the_bar() {
+        let mut l = layer("{}", "{}", ConcurSupport::Supported);
+        l.add_note(
+            "a".into(),
+            "t".into(),
+            "x".into(),
+            "2026-12-11 08:00".into(),
+        );
+        let edits = l.begin_save();
+        assert_eq!(l.on_bar().count(), 0, "saving: nothing drawn");
+        let mut written = NoteMap::default();
+        let mut c = ConcurMap::default();
+        apply(&mut written, &mut c, &edits, &["a"], true).unwrap();
+        l.saved(edits.len(), written, Some(c), "b.html");
+        assert_eq!(l.on_bar().count(), 0, "reading back: nothing drawn");
+        l.confirmed("b.html");
+        assert_eq!(l.on_bar().count(), 0, "confirmed: nothing drawn");
+        assert_eq!(l.report(&[])["said"], "saved into b.html ✓");
+        l.unconfirmed(Words::as_is("the file reads back different"));
+        assert_eq!(l.on_bar().count(), 1, "a save that did not hold is drawn");
     }
 
     /// No island is read-only and says so; it never reads as "0 notes".

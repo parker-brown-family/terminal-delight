@@ -45,6 +45,7 @@ mod benchdraw;
 mod benchstore;
 mod briefhook;
 mod briefkit;
+mod cacheclock;
 mod channel;
 mod coordination;
 mod coordination_view;
@@ -56,6 +57,7 @@ mod defaultterm;
 mod demo;
 mod derive;
 mod desktop_glass;
+mod desktop_press;
 mod diag;
 mod dirlogo;
 mod doc;
@@ -89,6 +91,8 @@ mod hud;
 mod inbox;
 mod inbox_view;
 mod instance;
+mod keepwarm;
+mod keepwarm_view;
 mod keylayer;
 mod lang;
 mod launcher;
@@ -5047,6 +5051,19 @@ struct Workspace {
     /// a window context: queued by the window-less ctl ticker, drained by
     /// render() via defer_in.
     pending_adopts: Vec<ctl::AdoptReq>,
+    /// Tabs a person asked for with a press in the desktop shell, waiting for
+    /// the same window context.
+    pending_tab_presses: Vec<ctl::TabRequestReq>,
+    /// A tab somebody outside the window asked for (`ctl request-tab`, e.g. the
+    /// Folio launcher), drawn as a question until a person answers it. One at a
+    /// time and never replaced: a second request that arrives while this one is
+    /// up is dropped, so what the person is reading cannot change under their
+    /// finger before they press Enter.
+    tab_request: Option<(ctl::TabRequestReq, std::time::Instant)>,
+    /// After a person dismisses a tab request, the window takes no other until
+    /// this moment, so a caller in a loop cannot put the question straight back
+    /// over what they were typing. `None` when nothing has been dismissed.
+    tab_request_quiet_until: Option<std::time::Instant>,
     /// Pointer events from `ctl bench click|hover`, parked for a Window.
     pending_pointer: Vec<(ctl::PointerReq, std::sync::mpsc::Sender<String>)>,
     /// The 🧩 plugins panel overlay is open (MCP plugin host — see [`plugins`]).
@@ -5137,7 +5154,7 @@ struct Workspace {
     skills_importing: bool,
     skills_import_generation: u64,
     /// Where the two sliders' tracks were drawn, for mapping a pointer.
-    agents_tracks: [std::sync::Arc<std::sync::Mutex<Option<Bounds<Pixels>>>>; 2],
+    agents_tracks: [std::sync::Arc<std::sync::Mutex<Option<Bounds<Pixels>>>>; 3],
     /// What the last rest-and-sleep tick did, for the Agents page's readout.
     rest_census: RestCensus,
     /// The sleepers and pins last written for the next window.
@@ -5244,6 +5261,8 @@ struct Workspace {
     scrub_bounds: Arc<Mutex<Option<Bounds<Pixels>>>>,
     badge_timer: bool,
     prompt_timer: bool,
+    /// The keep-warm clock is running (see `keepwarm_view.rs`).
+    keep_warm_timer: bool,
     flyout_timer: bool,
     tool_clock: bool,
     vitals_clock: bool,
@@ -5744,6 +5763,17 @@ fn wire_pane(pane: &Entity<TerminalView>, window: &mut Window, cx: &mut Context<
     cx.subscribe_in(pane, window, |ws, pane, _ev: &AgentDone, window, cx| {
         ws.agent_done(pane.clone(), window, cx);
     })
+    .detach();
+    // Keep warm switched on, off or to a new length, by a person's click in
+    // the pane's own menu: the window saves it and arms the clock.
+    cx.subscribe_in(
+        pane,
+        window,
+        |ws, _pane, _ev: &pane::KeepWarmChanged, window, cx| {
+            ws.keep_warm_changed(cx);
+            ws.arm_keep_warm_timer(window, cx);
+        },
+    )
     .detach();
     // The Orchestrator row on a pane's own menu: the window keeps the record.
     cx.subscribe_in(
@@ -7049,6 +7079,9 @@ impl Workspace {
             dead_menu: false,
             dead_filter: None,
             pending_adopts: Vec::new(),
+            pending_tab_presses: Vec::new(),
+            tab_request: None,
+            tab_request_quiet_until: None,
             pending_pointer: Vec::new(),
             plugins_menu: false,
             notif_menu: false,
@@ -7151,6 +7184,7 @@ impl Workspace {
             scrub_bounds: Arc::new(Mutex::new(None)),
             badge_timer: false,
             prompt_timer: false,
+            keep_warm_timer: false,
             flyout_timer: false,
             tool_clock: false,
             vitals_clock: false,
@@ -8283,6 +8317,7 @@ impl Workspace {
                 agent,
                 focused: v.focused_last_frame(),
                 keep_awake: v.rest.keep_awake,
+                kept_warm: v.keep_warm.is_some(),
                 since_touch: Some(now.saturating_duration_since(v.rest.last_touch)),
                 since_output: Some(now.saturating_duration_since(v.rest.last_output)),
                 screen_at_prompt,
@@ -8301,7 +8336,7 @@ impl Workspace {
                 thresholds,
                 rest_on: prefs.rest_on(),
                 sleep_on: prefs.sleep_on(),
-                epoch: v.rest.gate.writes(),
+                epoch: v.rest.gate.epoch(),
                 stopping: v
                     .rest
                     .stopping
@@ -8468,6 +8503,9 @@ impl Workspace {
             if v.rest.keep_awake {
                 store.keep_awake.insert(pane);
             }
+            if let Some(kw) = &v.keep_warm {
+                store.keep_warm.insert(pane.to_string(), kw.clone());
+            }
         }
         let live = |id: gpui::EntityId| {
             self.every_view()
@@ -8489,6 +8527,14 @@ impl Workspace {
             e.update(cx, |v, cx| {
                 let Some(pane) = v.pane_id() else { return };
                 v.rest.keep_awake = store.keep_awake.contains(&pane);
+                // A keep warm a person set outlives the window, until its hours
+                // run out; one whose hours ran out while no window was open is
+                // simply over.
+                v.keep_warm = store
+                    .keep_warm
+                    .get(&pane.to_string())
+                    .filter(|kw| kw.until_ms > prompt::now_ms())
+                    .cloned();
                 if let Some(asleep) = store.asleep.get(&pane.to_string()) {
                     if !v.mode.is_agent() {
                         v.rest.gate.set_blocked(true);
@@ -9730,6 +9776,11 @@ impl Workspace {
                     // binding a pane to a transcript reads files.
                     agent: asleep.map(|a| a.session.clone()),
                     dormancy,
+                    cache: p
+                        .runs_claude()
+                        .then_some(p.cache.as_ref())
+                        .flatten()
+                        .map(|r| mcp::CacheReport::of(r, p.keep_warm.as_ref(), prompt::now_ms())),
                     // the look the pane actually renders with (own override else
                     // inherited outer), in the config API's 0..100 percents
                     grade: Self::grade_report(&p.appearance.effective(&outer).grade),
@@ -10557,6 +10608,118 @@ impl Workspace {
         }
     }
 
+    /// A tab request arrived over the socket. It opens nothing: it waits on
+    /// the screen as a question. A request that arrives while one is already
+    /// up is dropped rather than queued or swapped in (see [`Self::tab_request`]).
+    pub(crate) fn queue_tab_request(&mut self, r: ctl::TabRequestReq, cx: &mut Context<Self>) {
+        let now = std::time::Instant::now();
+        let quiet = self.tab_request_quiet_until.is_some_and(|t| now < t);
+        if self.tab_request.is_none() && !quiet {
+            self.tab_request = Some((r, now));
+            cx.notify();
+        }
+    }
+
+    /// A person's answer to the tab request on screen.
+    ///
+    /// **Reached only from the dialog's own buttons and its Enter and Esc**,
+    /// all of them a hand on this window. Nothing in `mcp.rs` or `ctl.rs` may
+    /// name this function, and `access::tests::no_agent_facing_surface_can_answer_an_ask`
+    /// keeps it so: a caller that could reach it could ask and answer itself.
+    /// Yes opens the tab where an adoption would, under UNFILED: the request
+    /// came from outside, and filing it into the branch on screen would put a
+    /// stranger's terminal inside somebody's project.
+    fn answer_tab_request(&mut self, open: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((r, _)) = self.tab_request.take() else {
+            return;
+        };
+        if open {
+            self.open_requested_tab(r, window, cx);
+        } else {
+            self.tab_request_quiet_until = Some(std::time::Instant::now() + TAB_REQUEST_QUIET);
+        }
+        cx.notify();
+    }
+
+    /// A tab request whose press was already made, in the desktop shell: it
+    /// opens without a question, because the person has answered it. The proof
+    /// is what makes that true, and only [`desktop_press::DesktopPress::of`]
+    /// can make one.
+    pub(crate) fn queue_tab_press(
+        &mut self,
+        r: ctl::TabRequestReq,
+        _press: desktop_press::DesktopPress,
+        cx: &mut Context<Self>,
+    ) {
+        self.pending_tab_presses.push(r);
+        cx.notify();
+    }
+
+    fn drain_pending_tab_presses(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        for r in std::mem::take(&mut self.pending_tab_presses) {
+            self.open_requested_tab(r, window, cx);
+        }
+    }
+
+    /// The tab a request asked for, agreed to: opened, then named as the
+    /// request named it. The same names a person would type into the tab's and
+    /// the pane's own boxes, so they rename and save the same way.
+    fn open_requested_tab(
+        &mut self,
+        r: ctl::TabRequestReq,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.adopt_pane(Some(r.cwd), r.run, Seat::Loose, window, cx);
+        let Some(tab) = self.tabs.get_mut(self.active) else {
+            return;
+        };
+        tab.name = r.tab;
+        let mut leaves = vec![];
+        tab.root.leaves(&mut leaves);
+        if let (Some(leaf), Some(name)) = (leaves.first(), r.pane) {
+            leaf.update(cx, |v, cx| {
+                v.name = Some(name);
+                cx.notify();
+            });
+        }
+        self.save(cx);
+        cx.notify();
+    }
+
+    /// The tab request's keys, in the capture phase: while it is up it owns
+    /// the keyboard, so nothing typed reaches a terminal behind it. Esc
+    /// dismisses. Enter opens, but only once the card has been on screen for
+    /// [`tab_request_armed`]'s delay, so a return already on its way to a shell
+    /// cannot answer a question that appeared under it.
+    fn tab_request_key(
+        &mut self,
+        ks: &gpui::Keystroke,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some((_, at)) = &self.tab_request else {
+            return false;
+        };
+        let m = &ks.modifiers;
+        match ks.key.as_str() {
+            "escape" => self.answer_tab_request(false, window, cx),
+            // Early, it is eaten: a return already on its way to a shell
+            // cannot answer a question that appeared under it.
+            "enter"
+                if !m.control
+                    && !m.alt
+                    && !m.shift
+                    && !m.platform
+                    && tab_request_armed(*at, std::time::Instant::now()) =>
+            {
+                self.answer_tab_request(true, window, cx)
+            }
+            _ => {}
+        }
+        true
+    }
+
     pub(crate) fn queue_adopt(&mut self, a: ctl::AdoptReq, cx: &mut Context<Self>) {
         self.pending_adopts.push(a);
         cx.notify();
@@ -10864,6 +11027,45 @@ impl Workspace {
             "no pane has a floating document open (an off-limits pane takes none from here)",
             |view, cx| view.scroll_float(dy, cx),
         )
+    }
+
+    /// A floating page's controls, hover marks and press and hover times, as
+    /// the pane's answer and one line of JSON. Measurements only: the page's
+    /// words never leave it.
+    pub(crate) fn doc_page(&mut self, cx: &mut Context<Self>) -> String {
+        let mut got = None;
+        let said = self.act_on_picked_pane(
+            cx,
+            |v| !v.agent_access.is_off_limits() && v.has_float(),
+            "no pane has a floating document open (an off-limits pane takes none from here)",
+            |view, cx| got = view.float_page_probe(cx),
+        );
+        match got {
+            Some(json) => format!("{said} {json}"),
+            None => said,
+        }
+    }
+
+    /// A press, or the pointer resting, at a point on a floating page, in its
+    /// own CSS pixels: what `doc page` lists, reached as a hand reaches it.
+    pub(crate) fn doc_input(
+        &mut self,
+        press: bool,
+        x: f32,
+        y: f32,
+        cx: &mut Context<Self>,
+    ) -> String {
+        let mut got = None;
+        let said = self.act_on_picked_pane(
+            cx,
+            |v| v.agent_access.takes_writes() && v.has_float(),
+            "no pane has a floating document open (an off-limits pane takes none from here)",
+            |view, cx| got = Some(view.float_page_input(press, x, y, cx)),
+        );
+        match got {
+            Some(Err(why)) => format!("err {why}"),
+            _ => said,
+        }
     }
 
     /// What an open brief shows of its notes — the floating square's, else a
@@ -11314,6 +11516,7 @@ impl Workspace {
             }
         }
         self.vitals_refreshing = false;
+        self.hand_down_cache(cx);
         if changed {
             self.hand_down_model_labels(cx);
             cx.notify();
@@ -11938,10 +12141,72 @@ impl Workspace {
                     )
             };
 
+            // ---- the reset countdown: the panel's headline -------------------
+            // Parker, 2026-11-30: "the time to reset is really what we want to
+            // focus on here." The bars and the pace are context; the clock is
+            // the answer. One big countdown for the ceiling closest to full —
+            // its reset is the one that frees the plan — always named, so it is
+            // plain which window the clock belongs to ("which one does this
+            // pertain to?"). The words around the time come from the
+            // language's own "resets in {duration}", split at the duration, so
+            // a language that puts the time first still reads in its order.
+            let headline = usage::headline_reset(&rec.limits, now, self.lang);
+            if let Some((hl, ref t)) = headline {
+                let (pre, post) = ui
+                    .use_resets_in
+                    .split_once("{duration}")
+                    .unwrap_or((ui.use_resets_in, ""));
+                let acc = th.accent;
+                let words = |w: &str| {
+                    div()
+                        .text_size(sk.text_px(9.5))
+                        .font_weight(gpui::FontWeight::BOLD)
+                        .text_color(th.text.alpha(0.7))
+                        .child(w.trim().to_string())
+                };
+                body = body.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_0p5()
+                        .px_3()
+                        .py_1p5()
+                        .rounded_md()
+                        .border_1()
+                        .border_color(acc.alpha(0.6))
+                        .bg(acc.alpha(0.12))
+                        .child(
+                            div()
+                                .text_size(sk.text_px(8.5))
+                                .text_color(th.text.alpha(0.6))
+                                .child(hl.label.clone()),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .flex_row()
+                                .items_baseline()
+                                .gap_2()
+                                .when(!pre.trim().is_empty(), |d| d.child(words(pre)))
+                                .child(
+                                    div()
+                                        .text_size(sk.text_px(24.))
+                                        .font_weight(gpui::FontWeight::EXTRA_BOLD)
+                                        .text_color(brighten(acc, 1.35))
+                                        .child(t.clone()),
+                                )
+                                .when(!post.trim().is_empty(), |d| d.child(words(post))),
+                        ),
+                );
+            }
+            let headline_t = headline.map(|(_, t)| t);
+
             let mut list = div().flex().flex_col().gap_1p5();
             for l in &rec.limits {
                 let col = pressure(l.percent);
+                // Said once, in the card above, when it is the same clock.
                 let resets = usage::until_in(&l.resets_at, now, self.lang)
+                    .filter(|t| Some(t) != headline_t.as_ref())
                     .map(|t| lang::fill(ui.use_resets_in, &[("duration", &t)]))
                     .unwrap_or_default();
                 list = list.child(
@@ -14077,7 +14342,40 @@ impl Workspace {
         confirm_btn: gpui::Div,
         cx: &mut Context<Self>,
     ) -> gpui::Div {
-        let danger = hsla(0., 0.72, 0.60, 1.);
+        Self::modal_panel(
+            sk,
+            th,
+            hsla(0., 0.72, 0.60, 1.),
+            (
+                "\u{26a0}",
+                crate::lang::current().strings().parts.ctl_warning,
+            ),
+            title,
+            body,
+            hint,
+            cancel_btn,
+            confirm_btn,
+            cx,
+        )
+    }
+
+    /// The chrome every modal question wears: a tinted banner with a glyph
+    /// and a title over a dark body, a line of text, a hint and two buttons.
+    /// [`Self::danger_panel`] is this in red with a warning sign; the tab
+    /// request is this in the theme's accent.
+    #[allow(clippy::too_many_arguments)]
+    fn modal_panel(
+        sk: &skin::Skin,
+        th: &theme::Theme,
+        danger: gpui::Hsla,
+        glyph: (&'static str, &'static str),
+        title: &str,
+        body: String,
+        hint: &str,
+        cancel_btn: gpui::Div,
+        confirm_btn: gpui::Div,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
         div()
             .w(px(400.))
             .rounded(sk.rad_raw(8.))
@@ -14104,10 +14402,11 @@ impl Workspace {
                     .flex_row()
                     .items_center()
                     .gap_2()
-                    .child(div().text_size(sk.text_px(18.)).child(sk.control(
-                        "\u{26a0}",
-                        crate::lang::current().strings().parts.ctl_warning,
-                    )))
+                    .child(
+                        div()
+                            .text_size(sk.text_px(18.))
+                            .child(sk.control(glyph.0, glyph.1)),
+                    )
                     .child(
                         div()
                             .text_size(sk.text_px(15.))
@@ -19194,17 +19493,18 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> gpui::Div {
         let (scale, detents) = Self::agents_scale(which);
-        let minutes = if which == 0 {
-            self.agents_prefs.rest_after_min()
-        } else {
-            self.agents_prefs.sleep_after_rest_min()
+        // For the third slider the number is a count of agents, not minutes.
+        let minutes = match which {
+            0 => self.agents_prefs.rest_after_min(),
+            2 => u32::try_from(self.agents_prefs.team_live_max()).unwrap_or(u32::MAX),
+            _ => self.agents_prefs.sleep_after_rest_min(),
         };
         let frac = scale.position_of(f64::from(minutes)) as f32;
         let store = self.agents_tracks[usize::from(which)].clone();
-        let id = if which == 0 {
-            "agents-rest-track"
-        } else {
-            "agents-sleep-track"
+        let id = match which {
+            0 => "agents-rest-track",
+            2 => "agents-team-track",
+            _ => "agents-sleep-track",
         };
         let track = div()
             .id(id)
@@ -19279,7 +19579,11 @@ impl Workspace {
                         div()
                             .font_weight(gpui::FontWeight::EXTRA_BOLD)
                             .text_color(th.accent)
-                            .child(SharedString::from(self.agents_minutes_label(minutes))),
+                            .child(SharedString::from(if which == 2 {
+                                minutes.to_string()
+                            } else {
+                                self.agents_minutes_label(minutes)
+                            })),
                     ),
             )
             .child(div().flex().flex_col().gap_0p5().child(track).child(ticks))
@@ -19842,7 +20146,8 @@ impl Workspace {
                     cx.listener(|ws, _: &MouseDownEvent, _w, cx| {
                         cx.stop_propagation();
                         ws.agents_prefs.rest = Some(!ws.agents_prefs.rest_on());
-                        agentcfg::save(&ws.agents_prefs);
+                        ws.agents_prefs =
+                            agentcfg::save_changed(&ws.agents_prefs, &[agentcfg::Answer::Rest]);
                         cx.notify();
                     }),
                 ),
@@ -19866,7 +20171,12 @@ impl Workspace {
                         if on {
                             ws.agents_prefs.rest = Some(true);
                         }
-                        agentcfg::save(&ws.agents_prefs);
+                        let changed: &[agentcfg::Answer] = if on {
+                            &[agentcfg::Answer::Sleep, agentcfg::Answer::Rest]
+                        } else {
+                            &[agentcfg::Answer::Sleep]
+                        };
+                        ws.agents_prefs = agentcfg::save_changed(&ws.agents_prefs, changed);
                         cx.notify();
                     }),
                 ),
@@ -19888,6 +20198,15 @@ impl Workspace {
                         .child(SharedString::from(format!("{} {why}", ui.ag_not_resting))),
                 )
             })
+            .child(section(ui.ag_team_hdr))
+            .child(
+                div()
+                    .px_2()
+                    .text_size(sk.text_px(8.5))
+                    .text_color(th.text.alpha(0.7))
+                    .child(SharedString::from(ui.ag_team_blurb.to_string())),
+            )
+            .child(self.agents_slider(2, Some(ui.ag_team_max), th, &sk, cx))
             .child(self.render_launch_defaults(th, cx))
             .child(section(ui.ag_more_hdr))
             .child(
@@ -20007,8 +20326,11 @@ impl Workspace {
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(|ws, _: &MouseDownEvent, _w, cx| {
-                        if ws.take_agents_drag().is_some() {
-                            agentcfg::save(&ws.agents_prefs);
+                        if let Some(which) = ws.take_agents_drag() {
+                            ws.agents_prefs = agentcfg::save_changed(
+                                &ws.agents_prefs,
+                                &[agentcfg::Answer::of_slider(which)],
+                            );
                         }
                         ws.agents_menu = false;
                         cx.notify();
@@ -21754,12 +22076,12 @@ impl Workspace {
     const CARD_MAX: f32 = 1.6;
     /// Window-x → 0..1 fraction along the dashboard card-size slider track.
     /// The track and the click thresholds of an Agents-page slider: 0 rest,
-    /// 1 sleep.
+    /// 1 sleep, 2 the count of agents orchestrators may have running.
     fn agents_scale(which: u8) -> (agentrest::Scale, &'static [agentrest::Detent]) {
-        if which == 0 {
-            (agentrest::REST_SCALE, agentrest::REST_DETENTS)
-        } else {
-            (agentrest::SLEEP_SCALE, agentrest::SLEEP_DETENTS)
+        match which {
+            0 => (agentrest::REST_SCALE, agentrest::REST_DETENTS),
+            2 => (agentrest::TEAM_SCALE, agentrest::TEAM_DETENTS),
+            _ => (agentrest::SLEEP_SCALE, agentrest::SLEEP_DETENTS),
         }
     }
 
@@ -21778,10 +22100,11 @@ impl Workspace {
 
     /// Set a threshold. Written to `agents.toml` when the press or drag ends.
     fn set_agents_minutes(&mut self, which: u8, minutes: u32) {
-        if which == 0 {
-            self.agents_prefs.rest_after_min = Some(minutes);
-        } else {
-            self.agents_prefs.sleep_after_rest_min = Some(minutes);
+        match which {
+            0 => self.agents_prefs.rest_after_min = Some(minutes),
+            // The third slider's number is a count of agents.
+            2 => self.agents_prefs.team_live_max = Some(minutes),
+            _ => self.agents_prefs.sleep_after_rest_min = Some(minutes),
         }
     }
 
@@ -22711,6 +23034,7 @@ impl Workspace {
             || self.renaming.is_some()
             || self.bar_rename.is_some()
             || self.confirm_close.is_some()
+            || self.tab_request.is_some()
             || self.confirm_delete.is_some()
             || self.bar_menu.is_some()
             || self.eng_table
@@ -24121,8 +24445,11 @@ impl Workspace {
                 || self.focus_sel_drag()
                 || self.drag_split().is_some())
         {
-            if self.take_agents_drag().is_some() {
-                agentcfg::save(&self.agents_prefs);
+            if let Some(which) = self.take_agents_drag() {
+                self.agents_prefs = agentcfg::save_changed(
+                    &self.agents_prefs,
+                    &[agentcfg::Answer::of_slider(which)],
+                );
             }
             self.scrubbing = false;
             self.take_wheel_drag();
@@ -24355,8 +24682,9 @@ impl Workspace {
             cx.notify();
             return;
         }
-        if self.take_agents_drag().is_some() {
-            agentcfg::save(&self.agents_prefs);
+        if let Some(which) = self.take_agents_drag() {
+            self.agents_prefs =
+                agentcfg::save_changed(&self.agents_prefs, &[agentcfg::Answer::of_slider(which)]);
             cx.notify();
             return;
         }
@@ -24917,14 +25245,23 @@ impl Workspace {
             }
         }
         let had = self.pane_count();
+        // Read before anything goes: the pane holding the keyboard, and which
+        // tabs are about to lose their last one.
+        let typing = self.focused_pane_tab(window, cx).map(|(_, id)| id);
+        let mut emptied: Vec<usize> = vec![];
         let tabs = std::mem::take(&mut self.tabs);
         self.tabs = tabs
             .into_iter()
-            .filter_map(|t| {
+            .enumerate()
+            .filter_map(|(i, t)| {
                 // rebuild around the live subtree but CARRY the tab's identity —
                 // name, colour overrides, and where it sits in the tree all
                 // survive a reap
-                t.root.reap(cx).map(|root| Tab {
+                let root = t.root.reap(cx);
+                if root.is_none() {
+                    emptied.push(i);
+                }
+                root.map(|root| Tab {
                     // A reap rebuilds the tab around its surviving panes and
                     // must carry every part of its identity across, this
                     // included: a task that loses a pane has not stopped being
@@ -24949,8 +25286,16 @@ impl Workspace {
             }
             // a reaped-away tab may have emptied a group
             self.prune_groups();
-            self.active = self.active.min(self.tabs.len() - 1);
-            self.focus_active(window, cx);
+            // A process ending is nobody's request to go anywhere, least of all
+            // when an agent ended it: the tab on screen stays the tab on screen,
+            // wherever it now sits in the list.
+            self.active = tree::active_after_removal(self.active, &emptied, self.tabs.len());
+            // And the keyboard moves only off a pane that is gone. Where nothing
+            // in a pane held it, a rename or a search did, and that is still
+            // being typed into; `plan_focus` covers the rest of this frame.
+            if typing.is_some_and(|id| self.pane_by_id(id).is_none()) {
+                self.focus_active(window, cx);
+            }
             // D: an auto-reap (a shell/agent exited) shrinks the live tree, but
             // we do NOT persist it here. Mark the session degraded so the 30s
             // checkpoint holds off — the rich on-disk session (with the now-dead
@@ -27806,15 +28151,25 @@ impl Workspace {
         let track = text.alpha(0.10);
         let rail_h = 4.0 * SLOT_RAIL_GROWTH * s;
         let tick_h = 3.0 * SLOT_RAIL_GROWTH * s;
-        // Tall enough for the mark, which is now the row's tallest thing.
-        let row_h = (SLOT_MARK_PT + 4.0) * s;
+        // Tall enough for the mark: the floor of every card's height.
+        let mark_row_h = (SLOT_MARK_PT + 4.0) * s;
         let mark_w = SLOT_MARK_PT;
-        let val_w = 30.0;
+        // Option M of the reset-timer workshop (Parker, 2026-11-30: "wins -
+        // build it"). Each card's lines are chip, rail, clock. The clock cell
+        // took the trailing percentage's place: the reset timer "is more
+        // important than the percentage spent because the spent percentage is
+        // obviously visible". It is wide enough for "6.2 days".
+        let clock_w = 52.0;
+        let chip_w = 14.0;
+        let week_h = 15.0 * s;
+        let sub_h = 9.0 * s;
+        let sess_h = 11.0 * s;
+        let line_gap = 2.0 * s;
 
         // What the rail itself gets, once the gutters, the mark and the value
         // cell have taken theirs. This is the number the degradation ladder is
         // resolved against, not the bar's own width.
-        let rail_w = (self.left_bar_w - mark_w - val_w - 22.0).max(8.0);
+        let rail_w = (self.left_bar_w - mark_w - clock_w - chip_w - 26.0).max(8.0);
         let remaining_mode = self.slot_remaining;
         // Under a pip skin both windows are COUNTED rather than estimated: the
         // long window as a row of tall pips, the short one as short pips, one
@@ -27878,6 +28233,8 @@ impl Workspace {
             .px(px(6.0 * s))
             .pb(px(5.0 * s));
 
+        // Rows are as tall as their lines, so the stack sums what it drew.
+        let mut total_h = 0.0f32;
         for (rec, row) in self.slot_records().zip(&rows) {
             let deg = slot::Degrade::resolve(self.left_bar_w, rail_w, row.session_ticks);
 
@@ -27969,22 +28326,41 @@ impl Workspace {
                     }
                 });
 
-            // The trailing cell: a percentage, an age, or an em dash. Never a
-            // zero standing in for a number nobody has — which is why every
-            // branch here comes from asking the reading what it is, and none
-            // of them ends in a default.
-            let (val, val_alpha) = if row.week.is_unknown() {
-                ("\u{2014}".to_string(), 0.40)
-            } else if let Some(age) = row.week.age() {
-                (age.to_string(), 0.45)
-            } else if let Some(shown) = if remaining_mode {
-                row.week.remaining()
+            // The clocks: each window's own reset, in the format a person
+            // plans with ("6.2 days", "14 hours", "8h 21m"). A window whose reset
+            // the vendor did not say, that has already rolled over, or that has
+            // no reading at all shows an em dash, never a zero, which would claim
+            // a refill is happening now.
+            let clock_of = |label: &str| {
+                rec.limits
+                    .iter()
+                    .find(|l| !label.is_empty() && l.label == label)
+                    .and_then(|l| usage::until_in(&l.resets_at, now, self.lang))
+            };
+            let week_clock = clock_of(&row.week_label);
+            let session_clock = clock_of(&row.session_label);
+            // A stale reading keeps its clock (a reset time does not go stale)
+            // but dims it with the rails, so the card reads as old at a glance.
+            let dim = if row.week.is_stale() { 0.55 } else { 1.0 };
+
+            // Model-scoped limits, such as "Fable Weekly": neither of the two
+            // windows the rails draw. Each becomes a thin bar under the week,
+            // named by its model (Parker: "it's the fable sub-element that makes
+            // me happy"). Its clock shows only when it resets at a different
+            // time from the week. A muted record has no extras: its limits are
+            // not readings.
+            let extras: Vec<(String, f32, Option<String>)> = if row.week.is_unknown() {
+                Vec::new()
             } else {
-                row.week.spent()
-            } {
-                (format!("{}%", (shown * 100.0).round() as i64), 0.62)
-            } else {
-                ("\u{2014}".to_string(), 0.40)
+                rec.limits
+                    .iter()
+                    .filter(|l| l.label != row.week_label && l.label != row.session_label)
+                    .map(|l| {
+                        let clock = usage::until_in(&l.resets_at, now, self.lang)
+                            .filter(|t| Some(t) != week_clock.as_ref());
+                        (slot::model_of(&l.label), l.percent, clock)
+                    })
+                    .collect()
             };
 
             // The mark is a shorthand for the vendor's own words, never a
@@ -28009,23 +28385,177 @@ impl Workspace {
                         label
                     };
                     let pct = |p: f32| ((p * 100.).round() as i64).to_string();
-                    out.push(match reading {
-                        slot::Reading::Unknown => {
-                            lang::fill(ui.slot_no_reading, &[("named", named)])
-                        }
-                        slot::Reading::Stale { spent, age } => lang::fill(
-                            ui.slot_spent_stale,
-                            &[("named", named), ("pct", &pct(*spent)), ("age", age)],
-                        ),
-                        slot::Reading::Fresh(p) => {
-                            lang::fill(ui.slot_spent, &[("named", named), ("pct", &pct(*p))])
-                        }
-                    });
+                    // The clock goes beside the spend (Parker, 2026-11-30): the
+                    // hover is where a person checks which window refills when.
+                    let resets = clock_of(label)
+                        .map(|t| {
+                            format!(
+                                " \u{b7} {}",
+                                lang::fill(ui.use_resets_in, &[("duration", &t)])
+                            )
+                        })
+                        .unwrap_or_default();
+                    out.push(
+                        match reading {
+                            slot::Reading::Unknown => {
+                                lang::fill(ui.slot_no_reading, &[("named", named)])
+                            }
+                            slot::Reading::Stale { spent, age } => lang::fill(
+                                ui.slot_spent_stale,
+                                &[("named", named), ("pct", &pct(*spent)), ("age", age)],
+                            ),
+                            slot::Reading::Fresh(p) => {
+                                lang::fill(ui.slot_spent, &[("named", named), ("pct", &pct(*p))])
+                            }
+                        } + &resets,
+                    );
                 }
                 out
             };
 
-            let mut line = div()
+            // The short window's line is drawn only when the subscription has
+            // one, or when the whole record is unknown (then its hatch is the
+            // honest picture). A live record that simply reports no five-hour
+            // window, as Claude does when idle, gets no line: Parker,
+            // 2026-11-30, on the empty chip and hatched bar it drew, "seems
+            // like it should go away as it isn't helpful".
+            let show_session = !row.session_label.is_empty() || row.week.is_unknown();
+            let lines_h = week_h
+                + extras.len() as f32 * (sub_h + line_gap)
+                + if show_session { line_gap + sess_h } else { 0.0 };
+            let row_h = mark_row_h.max(lines_h + 4.0 * s);
+            total_h += row_h + 6.0 * s;
+            let ui = self.lang.strings().ui;
+            let chip = |label: &str| {
+                let txt = slot::chip_window(label).map(|(n, days)| {
+                    if days && n == 7 {
+                        ui.slot_chip_week.to_string()
+                    } else {
+                        lang::fill(
+                            if days {
+                                ui.slot_chip_days
+                            } else {
+                                ui.slot_chip_hours
+                            },
+                            &[("n", &n.to_string())],
+                        )
+                    }
+                });
+                div()
+                    .flex_none()
+                    .w(px(chip_w * s))
+                    .h(px(9.0 * s))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(rad)
+                    .border(sk.box_border(1.))
+                    .border_color(text.alpha(0.28))
+                    .text_size(sk.text_px(4.5 * SLOT_RAIL_GROWTH * s))
+                    .text_color(text.alpha(0.62))
+                    .children(txt)
+            };
+            let clock = |t: Option<String>, size: f32, alpha: f32| {
+                div()
+                    .flex_none()
+                    .w(px(clock_w * s))
+                    .flex()
+                    .justify_end()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_size(sk.text_px(size * SLOT_RAIL_GROWTH * s))
+                    .font_weight(gpui::FontWeight::BOLD)
+                    .map(|d| sk.data(d))
+                    .text_color(text.alpha(if t.is_some() { alpha * dim } else { 0.40 }))
+                    .child(t.unwrap_or_else(|| "\u{2014}".to_string()))
+            };
+            let show_clocks = deg.show_pct;
+            let mut lines = div()
+                .flex_1()
+                .min_w(px(0.))
+                .flex()
+                .flex_col()
+                .gap(px(line_gap))
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .h(px(week_h))
+                        .gap(px(3.0 * s))
+                        .child(chip(&row.week_label))
+                        .child(div().flex_1().min_w(px(0.)).child(week))
+                        .when(show_clocks, |d| {
+                            d.child(clock(week_clock.clone(), 7.5, 0.95))
+                        }),
+                );
+            for (name, frac, t) in &extras {
+                let col = pressure(*frac).alpha(slot::intensity(*frac) * dim);
+                lines = lines.child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .h(px(sub_h))
+                        .gap(px(3.0 * s))
+                        .child(div().flex_none().w(px(chip_w * s)))
+                        .child(
+                            div()
+                                .flex_none()
+                                .max_w(px(28.0 * s))
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .text_size(sk.text_px(4.5 * SLOT_RAIL_GROWTH * s))
+                                .text_color(text.alpha(0.55))
+                                .child(name.clone()),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w(px(0.))
+                                .h(px(2.0 * SLOT_RAIL_GROWTH * s))
+                                .rounded(pill)
+                                .bg(track)
+                                .overflow_hidden()
+                                .child(
+                                    div()
+                                        .h_full()
+                                        .w(gpui::relative(if *frac > 0.0 {
+                                            frac.max(0.02)
+                                        } else {
+                                            0.0
+                                        }))
+                                        .rounded(pill)
+                                        .bg(col),
+                                ),
+                        )
+                        // A model limit that resets with the week has no clock of
+                        // its own: the cell stays, blank, so the bars still line
+                        // up. A dash here would say "reset unknown", which is
+                        // the opposite of what is known.
+                        .when(show_clocks, |d| match t {
+                            Some(_) => d.child(clock(t.clone(), 5.0, 0.7)),
+                            None => d.child(div().flex_none().w(px(clock_w * s))),
+                        }),
+                );
+            }
+            lines = lines.when(show_session, |l| {
+                l.child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .h(px(sess_h))
+                        .gap(px(3.0 * s))
+                        .child(chip(&row.session_label))
+                        .child(div().flex_1().min_w(px(0.)).child(session))
+                        .when(show_clocks, |d| {
+                            d.child(clock(session_clock.clone(), 5.5, 0.75))
+                        }),
+                )
+            });
+
+            let line = div()
                 .flex()
                 .flex_row()
                 .items_center()
@@ -28094,27 +28624,7 @@ impl Workspace {
                         })
                     },
                 )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w(px(0.))
-                        .flex()
-                        .flex_col()
-                        .gap(px(3.0 * s))
-                        .child(week)
-                        .child(session),
-                );
-            if deg.show_pct {
-                line = line.child(
-                    div()
-                        .flex_none()
-                        .w(px(val_w * s))
-                        .text_size(sk.text_px(8.5 * SLOT_RAIL_GROWTH * s))
-                        .map(|d| sk.data(d))
-                        .text_color(text.alpha(val_alpha))
-                        .child(val),
-                );
-            }
+                .child(lines);
             let acc = th.accent;
             let row_id = row.id.clone();
             stack = stack.child(
@@ -28156,7 +28666,7 @@ impl Workspace {
             // a pixel more, so a busy day cannot push it out of the bar. The
             // `6.0` is the stack's own gap between components, counted once
             // per row; the `5.0` is its bottom padding.
-            stack.h(px(rows.len() as f32 * (row_h + 6.0 * s) + 5.0 * s)),
+            stack.h(px(total_h + 5.0 * s)),
         )
     }
 
@@ -31737,6 +32247,150 @@ fn keep_from_doc_grade(bounds: Bounds<Pixels>, window: &Window) {
     ]);
 }
 
+/// How long a tab request must be on screen before Enter answers it: long
+/// enough that a return already on its way to a shell cannot open a tab
+/// the person never saw, short enough not to feel like a wait.
+const TAB_REQUEST_ARM: std::time::Duration = std::time::Duration::from_millis(600);
+
+/// How long a dismissed tab request keeps the window from taking another.
+const TAB_REQUEST_QUIET: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// Whether a tab request that appeared at `at` may be answered by Enter `now`.
+fn tab_request_armed(at: std::time::Instant, now: std::time::Instant) -> bool {
+    now.saturating_duration_since(at) >= TAB_REQUEST_ARM
+}
+
+/// The folder a tab request names, as a person reads it: home as `~`.
+fn tab_request_dir(cwd: &str) -> String {
+    match std::env::var("HOME") {
+        Ok(home) if !home.is_empty() && (cwd == home || cwd.starts_with(&format!("{home}/"))) => {
+            format!("~{}", &cwd[home.len()..])
+        }
+        _ => cwd.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tab_request_rules {
+    use super::*;
+
+    #[test]
+    fn enter_answers_only_once_the_card_has_been_seen() {
+        let at = std::time::Instant::now();
+        assert!(!tab_request_armed(at, at));
+        assert!(!tab_request_armed(
+            at,
+            at + std::time::Duration::from_millis(599)
+        ));
+        assert!(tab_request_armed(at, at + TAB_REQUEST_ARM));
+    }
+
+    #[test]
+    fn the_folder_is_read_with_home_as_a_tilde() {
+        let Ok(home) = std::env::var("HOME") else {
+            return;
+        };
+        assert_eq!(tab_request_dir(&format!("{home}/Work/x")), "~/Work/x");
+        assert_eq!(tab_request_dir(&home), "~");
+        assert_eq!(tab_request_dir("/srv/x"), "/srv/x");
+        // A sibling that merely starts with the same letters is not home.
+        assert_eq!(tab_request_dir(&format!("{home}2/x")), format!("{home}2/x"));
+    }
+
+    /// The whole promise on a real window: a request opens nothing when it
+    /// arrives, a second one never replaces what the person is reading, Esc
+    /// and an early Enter open nothing, and only an armed Enter opens a tab.
+    #[gpui::test]
+    fn a_tab_request_waits_for_a_press_and_is_never_swapped(cx: &mut gpui::TestAppContext) {
+        let _warp = crate::warp::WARP_SERIAL
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        cx.executor().allow_parking();
+        cx.update(|cx| {
+            theme::init_embedded(cx, theme::house_outer());
+            skin::init_embedded(cx);
+        });
+        let seed = session::PaneRestore {
+            program: Some(("/bin/sh".into(), vec!["-c".into(), "exec /bin/cat".into()])),
+            ..Default::default()
+        };
+        let window = {
+            let _fork = crate::testsync::forks_and_locks();
+            cx.open_window(size(px(1200.), px(1000.)), |w, cx| {
+                Workspace::build(true, true, Some(seed), None, w, cx)
+            })
+        };
+        let ws = window.root(cx).unwrap();
+        let vcx = gpui::VisualTestContext::from_window(window.into(), cx).into_mut();
+        let req = |cwd: &str| ctl::TabRequestReq {
+            from: Some("Folio".into()),
+            cwd: cwd.into(),
+            tab: Some("The band".into()),
+            pane: Some("Riverside Hall".into()),
+            ..Default::default()
+        };
+        let enter = gpui::Keystroke::parse("enter").unwrap();
+        let escape = gpui::Keystroke::parse("escape").unwrap();
+        let letter = gpui::Keystroke::parse("x").unwrap();
+        vcx.update(|w, cx| {
+            ws.update(cx, |ws, cx| {
+                let tabs = ws.tabs.len();
+                ws.queue_tab_request(req("/tmp"), cx);
+                ws.queue_tab_request(req("/etc"), cx);
+                assert_eq!(
+                    ws.tab_request.as_ref().map(|(r, _)| r.cwd.as_str()),
+                    Some("/tmp"),
+                    "a second request never replaces the one on screen"
+                );
+                assert_eq!(ws.tabs.len(), tabs, "arriving opens nothing");
+                // While it is up it owns every key, so typing reaches no shell.
+                assert!(ws.tab_request_key(&letter, w, cx));
+                assert!(ws.tab_request_key(&enter, w, cx), "an early Enter is eaten");
+                assert!(ws.tab_request.is_some(), "an early Enter does not answer");
+                assert_eq!(ws.tabs.len(), tabs);
+                assert!(ws.tab_request_key(&escape, w, cx));
+                assert!(ws.tab_request.is_none(), "Esc dismisses");
+                assert_eq!(ws.tabs.len(), tabs, "dismissing opens nothing");
+                assert!(
+                    !ws.tab_request_key(&enter, w, cx),
+                    "with nothing up, keys pass"
+                );
+                ws.queue_tab_request(req("/tmp"), cx);
+                assert!(
+                    ws.tab_request.is_none(),
+                    "straight after a dismissal the window takes no new request"
+                );
+
+                ws.tab_request_quiet_until = None;
+                ws.queue_tab_request(req("/tmp"), cx);
+                if let Some((_, at)) = ws.tab_request.as_mut() {
+                    *at -= TAB_REQUEST_ARM;
+                }
+                assert!(ws.tab_request_key(&enter, w, cx));
+                assert!(ws.tab_request.is_none());
+                assert_eq!(ws.tabs.len(), tabs + 1, "an armed Enter opens one tab");
+
+                // A press already made in the desktop shell opens at once, named,
+                // even in the quiet after a dismissal and behind a question that
+                // is still up, which stays as it was.
+                ws.queue_tab_request(req("/etc"), cx);
+                ws.tab_request_quiet_until = Some(std::time::Instant::now() + TAB_REQUEST_QUIET);
+                ws.queue_tab_press(req("/tmp"), desktop_press::DesktopPress::for_test(), cx);
+                ws.drain_pending_tab_presses(w, cx);
+                assert_eq!(ws.tabs.len(), tabs + 2, "a desktop press opens one tab");
+                assert!(ws.tab_request.is_some(), "and answers nothing else");
+                assert!(ws.pending_tab_presses.is_empty());
+                let opened = &ws.tabs[ws.active];
+                assert_eq!(opened.name.as_deref(), Some("The band"));
+                let mut leaves = vec![];
+                opened.root.leaves(&mut leaves);
+                assert_eq!(leaves.len(), 1);
+                assert_eq!(leaves[0].read(cx).name.as_deref(), Some("Riverside Hall"));
+            })
+        });
+    }
+}
+
 /// For a full-window click-catcher: the panels in it are what stands over the
 /// document, and the catcher itself draws nothing.
 fn keep_panels_from_doc_grade(panels: Vec<Bounds<Pixels>>, window: &mut Window, _cx: &mut App) {
@@ -33185,6 +33839,7 @@ impl Workspace {
 
     fn arm_feature_timers(&mut self, window: &Window, cx: &mut Context<Self>) {
         self.arm_agent_clocks(cx);
+        self.arm_keep_warm_timer(window, cx);
         if !self.prompt_timer && self.prompts.open().next().is_some() {
             self.prompt_timer = true;
             cx.spawn_in(window, async move |this, cx| loop {
@@ -33345,6 +34000,11 @@ impl Render for Workspace {
             // Window exists; defer so the tab build never runs mid-render.
             cx.defer_in(window, |ws, window, cx| ws.drain_pending_adopts(window, cx));
         }
+        if !self.pending_tab_presses.is_empty() {
+            cx.defer_in(window, |ws, window, cx| {
+                ws.drain_pending_tab_presses(window, cx)
+            });
+        }
         if !self.pending_pointer.is_empty() {
             cx.defer_in(window, |ws, window, cx| {
                 ws.drain_pending_pointer(window, cx)
@@ -33430,6 +34090,7 @@ impl Render for Workspace {
                 || self.dead_menu
                 || self.group_menu.is_some()
                 || self.confirm_close.is_some()
+                || self.tab_request.is_some()
                 || self.confirm_delete.is_some()
                 || self.bar_menu.is_some()
                 || self.help_open
@@ -39497,6 +40158,87 @@ impl Render for Workspace {
             )
         });
 
+        // ---- a tab somebody outside the window asked for. Drawn like the close
+        // dialog, in the theme's accent rather than danger red: nothing ends, and
+        // a person is being asked rather than warned.
+        let tab_request_overlay = self.tab_request.as_ref().map(|(r, _)| {
+            let ui = self.lang.strings().ui;
+            let from = r
+                .from
+                .clone()
+                .unwrap_or_else(|| ui.tabreq_from_unknown.to_string());
+            let dir = tab_request_dir(&r.cwd);
+            let body = match &r.run {
+                Some(run) => lang::fill(
+                    ui.tabreq_body_run,
+                    &[
+                        ("from", from.as_str()),
+                        ("dir", dir.as_str()),
+                        ("run", run.as_str()),
+                    ],
+                ),
+                None => lang::fill(
+                    ui.tabreq_body,
+                    &[("from", from.as_str()), ("dir", dir.as_str())],
+                ),
+            };
+            let tint = th.accent;
+            let open_btn = div()
+                .px_3()
+                .py_1()
+                .rounded(sk.radius())
+                .border(sk.box_border(1.))
+                .border_color(tint)
+                .bg(tint.alpha(0.22))
+                .text_color(white().alpha(0.96))
+                .text_size(sk.text_px(12.))
+                .font_weight(gpui::FontWeight::BOLD)
+                .cursor_pointer()
+                .hover(|s| s.bg(tint.alpha(0.4)))
+                .child(ui.tabreq_btn_open)
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|ws, _: &MouseDownEvent, window, cx| {
+                        cx.stop_propagation();
+                        ws.answer_tab_request(true, window, cx);
+                    }),
+                );
+            let dismiss_btn = Self::bezel_btn(&sk, ui.dlg_cancel, false).on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|ws, _: &MouseDownEvent, window, cx| {
+                    cx.stop_propagation();
+                    ws.answer_tab_request(false, window, cx);
+                }),
+            );
+            let panel = Self::modal_panel(
+                &sk,
+                &th,
+                tint,
+                ("+", crate::lang::current().strings().parts.ctl_add),
+                ui.tabreq_title,
+                body,
+                ui.tabreq_hint,
+                dismiss_btn,
+                open_btn,
+                cx,
+            );
+            div()
+                .absolute()
+                .inset_0()
+                .on_children_prepainted(keep_panels_from_doc_grade)
+                .bg(hsla(0., 0., 0., 0.62))
+                .flex()
+                .items_center()
+                .justify_center()
+                // A click outside the card does nothing: dismissing a question
+                // by accident is as wrong as answering it by accident.
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|_, _: &MouseDownEvent, _w, cx| cx.stop_propagation()),
+                )
+                .child(panel)
+        });
+
         // ---- deleting a branch: the same promise the close dialog makes, with
         // the one difference that matters — this one is reversible, and says so,
         // because a warning that overstates what it is about to do trains people
@@ -41747,6 +42489,12 @@ impl Render for Workspace {
             // when the pane it reads does not hold the keyboard, and otherwise by
             // that pane, which has to hear the Esc (`escape_closes_the_reader`).
             .capture_key_down(cx.listener(|ws, ev: &KeyDownEvent, window, cx| {
+                // A tab request is a question from outside the window, and it
+                // owns the keyboard ahead of everything else while it is up.
+                if ws.tab_request_key(&ev.keystroke, window, cx) {
+                    cx.stop_propagation();
+                    return;
+                }
                 if ws.hotkey_capture_key(&ev.keystroke, cx) {
                     cx.stop_propagation();
                     return;
@@ -41960,7 +42708,11 @@ impl Render for Workspace {
                     .children(self.render_paint_outer(cx))
                     // a tube going dark rides over everything: it is drawn on
                     // space that no longer belongs to any pane
-                    .children(shutdown_ghosts),
+                    .children(shutdown_ghosts)
+                    // A tab request is drawn last of all because its keys are
+                    // read first of all (the head of the capture chain): what
+                    // owns the keyboard must be what is on top.
+                    .children(tab_request_overlay),
             );
         if BADGES_MOVING.swap(false, std::sync::atomic::Ordering::Relaxed) && !self.badge_timer {
             self.badge_timer = true;
@@ -42711,6 +43463,118 @@ mod tests {
             !screen.contains("mark"),
             "the sheet let typing through:\n{screen}"
         );
+    }
+
+    /// A pane that ends in the background moves nobody. Parker, 2026-11-25:
+    /// "I keep getting switched to different panes while I'm trying to do
+    /// work"; an agent was ending finished panes in tabs above his, and each
+    /// one slid the window along a tab, because the active index was clamped
+    /// to the shorter list and never shifted.
+    #[gpui::test]
+    fn a_pane_ending_in_another_tab_moves_neither_the_tab_nor_the_keyboard(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let _warp = crate::warp::WARP_SERIAL
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        cx.executor().allow_parking();
+        cx.update(|cx| {
+            theme::init_embedded(cx, theme::house_outer());
+            skin::init_embedded(cx);
+        });
+        let seed = session::PaneRestore {
+            program: Some(("/bin/sh".into(), vec!["-c".into(), "exec /bin/cat".into()])),
+            ..Default::default()
+        };
+        let window = {
+            let _fork = crate::testsync::forks_and_locks();
+            cx.open_window(size(px(968.), px(800.)), |w, cx| {
+                Workspace::build(true, true, Some(seed), None, w, cx)
+            })
+        };
+        let ws = window.root(cx).unwrap();
+        let cx = gpui::VisualTestContext::from_window(window.into(), cx).into_mut();
+        {
+            let _fork = crate::testsync::forks_and_locks();
+            cx.update(|w, cx| {
+                ws.update(cx, |ws, cx| {
+                    for _ in 0..4 {
+                        ws.new_tab_in(tree::Place::default(), Naming::Quiet, w, cx);
+                    }
+                })
+            });
+        }
+        let panes = ws.read_with(cx, |ws, _| ws.every_view());
+        let stops: Vec<_> = panes
+            .iter()
+            .map(|p| p.read_with(cx, |v, _| v.fixture_shutdown()))
+            .collect();
+        cx.on_quit(move || stops.into_iter().for_each(|s| s()));
+        let draw = |cx: &mut gpui::VisualTestContext| {
+            cx.run_until_parked();
+            cx.update(|w, cx| {
+                w.refresh();
+                w.draw(cx).clear();
+            });
+            cx.run_until_parked();
+        };
+        assert_eq!(panes.len(), 5, "one pane to a tab");
+        let mine = panes[2].clone();
+        let shown = |cx: &mut gpui::VisualTestContext| {
+            ws.read_with(cx, |ws, _| {
+                let mut leaves = vec![];
+                ws.tabs[ws.active].root.leaves(&mut leaves);
+                leaves[0].clone()
+            })
+        };
+        cx.update(|w, cx| ws.update(cx, |ws, cx| ws.activate_tab(2, w, cx)));
+        draw(cx);
+        assert!(cx.update(|w, cx| mine.focus_handle(cx).is_focused(w)));
+
+        // A tab before this one ends, then a tab after it.
+        for ended in [0, 4] {
+            panes[ended].update(cx, |v, cx| v.mark_ended(cx));
+            draw(cx);
+            assert!(shown(cx) == mine, "pane {ended} ending changed the tab");
+            assert!(
+                cx.update(|w, cx| mine.focus_handle(cx).is_focused(w)),
+                "pane {ended} ending moved the keyboard"
+            );
+        }
+        assert_eq!(
+            ws.read_with(cx, |ws, _| ws.tabs.len()),
+            3,
+            "both were reaped"
+        );
+
+        // Something that is not a pane holds the keyboard, and keeps it.
+        cx.update(|w, cx| {
+            ws.update(cx, |ws, cx| {
+                let at = ws.active;
+                ws.start_tab_rename(at, w, cx)
+            })
+        });
+        draw(cx);
+        let held = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|w, cx| ws.read(cx).focus_handle.is_focused(w))
+        };
+        assert!(held(cx), "the rename box has the keyboard");
+        panes[3].update(cx, |v, cx| v.mark_ended(cx));
+        draw(cx);
+        assert!(
+            held(cx),
+            "a pane ending elsewhere took it from the rename box"
+        );
+        ws.update(cx, |ws, cx| ws.commit_rename(cx));
+        draw(cx);
+
+        // The control: the pane being typed in ends, and the keyboard lands in
+        // what is left, because there is nowhere else for it to be.
+        assert_eq!(ws.read_with(cx, |ws, _| ws.tabs.len()), 2);
+        mine.update(cx, |v, cx| v.mark_ended(cx));
+        draw(cx);
+        assert!(shown(cx) == panes[1]);
+        assert!(cx.update(|w, cx| panes[1].focus_handle(cx).is_focused(w)));
     }
 
     /// One keystroke reaches a tab: Alt+N by place in the spine's order and
@@ -48677,7 +49541,11 @@ mod tests {
     fn the_sockets_bench_verbs_never_pick_an_off_limits_pane() {
         // Reading verbs skip an off-limits pane; every verb that types,
         // clicks, chooses or changes a document also skips a read-only one.
-        let reads = ["pub(crate) fn bench_probe(", "pub(crate) fn doc_notes("];
+        let reads = [
+            "pub(crate) fn bench_probe(",
+            "pub(crate) fn doc_notes(",
+            "pub(crate) fn doc_page(",
+        ];
         let writes = [
             "pub(crate) fn bench_say(",
             "pub(crate) fn bench_type(",
@@ -48686,6 +49554,7 @@ mod tests {
             "fn drain_pending_pointer(",
             "pub(crate) fn doc_here(",
             "pub(crate) fn doc_scroll(",
+            "pub(crate) fn doc_input(",
             "pub(crate) fn doc_note(",
             "pub(crate) fn doc_close(",
             "pub(crate) fn doc_beside(",

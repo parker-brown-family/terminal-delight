@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="en"><head><title>Shipped; the cutover needs a host restart, which would stop every agent</title><!-- briefing: {"id": "html-press-through-shipped", "purpose": "decision", "derives_from": ["07-quiet-bar.html"]} --><!--BRIEF:head-->
+<style>
+/* This brief's own figures and notes. The house look arrives through BRIEF:head, and it
+   already sizes a drawing: figure svg { display: block; width: 100%; height: auto }. Scope any
+   SVG rule of your own to figure svg; a bare svg { } also resizes the page's own controls. */
+.small{font-size:13px;color:var(--dim)}
+figure svg .tb{font:600 14px var(--sans);fill:var(--fgb)}
+figure svg .m{font:12px var(--mono);fill:var(--fgb)}
+</style></head><body>
+<!--brief-content-->
+<header class="top"><div class="wrap"><div class="last-time-strip" id="last-time" data-brief-anchor="last-time"><button class="last-time" type="button" data-dlg="d-last-time"><b>Last time</b> "ship it and cut over … will the cutover disrupt [comp-manager]?": shipped; the cutover would, so it waits for you</button></div>
+<dialog id="d-last-time"><div class="dlg-head"><h3>Last time</h3><button class="x" type="button" data-close aria-label="Close">✕</button></div><div class="dlg-body"><table><thead><tr><th>Where</th><th>You said</th><th>What came of it</th></tr></thead><tbody>
+<tr><td>Outside the notes</td><td>"Great ship it and cut over! we have /td-spy comp-manager running GPU jobs around the HALO post training comp - will the cutover disrupttaha ? if no - then full cutover with all the most recent TD work merged in"</td><td>Shipped and merged. The cutover needs a session host restart, which would end both comp-manager agents, so I stopped there: <a href="#sec-cutover">the cutover</a>.</td></tr>
+<tr><td>Outside the notes</td><td>"then cleanup all the TD building from the past week cluttering disk space"</td><td>The week's finished builds are deleted; 5 GiB came back, not 28: <a href="#sec-disk">the disk</a>.</td></tr>
+</tbody></table></div></dialog>
+<div class="eyebrow">Terminal Delight · document reader · shipped · cutover waiting</div><div class="opening" id="top" data-brief-anchor="top"><h1>Shipped; the cutover needs a host restart, which would stop every agent</h1> <p class="lede">The picks, hover cards and quiet bar are merged into dev/0.5.6. The Nebius GPU jobs would survive a cutover. The two comp-manager agents would not: the new builds speak a different protocol to the session host than yours, so moving onto them means restarting the host, and that ends every agent in every pane.</p></div><nav class="sections"></nav></div></header>
+<main class="wrap">
+<section class="pane"><h2 id="sec-cutover" data-brief-anchor="sec-cutover"><span class="n">01</span> Why the cutover is a host restart this time</h2>
+<figure id="fig-wire" data-brief-anchor="fig-wire"><span class="lbl">01 · What each build speaks to the session host, read from each binary's build info</span>
+<svg viewBox="0 0 900 210" role="img" aria-label="The session host a47eabf8 and your window 54a04905 share protocol 6a41b933. Every dev/0.5.6 build since ca0ca364, including the merged e6a379bf, speaks 7b443117, so a new window could not attach to the running host.">
+<rect x="10" y="20" width="250" height="70" rx="10" style="fill:#6ea8fe;fill-opacity:.15;stroke:#6ea8fe"/><text class="tb" x="26" y="46">Session host · a47eabf8</text><text class="m" x="26" y="70">owns every pane · up 23 days</text>
+<rect x="10" y="110" width="250" height="70" rx="10" style="fill:#6ea8fe;fill-opacity:.15;stroke:#6ea8fe"/><text class="tb" x="26" y="136">Your window · 54a04905</text><text class="m" x="26" y="160">protocol 6a41b933</text>
+<text class="m" x="270" y="104">protocol 6a41b933 · match</text>
+<rect x="560" y="60" width="330" height="80" rx="10" style="fill:#e05555;fill-opacity:.12;stroke:#e05555"/><text class="tb" x="576" y="88">dev/0.5.6 · e6a379bf and since ca0ca364</text><text class="m" x="576" y="112">protocol 7b443117 · cannot attach to</text><text class="m" x="576" y="128">the running host</text>
+<path d="M260 140 H560" style="stroke:#e05555;stroke-dasharray:6 5;fill:none"/></svg>
+<figcaption><b>A window swap can't cross a protocol change, so this cutover needs the host restarted.</b></figcaption>
+<p class="small">Read with <code>--build-info</code> on each installed binary and on this branch's release build. The protocol change came in before this work: the follower has held at "waits for a restart you choose" since ca0ca364 on 10 December. This branch doesn't change it.</p></figure>
+<p>What a host restart would do, read from the processes:</p>
+<ul>
+<li><b>The Nebius GPU jobs: untouched.</b> They run in the cloud, and nothing on this machine connects to them: no ssh, rsync or cluster tool is running.</li>
+<li><b>Both comp-manager agents: stopped, then brought back from their resume lines.</b> Their panes hold only Claude and its helper servers. One reads as resting and one as done, so neither looks mid-turn right now.</li>
+<li><b>Every other agent, this one included,</b> the same.</li>
+</ul></section>
+
+<section class="pane"><h2 id="sec-shipped" data-brief-anchor="sec-shipped"><span class="n">02</span> What shipped</h2>
+<p>Pull request 1569, merged into dev/0.5.6: hover cards photographed ahead, the first press not waiting for a page, ticks and lists that answer, choice-card picks and pick-backs drawn from memory, and the quiet notes bar. CI on the branch was green before it landed. The follower built, tested and installed the merged head as <code>td-e6a379bf-wave</code>, a clean release build, and is holding it for the restart; your window was not touched.</p></section>
+
+<section class="pane"><h2 id="sec-disk" data-brief-anchor="sec-disk"><span class="n">03</span> The disk: 5 GiB back, and why not more</h2>
+<p>Deleted, after the in-use, link and socket checks passed: this work's build folder (16 GB), the earlier choice-card build folder (13 GB), and six unused installed builds from this week. Free space went from 188 to 193 GiB. Most of those blocks are shared with the follower's warm build cache (27 GB), so they stay until that goes.</p>
+<p>Still there, and yours to call: <b>17.1 GiB</b> in 575 older Terminal Delight scratch folders and worktrees, last changed before 4 December, and 1.1 GiB in 11 older installed builds, none running. File sizes; what deleting them frees will be less.</p></section>
+
+<section class="pane"><h2 id="sec-decide" data-brief-anchor="sec-decide"><span class="n">04</span> When does the host restart?</h2>
+<div class="grill">
+  <div class="ask choice" id="q-restart" data-brief-anchor="q-restart">
+    <h3>1 · When do we restart the session host onto the new build?</h3>
+    <div class="options">
+      <div class="option" data-rec>
+        <h4>When comp-manager is between jobs</h4>
+        <p class="meta">you pick the moment · every agent resumes after</p>
+        <p>Check the Nebius pane has nothing in flight, then restart. The GPU jobs carry on either way.</p>
+        <ul class="stats">
+          <li style="--v:1"><span>GPU jobs</span><b>untouched</b></li>
+          <li style="--v:.8"><span>Agents</span><b>resume after</b></li>
+          <li style="--v:.6"><span>Wait</span><b>your call</b></li>
+        </ul>
+      </div>
+      <div class="option">
+        <h4>Now</h4>
+        <p class="meta">every agent stops now, this one too</p>
+        <p>The new reader is live straight away; any agent mid-turn loses that turn.</p>
+        <ul class="stats">
+          <li style="--v:1"><span>GPU jobs</span><b>untouched</b></li>
+          <li style="--v:.4"><span>Agents</span><b>cut mid-turn</b></li>
+          <li style="--v:1"><span>Wait</span><b>none</b></li>
+        </ul>
+      </div>
+      <div class="option">
+        <h4>Not yet</h4>
+        <p class="meta">keep running 54a04905</p>
+        <p>The demo on workspace 9 stays up to try the new reader.</p>
+        <ul class="stats">
+          <li style="--v:1"><span>GPU jobs</span><b>untouched</b></li>
+          <li style="--v:1"><span>Agents</span><b>untouched</b></li>
+          <li style="--v:.2"><span>New reader</span><b>demo only</b></li>
+        </ul>
+      </div>
+    </div>
+  </div>
+</div></section>
+<footer><p>Primary artifact: this brief. Supporting: <a href="https://github.com/parker-brown-family/terminal-delight/pull/1569">pull request 1569</a>, <a href="07-quiet-bar.html">the quiet-bar brief</a>.</p></footer></main>
+<script type="application/json" id="brief-names">[]</script>
+<!--/brief-content-->
+<!--BRIEF:notes--></body></html>

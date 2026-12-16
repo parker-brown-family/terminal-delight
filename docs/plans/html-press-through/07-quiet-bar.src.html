@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en"><head><title>The notes bar stays still when a pick is saved</title><!-- briefing: {"id": "html-press-through-quiet-bar", "purpose": "summary", "derives_from": ["06-from-memory.html"]} --><!--BRIEF:head-->
+<style>
+/* This brief's own figures and notes. The house look arrives through BRIEF:head, and it
+   already sizes a drawing: figure svg { display: block; width: 100%; height: auto }. Scope any
+   SVG rule of your own to figure svg; a bare svg { } also resizes the page's own controls. */
+.small{font-size:13px;color:var(--dim)}
+figure svg .t{font:13px var(--sans);fill:var(--fg)}
+figure svg .m{font:12px var(--mono);fill:var(--fgb)}
+</style></head><body>
+<!--brief-content-->
+<header class="top"><div class="wrap"><div class="last-time-strip" id="last-time" data-brief-anchor="last-time"><button class="last-time" type="button" data-dlg="d-last-time"><b>Last time</b> "saved into html" made the bar jump and was too fast to read: a save that works now says nothing</button></div>
+<dialog id="d-last-time"><div class="dlg-head"><h3>Last time</h3><button class="x" type="button" data-close aria-label="Close">✕</button></div><div class="dlg-body"><table><thead><tr><th>Where</th><th>You said</th><th>What came of it</th></tr></thead><tbody>
+<tr><td>Outside the notes, with a screenshot of the bar</td><td>"the saved into html note is not sueful and causes an important persisten element ot jump around … the element being highlighted should be enough … it is too fast to read"</td><td>Nothing, not a banner: a save that works draws no line on the bar. <a href="#sec-bar">The bar</a>.</td></tr>
+</tbody></table></div></dialog>
+<div class="eyebrow">Terminal Delight · document reader · notes bar · not merged yet</div><div class="opening" id="top" data-brief-anchor="top"><h1>The notes bar stays still when a pick is saved</h1> <p class="lede">A pick, a concur or a note that saves fine no longer flashes "saved into … · reading it back…" on the bar. The picked card is the answer. Only a save that fails still speaks, because that one you need to read.</p></div><nav class="sections"></nav></div></header>
+<main class="wrap">
+<section class="pane"><h2 id="sec-bar" data-brief-anchor="sec-bar"><span class="n">01</span> The bar, before and now</h2>
+<figure id="fig-bar" data-brief-anchor="fig-bar"><span class="lbl">01 · The notes bar during a pick's save, before and now</span>
+<svg viewBox="0 0 900 200" role="img" aria-label="Before: the bar grew a second row reading saved into options-playground.html, reading it back, then shrank. Now: one row with the counts and copy map, the same before, during and after the save.">
+<text class="m" x="0" y="20">before</text>
+<rect x="0" y="30" width="600" height="64" rx="6" style="fill:#000;fill-opacity:.55;stroke:#8a8f98"/>
+<text class="t" x="16" y="54">1 note · 0 concurs</text><rect x="170" y="40" width="110" height="22" rx="3" style="fill:none;stroke:#8a8f98"/><text class="m" x="182" y="55">copy map</text>
+<text class="m" x="16" y="82">saved into options-playground.html · reading it back…</text>
+<text class="m" x="620" y="66">a second row, for about 0.1 s,</text><text class="m" x="620" y="82">then gone: the bar jumps twice</text>
+<text class="m" x="0" y="122">now</text>
+<rect x="0" y="132" width="600" height="38" rx="6" style="fill:#000;fill-opacity:.55;stroke:#7fd19b"/>
+<text class="t" x="16" y="156">1 note · 0 concurs</text><rect x="170" y="142" width="110" height="22" rx="3" style="fill:none;stroke:#8a8f98"/><text class="m" x="182" y="157">copy map</text>
+<text class="m" x="620" y="156">one row, before, during and after</text></svg>
+<figcaption><b>A save that works leaves the bar exactly as it was; the count changes, nothing else.</b></figcaption>
+<p class="small">Drawn from your screenshot and the code that draws the bar (<code>NotesLayer::on_bar</code> in <code>notes_ui.rs</code>), not photographed. The words are the real strings.</p></figure></section>
+
+<section class="pane"><h2 id="sec-still" data-brief-anchor="sec-still"><span class="n">02</span> What still shows, and why</h2>
+<ul>
+<li><b>A save that failed, or that did not read back as written:</b> still drawn, because the pick on screen would then be wrong.</li>
+<li><b>Sending the notes to an agent:</b> unchanged.</li>
+<li><b>Agents and the CLI</b> still read "saved into … ✓" in the notes report, so nothing that checks a save loses it.</li>
+</ul>
+<p>A new test, <code>a_save_that_works_draws_nothing_on_the_bar</code>, walks a save through each step. Clippy and format are clean; 703 reader, pane and notes tests passed, and the 36 notes tests again with the new one. Workspace 9 runs this build with the playground open.</p></section>
+<footer><p>Primary artifact: this brief. Supporting: <a href="06-from-memory.html">the picks brief</a>, with the open merge question.</p></footer></main>
+<script type="application/json" id="brief-names">[]</script>
+<!--/brief-content-->
+<!--BRIEF:notes--></body></html>

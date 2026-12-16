@@ -617,7 +617,63 @@ pub struct NoteRef<'a> {
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct NoteMap(pub Obj);
 
+/// The option name in a notes.js pick. Its single-line match leaves ordinary
+/// comments (including multiline ones starting with "Picked: ") alone.
+fn picked_name(text: &str) -> Option<&str> {
+    let value = text
+        .trim_matches(|c: char| c == '\u{feff}' || (c.is_whitespace() && c != '\u{85}'))
+        .strip_prefix("Picked: ")?;
+    if value.is_empty() || value.contains(['\r', '\n', '\u{2028}', '\u{2029}']) {
+        return None;
+    }
+    Some(
+        value
+            .strip_suffix(" (recommended)")
+            .filter(|s| !s.is_empty())
+            .unwrap_or(value),
+    )
+}
+
+fn pick_in_note(note: &Json) -> Option<&str> {
+    let Json::Obj(obj) = note else { return None };
+    let Json::Str(text) = obj.get("text")? else {
+        return None;
+    };
+    picked_name(text)
+}
+
 impl NoteMap {
+    /// Only the newest pick on each anchor changes what the browser paints.
+    pub fn picks(&self) -> std::collections::BTreeMap<&str, &str> {
+        self.0
+            .iter()
+            .filter_map(|(nid, value)| {
+                let Json::Arr(list) = value else { return None };
+                Some((nid, list.iter().rev().find_map(pick_in_note)?))
+            })
+            .collect()
+    }
+
+    pub fn pick_hash(&self) -> Option<u64> {
+        let picks = self.picks();
+        (!picks.is_empty()).then(|| {
+            super::engine::fnv64(&serde_json::to_vec(&picks).expect("string map serializes"))
+        })
+    }
+
+    fn append(&mut self, nid: &str, title: &str, text: &str, ts: &str) {
+        let mut note = Obj::default();
+        note.insert("text".into(), Json::Str(text.to_string()));
+        note.insert("title".into(), Json::Str(title.to_string()));
+        note.insert("ts".into(), Json::Str(ts.to_string()));
+        if !matches!(self.0.get(nid), Some(Json::Arr(_))) {
+            self.0.insert(nid.to_string(), Json::Arr(Vec::new()));
+        }
+        if let Some(Json::Arr(list)) = self.0.get_mut(nid) {
+            list.push(Json::Obj(note));
+        }
+    }
+
     /// The notes on one anchor, oldest first.
     pub fn on(&self, nid: &str) -> Vec<NoteRef<'_>> {
         let Some(Json::Arr(list)) = self.0.get(nid) else {
@@ -1155,6 +1211,13 @@ pub enum NoteEdit {
         text: String,
         ts: String,
     },
+    /// Replace all pick notes on this anchor in the freshly read file.
+    SetPick {
+        nid: String,
+        title: String,
+        text: Option<String>,
+        ts: String,
+    },
     /// Found by its words (and its time, when given), not its position:
     /// another writer may have put notes ahead of it since.
     Delete {
@@ -1321,15 +1384,25 @@ pub fn apply(
                 if !known.contains(&nid.as_str()) {
                     return Err(Refusal::AnchorGone(nid.clone()));
                 }
-                let mut note = Obj::default();
-                note.insert("text".into(), Json::Str(text.clone()));
-                note.insert("title".into(), Json::Str(title.clone()));
-                note.insert("ts".into(), Json::Str(ts.clone()));
-                if !matches!(notes.0.get(nid), Some(Json::Arr(_))) {
-                    notes.0.insert(nid.clone(), Json::Arr(Vec::new()));
+                notes.append(nid, title, text, ts);
+            }
+            NoteEdit::SetPick {
+                nid,
+                title,
+                text,
+                ts,
+            } => {
+                if !known.contains(&nid.as_str()) {
+                    return Err(Refusal::AnchorGone(nid.clone()));
                 }
                 if let Some(Json::Arr(list)) = notes.0.get_mut(nid) {
-                    list.push(Json::Obj(note));
+                    list.retain(|n| pick_in_note(n).is_none());
+                    if list.is_empty() {
+                        notes.0.remove(nid);
+                    }
+                }
+                if let Some(text) = text {
+                    notes.append(nid, title, text, ts);
                 }
             }
             NoteEdit::Delete { nid, text, ts } => {
@@ -1641,8 +1714,7 @@ pub fn confirm(plan: &WritePlan, shown: &[super::engine::Anchor]) -> Result<(), 
 /// The byte ranges a notes write can change: the notes island's open tag and
 /// text, the whole concurs island, and the last mirror after the notes
 /// island. Sorted, never overlapping.
-pub fn notes_regions(bytes: &[u8]) -> Vec<Range<usize>> {
-    let r = find_regions(bytes);
+fn notes_regions(bytes: &[u8], r: &Regions) -> Vec<Range<usize>> {
     let mut out = Vec::new();
     if let Some(i) = r.notes {
         out.push(i.tag_start..i.end);
@@ -1668,12 +1740,9 @@ pub fn notes_regions(bytes: &[u8]) -> Vec<Range<usize>> {
     merged
 }
 
-/// Every byte of the file outside [`notes_regions`], in order: what a page
-/// is laid out from, as far as notes are concerned. A save changes only
-/// what this leaves out, so a saved note keeps the render — which is least-
-/// confident decision 2, notes are data, not layout, and is measured.
-pub fn outside_notes(bytes: &[u8]) -> impl Iterator<Item = &[u8]> {
-    let masks = notes_regions(bytes);
+/// The authored bytes of the brief in file order. A notes write preserves these bytes.
+pub fn outside_notes<'a>(bytes: &'a [u8], regions: &Regions) -> impl Iterator<Item = &'a [u8]> {
+    let masks = notes_regions(bytes, regions);
     let mut at = 0;
     let mut pieces = Vec::with_capacity(masks.len() + 1);
     for m in masks {
@@ -3304,6 +3373,7 @@ mod tests {
                 dialog: None,
                 rect: None,
                 button: None,
+                choices: None,
                 concur_zone: if a.concurrable { zone } else { None },
                 has_note: Some(!plan.notes.on(&a.nid).is_empty()),
                 has_concur: Some(plan.concurs.as_ref().unwrap().has(&a.nid)),

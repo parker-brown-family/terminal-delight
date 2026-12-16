@@ -711,6 +711,14 @@ mod tests {
                 "answer_copy",
                 "start_copy",
                 "grant_bypass",
+                // A tab request is asked over ctl and answered only in the
+                // window; a socket that could name the answer could say yes.
+                "answer_tab_request",
+                "tab_request_key",
+                // The way past the question needs a proof that only
+                // `DesktopPress::of` makes; these would be ways round it.
+                "open_requested_tab",
+                "pending_tab_presses",
             ] {
                 assert!(
                     !code.contains(forbidden),

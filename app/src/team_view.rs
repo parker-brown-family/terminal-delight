@@ -154,6 +154,10 @@ impl Workspace {
             promoted: seat.is_some_and(|s| self.team.orchestrators.contains(&s)),
             is_member: seat.is_some_and(|s| self.team.teams.is_member(s)),
             live: self.team_live(cx) + queued,
+            // Read from the file on every request, so the count a person
+            // set a moment ago on the Agents page, in any window, is the
+            // one that decides.
+            limit: crate::agentcfg::load().team_live_max(),
         };
         if let Err(why) = team::decide(&asker, spec.members.len()) {
             eprintln!(
@@ -487,6 +491,33 @@ mod tests {
         lead.update(cx, |_, cx| cx.emit(pane::PromoteOrchestrator(false)));
         cx.run_until_parked();
         ws.update(cx, |ws, _| assert!(ws.team.orchestrators.is_empty()));
+    }
+
+    /// What the menu's row grants reaches the snapshot an agent's
+    /// `floor_position` is answered from, so the agent can read its own
+    /// promotion without calling start_team to find out (issue 1539).
+    #[gpui::test]
+    fn a_promotion_reaches_the_snapshot_agents_read(cx: &mut gpui::TestAppContext) {
+        let _warp = crate::warp::WARP_SERIAL
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let (ws, cx) = window(cx);
+        let lead = ws.update(cx, |ws, cx| leaf_of(ws, SeatId(100), cx));
+        let promoted = |ws: &Entity<Workspace>, cx: &mut gpui::VisualTestContext| {
+            ws.update(cx, |ws, cx| {
+                crate::mcp_transport::snapshot_of(ws, cx).promoted
+            })
+        };
+        assert!(promoted(&ws, cx).is_empty());
+        lead.update(cx, |_, cx| cx.emit(pane::PromoteOrchestrator(true)));
+        cx.run_until_parked();
+        assert_eq!(
+            promoted(&ws, cx).into_iter().collect::<Vec<_>>(),
+            vec![SeatId(100)]
+        );
+        lead.update(cx, |_, cx| cx.emit(pane::PromoteOrchestrator(false)));
+        cx.run_until_parked();
+        assert!(promoted(&ws, cx).is_empty());
     }
 
     /// A pane nobody seated is given a seat when a person promotes it,

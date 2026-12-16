@@ -6,6 +6,7 @@
 //! chromium = "/usr/bin/chromium" # unset = the first of four names on PATH
 //! gpu = "vulkan"                 # unset = headless defaults
 //! network = "allowed"            # unset = blocked
+//! interactive = false            # unset = presses and hovers reach the page
 //! ```
 //!
 //! **Unset is not a value.** Every field is an `Option`, and each module that
@@ -33,6 +34,7 @@ pub struct Html {
     pub chromium: Option<PathBuf>,
     pub gpu: Option<String>,
     pub network: Option<String>,
+    pub interactive: Option<bool>,
 }
 
 /// Which engine `documents.toml` asks for.
@@ -57,6 +59,13 @@ impl Html {
     /// [`load`] before this is ever asked.
     pub fn network_allowed(&self) -> bool {
         self.network.as_deref().map(str::trim) == Some("allowed")
+    }
+
+    /// Whether a press or a hover TD does not answer itself is handed to
+    /// the page's own script. Unset is yes: only `interactive = false` keeps
+    /// the page a picture, as it was before presses reached it.
+    pub fn interactive(&self) -> bool {
+        self.interactive != Some(false)
     }
 
     pub fn vulkan(&self) -> bool {
@@ -111,6 +120,20 @@ mod tests {
         );
         let missing = load(Path::new("/nonexistent/terminal-delight/documents.toml")).unwrap();
         assert_eq!(missing.html.engine_choice(), EngineChoice::Snapshot);
+    }
+
+    #[test]
+    fn presses_reach_the_page_unless_someone_says_interactive_false() {
+        assert!(parse("").unwrap().html.interactive());
+        assert!(parse("[html]\ninteractive = true\n")
+            .unwrap()
+            .html
+            .interactive());
+        assert!(!parse("[html]\ninteractive = false\n")
+            .unwrap()
+            .html
+            .interactive());
+        assert!(parse("[html]\ninteractive = \"no\"\n").is_err());
     }
 
     #[test]

@@ -42,7 +42,7 @@
 //! ([`px_per_css`]), soft for a moment, so a turn of the wheel shows at once.
 
 use std::any::Any;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -57,8 +57,9 @@ use super::backend::{Backend, Drawn};
 use super::cache::{self, CacheKey};
 use super::engine::ConcurSupport;
 use super::engine::{
-    layout_hash, Anchor, Band, DialogRender, EngineError, Geometry, Link, Opener, PageEngine,
-    PageId, PageLayout, PageRequest, PageVideo, RectCss, Unavailable, TILE_DEV,
+    layout_hash, read_layout, Anchor, Band, DialogRender, EngineError, Geometry, InputAnswer, Link,
+    Opener, PageEngine, PageId, PageInput, PageLayout, PageRequest, PageVideo, RectCss,
+    Unavailable, TILE_DEV,
 };
 use super::notes::{self, NotesRead};
 use super::notes_ui::{self, LayerPress, Mark, MarkHit, NotesLayer, Pasting, Said, Words};
@@ -231,6 +232,29 @@ pub fn place(rect: RectCss, map: &PageToView) -> Option<Bounds<Pixels>> {
     inside.then_some(b)
 }
 
+/// Pure. A view-local point in the page's CSS px, through the mapping the
+/// page was drawn with: the inverse of [`place`]. `None` outside the part of
+/// the view the page shows through.
+pub fn page_point(map: &PageToView, at: Point<Pixels>) -> Option<(f32, f32)> {
+    if !map.clip.contains(&at) || map.px_per_css <= 0.0 {
+        return None;
+    }
+    let x = f32::from(at.x - map.origin.x) / map.px_per_css;
+    let y = (f32::from(at.y - map.origin.y) + f32::from(map.scroll)) / map.px_per_css;
+    Some((x, y))
+}
+
+/// Pure. Which of `rects` holds a point in page CSS px: the smallest, when
+/// they nest, since that is the one the pointer is most precisely on.
+pub fn rect_at(rects: &[RectCss], (x, y): (f32, f32)) -> Option<usize> {
+    rects
+        .iter()
+        .enumerate()
+        .filter(|(_, r)| x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h)
+        .min_by(|(_, a), (_, b)| (a.w * a.h).total_cmp(&(b.w * b.h)))
+        .map(|(i, _)| i)
+}
+
 /// What a press on a page, or on one of its dialogs, landed on.
 #[derive(Clone, Debug, PartialEq)]
 pub enum PageHit {
@@ -239,12 +263,18 @@ pub enum PageHit {
     /// A `[data-dlg]` button, and the dialog it names.
     Opener(String),
     Link(Link),
+    Choice {
+        nid: String,
+        title: String,
+        option: super::engine::ChoiceOption,
+    },
 }
 
 /// Pure. The thing under a view-local point, through the same mapping the
 /// page was drawn with: a close button first, then a dialog button, then a
-/// link. Something with no rect (inside a closed dialog) is never under it.
+/// link, then its enclosing choice card. Something with no rect (inside a closed dialog) is never under it.
 pub fn hit_at(
+    anchors: &[Anchor],
     openers: &[Opener],
     links: &[Link],
     closers: &[RectCss],
@@ -266,6 +296,20 @@ pub fn hit_at(
         .find(|l| under(l.rect))
         .cloned()
         .map(PageHit::Link)
+        .or_else(|| {
+            anchors.iter().find_map(|anchor| {
+                let option = anchor.choices.as_ref()?.iter().find(|o| {
+                    !o.name.is_empty()
+                        && under(o.rect)
+                        && !o.controls.iter().any(|c| under(Some(*c)))
+                })?;
+                Some(PageHit::Choice {
+                    nid: anchor.nid.clone(),
+                    title: anchor.title.clone(),
+                    option: option.clone(),
+                })
+            })
+        })
 }
 
 /// Pure. The file a `<video>` under a view-local point plays, through the
@@ -344,6 +388,12 @@ pub fn tile_top(top_dev: u32, scroll_dev: u32, layout_scale: f32, stretch: f32) 
 /// Hand textures back to every window's atlas once the current effect cycle
 /// ends. Deferred because a window busy handling its own event is out of
 /// gpui's list while it does, and a drop made then would miss it.
+/// Where a choice's cards are in a render, in order.
+fn choice_cards(r: &Rendered, nid: &str) -> Option<Vec<Option<RectCss>>> {
+    let a = r.layout.anchors.iter().find(|a| a.nid == nid)?;
+    Some(a.choices.as_ref()?.iter().map(|o| o.rect).collect())
+}
+
 pub fn give_back(images: Vec<Arc<RenderImage>>, cx: &mut App) {
     if images.is_empty() {
         return;
@@ -491,6 +541,45 @@ struct OpenDialog {
     _work: Task<()>,
 }
 
+/// How long the redraw after a pick waits for the pick's own picture.
+const PICK_FIRST: std::time::Duration = std::time::Duration::from_millis(400);
+
+/// A choice and one of its outcomes: an option's name, or `None` for no pick.
+type PickKey = (String, Option<String>);
+
+/// A choice photographed with one outcome, ahead of any press, so a pick
+/// draws from memory in the next frame. Parker, 2026-12-11, on choice cards:
+/// *"exxactly - we just cache the cards"*.
+struct PickShot {
+    /// Where the choice's cards were when it was photographed. A layout that
+    /// moved them makes the picture wrong, and it is taken again.
+    cards: Vec<Option<RectCss>>,
+    /// The picture and the page area it covers; `None` when the page had no
+    /// such choice, so it is not asked again for this layout.
+    shot: Option<(RectCss, Arc<RenderImage>)>,
+}
+
+/// At most this many choice pictures are kept; the farthest from the view go.
+const PICKS_KEPT: usize = 24;
+
+/// A picture of what a hover opened on the page, drawn over the bands.
+struct HoverPatch {
+    rect: RectCss,
+    image: Arc<RenderImage>,
+    generation: u64,
+}
+
+/// What a press or a hover handed to the page came back as, decoded off the
+/// foreground.
+enum Handed {
+    Nothing,
+    Relaid(Box<PageLayout>),
+    Patch(RectCss, Option<Arc<RenderImage>>),
+}
+
+/// The page that answered a press or a hover, and its answer.
+type HandedBack = Result<((PageId, u64), Result<Handed, EngineError>), EngineError>;
+
 /// What a press asked the view to do next.
 pub enum Pressed {
     Nothing,
@@ -585,6 +674,60 @@ pub struct PageDoc {
     reading_offset: Option<usize>,
     reading_active_anchor: Option<String>,
     reading_cover: Option<Bounds<Pixels>>,
+    /// The page kept open in the engine for presses and hovers handed through
+    /// to it (docs/plans/html-press-through): its id and generation.
+    touch: Option<(PageId, u64)>,
+    /// The bands show the page as a press left it, not as the file is: they
+    /// are never cached, and the page is drawn from the file again if the
+    /// engine loses it.
+    touched: bool,
+    /// A press or hover with the engine now; one more waits behind it, the
+    /// latest kept, a press before a hover.
+    handing: bool,
+    queued: Option<PageInput>,
+    /// Bumped by every hover, press and scroll: a patch that comes back from
+    /// an older one is not drawn.
+    hover_seq: u64,
+    /// Which of the layout's hover marks the pointer is on.
+    hover_on: Option<usize>,
+    /// What each hover mark opened, photographed once per layout: `None`
+    /// when the mark opened nothing. Filled ahead of the pointer once it is
+    /// over the page ([`Self::prefetch_next`]), so resting on a mark draws its
+    /// card at once rather than after the page's own rest and a photograph.
+    cards: HashMap<usize, Option<HoverPatch>>,
+    /// The mark the hover with the engine now, and the one queued, are for.
+    handing_mark: Option<usize>,
+    queued_mark: Option<usize>,
+    /// The pointer has been over this document, so photographing its cards
+    /// ahead is worth a page in the browser.
+    prefetch_ok: bool,
+    /// A page is being opened ahead of the first press or hover.
+    warming: bool,
+    /// A pick on a choice card, photographed on the kept page and drawn over
+    /// the bands of the render it was made on, until the brief drawn again
+    /// from the saved file covers it. Bumped `pick_seq` drops a late one.
+    picks_ahead: HashMap<PickKey, PickShot>,
+    /// The picks drawn over the brief, by choice: the outcome shown, and the
+    /// render count when it was picked. Each stays on top until a render
+    /// started after it has drawn the bands beneath it.
+    picks_on: HashMap<String, (Option<String>, u64)>,
+    /// A choice is being photographed ahead.
+    shooting: bool,
+    /// Renders started, and which of them is on screen.
+    starts: u64,
+    shown_start: u64,
+    pick_seq: u64,
+    /// A pick's picture is being taken: the redraw from the saved file waits
+    /// for it (at most [`PICK_FIRST`]), so the two don't share the browser.
+    hold_redraw: bool,
+    redraw_waiting: bool,
+    /// When the press or hover a person made began, for [`Self::timings`].
+    clock: Option<(std::time::Instant, &'static str)>,
+    /// The last few press and hover times, newest last: `ctl doc page` reads
+    /// them, so the latency is measured in a real window.
+    timings: Vec<String>,
+    /// Re-photographing the bands of a page a press changed.
+    pressing: Option<Task<()>>,
 }
 
 /// One frame's sections chrome, as [`PageDoc::lay_reading`] placed it.
@@ -1159,6 +1302,28 @@ impl PageDoc {
             reading_offset: None,
             reading_active_anchor: None,
             reading_cover: None,
+            touch: None,
+            touched: false,
+            handing: false,
+            queued: None,
+            hover_seq: 0,
+            hover_on: None,
+            cards: HashMap::new(),
+            handing_mark: None,
+            queued_mark: None,
+            prefetch_ok: false,
+            warming: false,
+            picks_ahead: HashMap::new(),
+            picks_on: HashMap::new(),
+            shooting: false,
+            starts: 0,
+            shown_start: 0,
+            pick_seq: 0,
+            hold_redraw: false,
+            redraw_waiting: false,
+            clock: None,
+            timings: Vec::new(),
+            pressing: None,
         }
     }
 
@@ -1231,11 +1396,10 @@ impl PageDoc {
         }
     }
 
-    /// The geometry the render on screen was laid out at, for a test to see a
-    /// zoom reach the engine. `None` before the first render lands.
+    /// The layout currently on screen, including its geometry and render hash. `None` before the first render lands.
     #[cfg(test)]
-    pub(crate) fn laid_out(&self) -> Option<Geometry> {
-        self.current.as_ref().map(|r| r.layout.geometry)
+    pub(crate) fn laid_out(&self) -> Option<&PageLayout> {
+        self.current.as_ref().map(|r| &r.layout)
     }
 
     /// One press of a zoom control, or a notch of ctrl+wheel: the reader's
@@ -1298,6 +1462,7 @@ impl PageDoc {
     }
 
     fn start(&mut self, g: Geometry, zoom: f32, cx: &mut Context<DocumentView>) {
+        self.starts = self.starts.wrapping_add(1);
         if self.hidden {
             return;
         }
@@ -1354,8 +1519,7 @@ impl PageDoc {
                         (path.clone(), root.clone(), engine.clone(), wanted.flag());
                     async move {
                         let bytes = std::fs::read(&path).map_err(|e| (path.display().to_string(), e.to_string()))?;
-                        let hash = layout_hash(&bytes);
-                        let read = notes::read(&bytes);
+                        let (hash, read) = read_layout(&bytes);
                         let key = cache::key(&path, hash, g, name, EXTRACT_VERSION);
                         let cached = cache::lookup(&root, key);
                         let looked = started.elapsed().as_secs_f64() * 1000.0;
@@ -1480,7 +1644,7 @@ impl PageDoc {
                     Err(EngineError::FileChanged) if attempt == 0 => {
                         let p = path.clone();
                         let reread = cx.background_spawn(async move {
-                            std::fs::read(&p).map(|bytes| (layout_hash(&bytes), notes::read(&bytes)))
+                            std::fs::read(&p).map(|bytes| read_layout(&bytes))
                         });
                         match reread.await {
                             Ok((h, r)) => (hash, read) = (h, r),
@@ -1623,6 +1787,12 @@ impl PageDoc {
                     let p = page_of(view)?;
                     p.status = Status::Ready;
                     cx.notify();
+                    // A pick or a press closed the kept page when it changed
+                    // the brief: with the pointer still over it, the next
+                    // one gets a page ready too.
+                    if p.prefetch_ok {
+                        p.warm(cx);
+                    }
                     let r = p.current.as_ref()?;
                     let tiles: Vec<(Band, Arc<[u8]>)> = r
                         .tiles
@@ -1734,6 +1904,9 @@ impl PageDoc {
         }
         let previous_scroll = self.scroll_css;
         self.land(&layout);
+        // Drawn from the file again: whatever a press left on the page kept
+        // for presses is not what this render shows.
+        self.forget_touch(cx);
         let previous_live = self.live.take();
         if let (Some((old_page, _)), Ok(engine)) = (previous_live, &self.engine) {
             let engine = engine.clone();
@@ -1741,7 +1914,29 @@ impl PageDoc {
                 .detach();
         }
         self.live = live;
+        let refresh_dialog = self
+            .current
+            .as_ref()
+            .is_some_and(|old| old.layout.rendered.picks != layout.rendered.picks);
         self.key = Some(key);
+        self.swap_render(layout, zoom, previous_scroll, cx);
+        if refresh_dialog {
+            if let Some(id) = self.dialog.as_ref().map(|d| d.id.clone()) {
+                self.open_dialog(id, cx);
+            }
+        }
+        cx.notify();
+    }
+
+    /// `layout` becomes the render drawn; the one it replaces stays drawn,
+    /// with only its visible tiles kept, until the new one covers the view.
+    fn swap_render(
+        &mut self,
+        layout: PageLayout,
+        zoom: f32,
+        previous_scroll: f32,
+        cx: &mut Context<DocumentView>,
+    ) {
         let incoming = Rendered {
             stale_scroll: None,
             tiles: TileSet::new(&layout),
@@ -1767,8 +1962,504 @@ impl PageDoc {
                 }
             }
         }
+        self.shown_start = self.starts;
         self.clamp_scroll();
+        self.retire_picks();
+    }
+
+    /// Whether a press or a hover the reader does not answer itself may go to
+    /// the page now: the engine takes them, the page is drawn and settled,
+    /// and nothing of the reader's own (a dialog, the note box) is open.
+    fn can_hand_through(&self) -> bool {
+        self.engine.as_ref().is_ok_and(|e| e.interactive())
+            && self.current.is_some()
+            && self.live.is_none()
+            && self.dialog.is_none()
+            && !matches!(self.status, Status::Failed(_))
+            && !self.notes.as_ref().is_some_and(|l| l.note_box().is_some())
+    }
+
+    /// The point under the pointer, in page CSS px, and which of `rects` of
+    /// the current layout it is on.
+    fn on_rect(
+        &self,
+        at: Point<Pixels>,
+        rects: impl Fn(&PageLayout) -> Option<&[RectCss]>,
+    ) -> Option<(usize, (f32, f32))> {
+        if !self.can_hand_through() {
+            return None;
+        }
+        let r = self.current.as_ref()?;
+        let point = page_point(&self.map_for(r)?, at)?;
+        Some((rect_at(rects(&r.layout)?, point)?, point))
+    }
+
+    /// Hand `input` to the page, or keep it for when the one with the
+    /// engine now comes back.
+    fn hand(&mut self, input: PageInput, mark: Option<usize>, cx: &mut Context<DocumentView>) {
+        if self.handing {
+            let press_waiting = matches!(self.queued, Some(PageInput::Press { .. }));
+            if matches!(input, PageInput::Press { .. }) || !press_waiting {
+                self.queued = Some(input);
+                self.queued_mark = mark;
+            }
+            return;
+        }
+        let (Ok(engine), Some(r)) = (self.engine.clone(), self.current.as_ref()) else {
+            return;
+        };
+        let req = PageRequest {
+            path: self.path.clone(),
+            geometry: r.layout.geometry,
+            expect: r.layout.rendered,
+        };
+        let touch = self.touch;
+        let seq = self.hover_seq;
+        let svg = cx.svg_renderer();
+        self.handing = true;
+        self.handing_mark = mark;
+        cx.spawn(async move |this, cx| {
+            let done = cx
+                .background_spawn(async move {
+                    // The page kept for presses, or one opened from the file:
+                    // the bands show the file until a press changes them.
+                    let (page, generation) = match touch {
+                        Some(t) => t,
+                        None => {
+                            let l = engine.open(&req)?;
+                            (l.page.ok_or(EngineError::Closed)?, l.generation)
+                        }
+                    };
+                    let answer = match engine.input(page, generation, input) {
+                        Ok(InputAnswer::Nothing) => Ok(Handed::Nothing),
+                        Ok(InputAnswer::Relaid(l)) => Ok(Handed::Relaid(l)),
+                        Ok(InputAnswer::Patch(patch)) => {
+                            let image = gpui::Image::from_bytes(gpui::ImageFormat::Png, patch.png)
+                                .to_image_data(svg)
+                                .ok();
+                            Ok(Handed::Patch(patch.rect, image))
+                        }
+                        Err(e) => Err(e),
+                    };
+                    Ok::<_, EngineError>(((page, generation), answer))
+                })
+                .await;
+            this.update(cx, |view, cx| {
+                if let Some(p) = page_of(view) {
+                    p.handed(seq, done, cx);
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// A press or a hover came back from the page.
+    fn handed(&mut self, _seq: u64, done: HandedBack, cx: &mut Context<DocumentView>) {
+        self.handing = false;
+        let mark = self.handing_mark.take();
+        let (page, answer) = match done {
+            Ok((page, answer)) => (Some(page), answer),
+            Err(e) => (None, Err(e)),
+        };
+        // The page that answered is the one kept from now on.
+        if let Some((id, generation)) = page {
+            match self.touch {
+                Some((kept, _)) if kept != id => {
+                    if let Ok(engine) = self.engine.clone() {
+                        cx.background_spawn(async move { engine.close(kept) })
+                            .detach();
+                    }
+                    self.touch = Some((id, generation));
+                }
+                _ => self.touch = Some((id, generation)),
+            }
+        }
+        match answer {
+            Ok(Handed::Nothing) => {
+                if let Some(i) = mark {
+                    self.cards.insert(i, None);
+                } else if self.clock.is_some_and(|(_, k)| k == "press") {
+                    self.timed("press changed nothing");
+                }
+            }
+            Ok(Handed::Relaid(layout)) => {
+                if self.clock.is_some_and(|(_, k)| k == "press") {
+                    self.timings_push("press answered");
+                }
+                self.touch = layout.page.map(|id| (id, layout.generation));
+                self.adopt_touched(*layout, cx);
+            }
+            Ok(Handed::Patch(rect, image)) => {
+                let generation = self.current.as_ref().map(|r| r.tiles.generation);
+                match (image, generation, mark) {
+                    (Some(image), Some(generation), Some(i)) => {
+                        let card = HoverPatch {
+                            rect,
+                            image,
+                            generation,
+                        };
+                        if let Some(Some(old)) = self.cards.insert(i, Some(card)) {
+                            give_back(vec![old.image], cx);
+                        }
+                        if self.hover_on == Some(i) {
+                            self.timed("hover card");
+                            cx.notify();
+                        }
+                    }
+                    (Some(image), _, _) => give_back(vec![image], cx),
+                    _ => {}
+                }
+            }
+            Err(EngineError::Closed) | Err(EngineError::Stale) => self.lost_touch(cx),
+            Err(e) => {
+                if debug() {
+                    eprintln!("[doc] a press handed to the page failed: {e}");
+                }
+                if let Some(layer) = self.notes.as_mut() {
+                    layer.say(Said::Refused(Words::as_is(e.say(crate::lang::current()))));
+                }
+                cx.notify();
+            }
+        }
+        if let Some(next) = self.queued.take() {
+            let mark = self.queued_mark.take();
+            self.hand(next, mark, cx);
+        } else {
+            self.prefetch_next(cx);
+        }
+    }
+
+    /// The press or hover a person made is answered: how long it took.
+    fn timed(&mut self, what: &str) {
+        if self.clock.is_some() {
+            self.timings_push(what);
+            self.clock = None;
+        }
+    }
+
+    /// Note the time since the person's press or hover, keeping the clock.
+    fn timings_push(&mut self, what: &str) {
+        if let Some((t, _)) = self.clock {
+            self.timings
+                .push(format!("{what} {} ms", t.elapsed().as_millis()));
+            let over = self.timings.len().saturating_sub(12);
+            self.timings.drain(..over);
+        }
+    }
+
+    /// Photograph the next hover card ahead of the pointer: the nearest mark
+    /// to the middle of the view, within a view above and two below, that
+    /// has not been. Only when nothing else is with the engine, the page's
+    /// own bands are all in, and the pointer has been over this document.
+    fn prefetch_next(&mut self, cx: &mut Context<DocumentView>) {
+        if !self.prefetch_ok
+            || self.warming
+            || self.handing
+            || self.shooting
+            || self.queued.is_some()
+            || !self.can_hand_through()
+        {
+            return;
+        }
+        let Some(r) = self.current.as_ref() else {
+            return;
+        };
+        // Bands still to photograph come first: a card is never worth a
+        // band's wait.
+        if !r.tiles.fetching.is_empty() || !self.residency(r).fetch.is_empty() {
+            return;
+        }
+        // Choices before hover cards: a pick is a press, and a press is
+        // what someone is waiting on.
+        if self.prefetch_pick(cx) {
+            return;
+        }
+        let Some(r) = self.current.as_ref() else {
+            return;
+        };
+        let Some(hovers) = r.layout.hovers.as_deref() else {
+            return;
+        };
+        let Some((top_dev, h_dev)) = self.view_dev(r) else {
+            return;
+        };
+        let scale = r.layout.geometry.scale.max(0.01);
+        let (top, h) = (top_dev as f32 / scale, h_dev as f32 / scale);
+        let middle = top + h / 2.0;
+        let near = |m: &RectCss| (m.y + m.h / 2.0 - middle).abs();
+        let next = hovers
+            .iter()
+            .enumerate()
+            .filter(|(i, m)| {
+                !self.cards.contains_key(i) && m.y + m.h >= top - h && m.y <= top + 3.0 * h
+            })
+            .min_by(|a, b| near(a.1).total_cmp(&near(b.1)))
+            .map(|(i, m)| (i, *m));
+        let Some((i, m)) = next else {
+            return;
+        };
+        // At most this many cards are kept; the farthest from the view go.
+        const KEPT: usize = 32;
+        if self.cards.len() >= KEPT {
+            let mut far: Vec<(usize, f32)> = self
+                .cards
+                .keys()
+                .filter_map(|k| hovers.get(*k).map(|m| (*k, near(m))))
+                .collect();
+            far.sort_by(|a, b| b.1.total_cmp(&a.1));
+            let (gone, _) = far[0];
+            if far[0].1 <= near(&m) {
+                return;
+            }
+            if let Some(Some(old)) = self.cards.remove(&gone) {
+                give_back(vec![old.image], cx);
+            }
+        }
+        let (x, y) = (m.x + (m.w / 2.0).min(4.0), m.y + m.h / 2.0);
+        self.hand(PageInput::Hover { x, y }, Some(i), cx);
+    }
+
+    /// The pointer came over a page with controls or hover marks: open the
+    /// page they are handed to now, in the background, so the first press
+    /// or hover does not wait for a page to load (measured: 1.9 s for the
+    /// first press without this, 0.2 s for the ones after it).
+    fn warm(&mut self, cx: &mut Context<DocumentView>) {
+        if self.touch.is_some() || self.warming || self.handing || !self.can_hand_through() {
+            return;
+        }
+        let (Ok(engine), Some(r)) = (self.engine.clone(), self.current.as_ref()) else {
+            return;
+        };
+        let has = |v: &Option<Vec<RectCss>>| v.as_ref().is_some_and(|v| !v.is_empty());
+        let choices = r.layout.anchors.iter().any(|a| a.choices.is_some());
+        if !has(&r.layout.controls) && !has(&r.layout.hovers) && !choices {
+            return;
+        }
+        let req = PageRequest {
+            path: self.path.clone(),
+            geometry: r.layout.geometry,
+            expect: r.layout.rendered,
+        };
+        self.warming = true;
+        cx.spawn(async move |this, cx| {
+            let opening = engine.clone();
+            let opened = cx.background_spawn(async move { opening.open(&req) }).await;
+            this.update(cx, |view, cx| {
+                let Some(p) = page_of(view) else { return };
+                p.warming = false;
+                let Ok(l) = opened else { return };
+                let Some(id) = l.page else { return };
+                if p.touch.is_none() && !p.handing {
+                    p.touch = Some((id, l.generation));
+                    p.prefetch_next(cx);
+                } else {
+                    // A press or hover opened its own meanwhile.
+                    cx.background_spawn(async move { engine.close(id) })
+                        .detach();
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Give back every card photographed for this layout.
+    fn clear_cards(&mut self, cx: &mut Context<DocumentView>) {
+        let images: Vec<_> = self
+            .cards
+            .drain()
+            .filter_map(|(_, c)| c.map(|c| c.image))
+            .collect();
+        if !images.is_empty() {
+            give_back(images, cx);
+        }
+    }
+
+    /// Where a point on the page, in CSS pixels, is drawn in the view, if it
+    /// is in view: for `ctl doc press` and `ctl doc hover`.
+    pub fn view_point(&self, x: f32, y: f32) -> Option<Point<Pixels>> {
+        let r = self.current.as_ref()?;
+        let map = self.map_for(r)?;
+        place(
+            RectCss {
+                x,
+                y,
+                w: 1.0,
+                h: 1.0,
+            },
+            &map,
+        )
+        .map(|b| b.origin)
+    }
+
+    /// What `ctl doc page` reads: the page's controls and hover marks, where
+    /// the view is, how many cards are photographed, and the last press and
+    /// hover times. Measurements only; nothing of the page's words.
+    pub fn page_probe(&self) -> Option<String> {
+        let r = self.current.as_ref()?;
+        let rects = |v: Option<&[RectCss]>| {
+            v.unwrap_or(&[])
+                .iter()
+                .map(|m| [m.x, m.y, m.w, m.h])
+                .collect::<Vec<_>>()
+        };
+        let view_h = self
+            .view_dev(r)
+            .map(|(_, h)| h as f32 / r.layout.geometry.scale.max(0.01));
+        Some(
+            serde_json::json!({
+                "generation": r.tiles.generation,
+                "height_css": r.layout.height_css,
+                "scroll_css": self.scroll_css,
+                "view_h_css": view_h,
+                "interactive": self.engine.as_ref().is_ok_and(|e| e.interactive()),
+                "touched": self.touched,
+                "handing": self.handing,
+                "fetching": r.tiles.fetching.len(),
+                "cards": self.cards.values().filter(|c| c.is_some()).count(),
+                "hover_on": self.hover_on,
+                "controls": rects(r.layout.controls.as_deref()),
+                "hovers": rects(r.layout.hovers.as_deref()),
+                "choices": r
+                    .layout
+                    .anchors
+                    .iter()
+                    .flat_map(|a| a.choices.iter().flatten())
+                    .filter_map(|o| o.rect.map(|m| [m.x, m.y, m.w, m.h]))
+                    .collect::<Vec<_>>(),
+                "picks_on": self.picks_on.len(),
+                "picks_ahead": self.picks_ahead.values().filter(|p| p.shot.is_some()).count(),
+                "timings": self.timings,
+            })
+            .to_string(),
+        )
+    }
+
+    /// The page kept for presses is gone (the browser idled out). If the
+    /// bands show what a press left, they are drawn from the file again,
+    /// since a fresh page starts as the file is.
+    fn lost_touch(&mut self, cx: &mut Context<DocumentView>) {
+        self.touch = None;
+        self.drop_patch(cx);
+        self.clear_cards(cx);
+        if std::mem::take(&mut self.touched) {
+            if let Some((g, zoom)) = self.asked {
+                self.start(g, zoom, cx);
+            }
+        }
+    }
+
+    /// Close the page kept for presses, and draw nothing a hover opened.
+    fn forget_touch(&mut self, cx: &mut Context<DocumentView>) {
+        self.touched = false;
+        self.pressing = None;
+        self.hover_on = None;
+        self.drop_patch(cx);
+        self.clear_cards(cx);
+        if let (Some((page, _)), Ok(engine)) = (self.touch.take(), self.engine.clone()) {
+            cx.background_spawn(async move { engine.close(page) })
+                .detach();
+        }
+    }
+
+    /// Stop drawing a card. The card itself stays photographed for the next
+    /// time the pointer rests on its mark; the callers clear [`Self::hover_on`].
+    fn drop_patch(&mut self, cx: &mut Context<DocumentView>) {
+        self.hover_seq = self.hover_seq.wrapping_add(1);
         cx.notify();
+    }
+
+    /// A press changed the page: its new layout is drawn, and its bands are
+    /// photographed again from the page kept for presses. None of it goes to
+    /// the cache, which holds pictures of the file.
+    fn adopt_touched(&mut self, layout: PageLayout, cx: &mut Context<DocumentView>) {
+        let Some((page, generation)) = layout.page.zip(Some(layout.generation)) else {
+            return;
+        };
+        self.touched = true;
+        self.hover_on = None;
+        self.drop_patch(cx);
+        self.clear_cards(cx);
+        // The kept page has every pick on it, so its bands show them.
+        self.picks_on.clear();
+        self.epoch = self.epoch.wrapping_add(1);
+        let zoom = self.current.as_ref().map_or(self.zoom, |r| r.zoom);
+        let previous_scroll = self.scroll_css;
+        self.swap_render(layout, zoom, previous_scroll, cx);
+        cx.notify();
+        let Ok(engine) = self.engine.clone() else {
+            return;
+        };
+        self.pressing = Some(cx.spawn(async move |this, cx| loop {
+            let next = this
+                .update(cx, |view, _| {
+                    page_of(view).and_then(|p| p.next_fetch(generation))
+                })
+                .ok()
+                .flatten();
+            let Some(band) = next else { return };
+            let capturing = engine.clone();
+            let got = cx
+                .background_spawn(async move { capturing.tile(page, generation, band) })
+                .await;
+            let more = this
+                .update(cx, |view, cx| {
+                    let Some(p) = page_of(view) else { return false };
+                    match got {
+                        Ok(t) if p.is_current(generation) => {
+                            p.landed(t.band, Arc::from(t.png), cx);
+                            true
+                        }
+                        Ok(_) | Err(EngineError::Stale) => false,
+                        Err(EngineError::Closed) => {
+                            p.lost_touch(cx);
+                            false
+                        }
+                        Err(e) => {
+                            let desktop = Self::engine_broken(&e);
+                            p.fail(e.say(crate::lang::current()), e.to_string(), desktop, cx);
+                            false
+                        }
+                    }
+                })
+                .unwrap_or(false);
+            if !more {
+                return;
+            }
+        }));
+    }
+
+    /// The pointer moved: if it came onto a hover mark, or off one, the page
+    /// is told, and what it opens is drawn over the bands.
+    fn hover_through(&mut self, cx: &mut Context<DocumentView>) {
+        let on = self
+            .pointer
+            .and_then(|at| self.on_rect(at, |l| l.hovers.as_deref()));
+        if on.map(|(i, _)| i) == self.hover_on {
+            return;
+        }
+        self.hover_on = on.map(|(i, _)| i);
+        self.drop_patch(cx);
+        match on {
+            Some((i, (x, y))) => {
+                self.clock = Some((std::time::Instant::now(), "hover"));
+                match self.cards.get(&i) {
+                    // Photographed ahead: drawn on this frame.
+                    Some(Some(_)) => self.timed("hover card, photographed ahead,"),
+                    Some(None) => self.clock = None,
+                    // Already on its way: drawn when it lands.
+                    None if self.handing_mark == Some(i) => {}
+                    None => self.hand(PageInput::Hover { x, y }, Some(i), cx),
+                }
+            }
+            None => {
+                if let (Some((page, _)), Ok(engine)) = (self.touch, self.engine.clone()) {
+                    cx.background_spawn(async move { engine.leave(page) })
+                        .detach();
+                }
+            }
+        }
     }
 
     /// Where the page is scrolled when `layout` becomes current. The reader's
@@ -1816,7 +2507,15 @@ impl PageDoc {
             r.tiles.fetching.remove(&band.top_dev);
             r.tiles.png.insert(band.top_dev, png);
         }
+        if self.clock.is_some_and(|(_, k)| k == "press") {
+            self.timed("press first band");
+        }
         self.plan(cx);
+        self.retire_picks();
+        if self.prefetch_ok {
+            self.warm(cx);
+        }
+        self.prefetch_next(cx);
     }
 
     fn view_dev(&self, r: &Rendered) -> Option<(u32, u32)> {
@@ -2051,6 +2750,9 @@ impl PageDoc {
         self.scroll_css -= dy / stretch;
         self.clamp_scroll();
         self.plan(cx);
+        // The page moved under a still pointer: it may be on another hover
+        // mark now, or off the one it was on. A patch stays with its mark.
+        self.hover_through(cx);
         cx.notify();
     }
 
@@ -2157,6 +2859,12 @@ impl PageDoc {
         if self.lit() != before || (entered && revealing) || sections {
             cx.notify();
         }
+        self.hover_through(cx);
+        if at.is_some() && !self.prefetch_ok {
+            self.prefetch_ok = true;
+            self.warm(cx);
+            self.prefetch_next(cx);
+        }
     }
 
     /// The notes, for the control socket: what the bar says and the map.
@@ -2251,8 +2959,17 @@ impl PageDoc {
                 return;
             }
         };
+        let picks = plan.notes.pick_hash();
+        let repaint = picks != layer.saved_pick_hash() || picks != rendered.picks;
         layer.saved(made, plan.notes.clone(), plan.concurs.clone(), &file);
         cx.notify();
+        if repaint {
+            if self.hold_redraw {
+                self.redraw_waiting = true;
+            } else if let Some((g, zoom)) = self.asked {
+                self.start(g, zoom, cx);
+            }
+        }
         self.saving = Some(cx.spawn(async move |this, cx| {
             this.update(cx, |view, _| {
                 view.own_write = Some(super::FileStamp {
@@ -2327,10 +3044,8 @@ impl PageDoc {
     }
 
     /// The file changed on disk, and not by this view. Only its notes
-    /// changed — an agent edited the island — and the page shows the file's
-    /// notes with the edits waiting here on top, and nothing is drawn again;
-    /// anything else changed, and the page is drawn again, the old picture
-    /// up until the new one covers it, the waiting edits carried over.
+    /// changed, so ordinary comments rebase in place. Changed picks or authored
+    /// content need fresh pixels, with waiting edits carried into the new view.
     pub fn changed_on_disk(&mut self, cx: &mut Context<DocumentView>) {
         // The commit finished before submission returned. A pending browser
         // confirmation must not hide an agent's subsequent edit to the body.
@@ -2341,14 +3056,16 @@ impl PageDoc {
         let path = self.path.clone();
         self.rereading = Some(cx.spawn(async move |this, cx| {
             let got = cx
-                .background_spawn(async move {
-                    std::fs::read(&path).map(|b| (layout_hash(&b), notes::read(&b)))
-                })
+                .background_spawn(async move { std::fs::read(&path).map(|b| read_layout(&b)) })
                 .await;
             this.update(cx, |view, cx| {
                 let Some(p) = page_of(view) else { return };
                 match got {
-                    Ok((hash, read)) if hash == rendered => {
+                    Ok((hash, read))
+                        if hash == rendered
+                            && p.notes.as_ref().and_then(NotesLayer::saved_pick_hash)
+                                == hash.picks =>
+                    {
                         let path = p.path.clone();
                         if let Some(l) = p.notes.as_mut() {
                             l.rebase(read, tagged, &path);
@@ -2704,16 +3421,37 @@ impl PageDoc {
         if let Some(src) = video_at(videos, &map, at) {
             return self.play(&src);
         }
-        match hit_at(&r.layout.openers, &r.layout.links, &[], &map, at) {
-            Some(PageHit::Opener(id)) => {
+        // A control the page's own script answers: a button, an expandable
+        // section, a tab. Asked after everything the reader answers itself.
+        let control = self.on_rect(at, |l| l.controls.as_deref());
+        match (
+            hit_at(
+                &r.layout.anchors,
+                &r.layout.openers,
+                &r.layout.links,
+                &[],
+                &map,
+                at,
+            ),
+            control,
+        ) {
+            (Some(PageHit::Opener(id)), _) => {
                 self.open_dialog(id, cx);
                 Pressed::Took
             }
-            Some(PageHit::Link(l)) => self.follow(&l, cx),
-            Some(PageHit::Closer) => Pressed::Nothing,
+            (Some(PageHit::Link(l)), _) => self.follow(&l, cx),
+            (Some(PageHit::Choice { nid, title, option }), _) => self.pick(nid, title, &option, cx),
+            (Some(PageHit::Closer), _) => Pressed::Nothing,
+            (None, Some((_, (x, y)))) => {
+                self.hover_on = None;
+                self.drop_patch(cx);
+                self.clock = Some((std::time::Instant::now(), "press"));
+                self.hand(PageInput::Press { x, y }, None, cx);
+                Pressed::Took
+            }
             // Nothing under the press but a video that names no file: say
             // so in the bar, where a refused save says why.
-            None => {
+            (None, None) => {
                 let why = unplayable_at(videos, &map, at, crate::lang::Lang::En).map(|_| {
                     Words::said(|l| unplayable_at(videos, &map, at, l).unwrap_or_default())
                 });
@@ -2727,6 +3465,319 @@ impl PageDoc {
                 }
             }
         }
+    }
+
+    fn pick(
+        &mut self,
+        nid: String,
+        title: String,
+        option: &super::engine::ChoiceOption,
+        cx: &mut Context<DocumentView>,
+    ) -> Pressed {
+        let Some(layer) = self.notes.as_mut() else {
+            return Pressed::Nothing;
+        };
+        match layer.pick(nid.clone(), title, option, SystemTime::now()) {
+            Ok(()) => {
+                let now = layer.picked(&nid);
+                self.clock = Some((std::time::Instant::now(), "pick"));
+                self.hold_redraw = false;
+                if self.pick_from_ahead(&nid, &now, cx) {
+                    self.timed("pick drawn, photographed ahead");
+                    self.keep_pick(nid, now, cx);
+                } else {
+                    self.hold_redraw = self.show_pick(nid, now, cx);
+                }
+                self.save(cx);
+            }
+            Err(why) => layer.say(Said::Refused(Words::as_is(why))),
+        }
+        cx.notify();
+        Pressed::Took
+    }
+
+    /// Draw a pick at once: the kept page shows it as the brief's own script
+    /// would, the choice is photographed, and the picture is laid over the
+    /// bands until the brief drawn again from the saved file is in. Measured
+    /// on 2026-12-10: the redraw alone took about 750 ms to show a pick.
+    /// Answers whether a picture is on its way.
+    fn show_pick(
+        &mut self,
+        nid: String,
+        option: Option<String>,
+        cx: &mut Context<DocumentView>,
+    ) -> bool {
+        self.pick_seq = self.pick_seq.wrapping_add(1);
+        let (Some((page, generation)), Ok(engine), Some(r)) =
+            (self.touch, self.engine.clone(), self.current.as_ref())
+        else {
+            return false;
+        };
+        if self.touched || !engine.interactive() {
+            // A pressed page is not the file's: the redraw shows the pick.
+            return false;
+        }
+        // However long the picture takes, the redraw waits no longer than this.
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(PICK_FIRST).await;
+            this.update(cx, |view, cx| {
+                if let Some(p) = page_of(view) {
+                    p.release_redraw(cx);
+                }
+            })
+            .ok();
+        })
+        .detach();
+        let (seq, at) = (self.pick_seq, self.starts);
+        let cards = choice_cards(r, &nid);
+        let key: PickKey = (nid.clone(), option.clone());
+        let svg = cx.svg_renderer();
+        cx.spawn(async move |this, cx| {
+            let got = cx
+                .background_spawn(async move {
+                    let patch = engine
+                        .show_pick(page, generation, &nid, option.as_deref())
+                        .ok()??;
+                    let image = gpui::Image::from_bytes(gpui::ImageFormat::Png, patch.png)
+                        .to_image_data(svg)
+                        .ok()?;
+                    Some((patch.rect, image))
+                })
+                .await;
+            this.update(cx, |view, cx| {
+                let Some(p) = page_of(view) else { return };
+                let (Some((rect, image)), Some(cards)) = (got, cards) else {
+                    p.release_redraw(cx);
+                    return;
+                };
+                let nid = key.0.clone();
+                p.store_pick(key.clone(), cards, Some((rect, image)), cx);
+                if seq == p.pick_seq {
+                    p.picks_on.insert(nid, (key.1, at));
+                    p.timed("pick drawn");
+                    cx.notify();
+                }
+                p.release_redraw(cx);
+            })
+            .ok();
+        })
+        .detach();
+        true
+    }
+
+    /// The pick's picture is drawn, or took too long: the brief is drawn
+    /// again from the saved file now, if a save asked for it.
+    fn release_redraw(&mut self, cx: &mut Context<DocumentView>) {
+        self.hold_redraw = false;
+        if std::mem::take(&mut self.redraw_waiting) {
+            if let Some((g, zoom)) = self.asked {
+                self.start(g, zoom, cx);
+            }
+        }
+    }
+
+    /// Draw a pick from a picture taken ahead, if one fits the layout on
+    /// screen. Answers whether it did.
+    fn pick_from_ahead(
+        &mut self,
+        nid: &str,
+        option: &Option<String>,
+        cx: &mut Context<DocumentView>,
+    ) -> bool {
+        if self.touched {
+            return false;
+        }
+        let Some(r) = self.current.as_ref() else {
+            return false;
+        };
+        let cards = choice_cards(r, nid);
+        let key: PickKey = (nid.to_string(), option.clone());
+        let fits = self
+            .picks_ahead
+            .get(&key)
+            .is_some_and(|p| p.shot.is_some() && Some(&p.cards) == cards.as_ref());
+        if fits {
+            self.pick_seq = self.pick_seq.wrapping_add(1);
+            self.picks_on
+                .insert(nid.to_string(), (option.clone(), self.starts));
+            cx.notify();
+        }
+        fits
+    }
+
+    /// Put a pick drawn from memory on the page kept for presses too, so a
+    /// press photographed from that page before the redraw shows it.
+    fn keep_pick(&self, nid: String, option: Option<String>, cx: &mut Context<DocumentView>) {
+        let (Some((page, generation)), Ok(engine)) = (self.touch, self.engine.clone()) else {
+            return;
+        };
+        cx.background_spawn(async move {
+            let _ = engine.set_pick(page, generation, &nid, option.as_deref());
+        })
+        .detach();
+    }
+
+    /// Keep a choice's picture, giving back the one it replaces unless the
+    /// same picture is still in use.
+    fn store_pick(
+        &mut self,
+        key: PickKey,
+        cards: Vec<Option<RectCss>>,
+        shot: Option<(RectCss, Arc<RenderImage>)>,
+        cx: &mut Context<DocumentView>,
+    ) {
+        if let Some(old) = self.picks_ahead.insert(key, PickShot { cards, shot }) {
+            give_back(old.shot.map(|(_, i)| i).into_iter().collect(), cx);
+        }
+    }
+
+    /// Photograph the next outcome of the nearest choice not yet taken, on
+    /// the page kept for presses. Answers whether it started one.
+    fn prefetch_pick(&mut self, cx: &mut Context<DocumentView>) -> bool {
+        let (Some((page, generation)), Ok(engine), Some(r)) =
+            (self.touch, self.engine.clone(), self.current.as_ref())
+        else {
+            return false;
+        };
+        if self.touched {
+            return false;
+        }
+        let Some((top_dev, h_dev)) = self.view_dev(r) else {
+            return false;
+        };
+        let scale = r.layout.geometry.scale.max(0.01);
+        let (top, h) = (top_dev as f32 / scale, h_dev as f32 / scale);
+        let middle = top + h / 2.0;
+        let near = |y: f32, hh: f32| (y + hh / 2.0 - middle).abs();
+        // Each choice in reach, nearest first, with its outcomes not yet taken.
+        let mut next: Option<(f32, PickKey, Vec<Option<RectCss>>)> = None;
+        for a in &r.layout.anchors {
+            let Some(options) = a.choices.as_ref() else {
+                continue;
+            };
+            let rects: Vec<RectCss> = options.iter().filter_map(|o| o.rect).collect();
+            let (Some(y0), Some(y1)) = (
+                rects.iter().map(|m| m.y).reduce(f32::min),
+                rects.iter().map(|m| m.y + m.h).reduce(f32::max),
+            ) else {
+                continue;
+            };
+            if y1 < top - h || y0 > top + 3.0 * h {
+                continue;
+            }
+            let d = near(y0, y1 - y0);
+            if next.as_ref().is_some_and(|(best, ..)| *best <= d) {
+                continue;
+            }
+            let cards: Vec<Option<RectCss>> = options.iter().map(|o| o.rect).collect();
+            let outcomes =
+                std::iter::once(None).chain(options.iter().map(|o| Some(o.name.clone())));
+            for option in outcomes {
+                let key: PickKey = (a.nid.clone(), option);
+                let done = self.picks_ahead.get(&key).is_some_and(|p| p.cards == cards);
+                if !done {
+                    next = Some((d, key, cards.clone()));
+                    break;
+                }
+            }
+        }
+        let Some((d, key, cards)) = next else {
+            return false;
+        };
+        let held = self
+            .picks_ahead
+            .values()
+            .filter(|p| p.shot.is_some())
+            .count();
+        if held >= PICKS_KEPT {
+            let on: std::collections::HashSet<PickKey> = self
+                .picks_on
+                .iter()
+                .map(|(n, (o, _))| (n.clone(), o.clone()))
+                .collect();
+            let far = self
+                .picks_ahead
+                .iter()
+                .filter(|(k, p)| p.shot.is_some() && !on.contains(*k))
+                .map(|(k, p)| {
+                    let m = p.shot.as_ref().map(|(m, _)| *m).unwrap_or(RectCss {
+                        x: 0.0,
+                        y: 0.0,
+                        w: 0.0,
+                        h: 0.0,
+                    });
+                    (k.clone(), near(m.y, m.h))
+                })
+                .max_by(|a, b| a.1.total_cmp(&b.1));
+            match far {
+                Some((gone, fd)) if fd > d => {
+                    if let Some(old) = self.picks_ahead.remove(&gone) {
+                        give_back(old.shot.map(|(_, i)| i).into_iter().collect(), cx);
+                    }
+                }
+                _ => return false,
+            }
+        }
+        self.shooting = true;
+        let svg = cx.svg_renderer();
+        cx.spawn(async move |this, cx| {
+            let (nid, option) = key.clone();
+            let got = cx
+                .background_spawn(async move {
+                    match engine.show_pick(page, generation, &nid, option.as_deref()) {
+                        Ok(Some(patch)) => {
+                            let image = gpui::Image::from_bytes(gpui::ImageFormat::Png, patch.png)
+                                .to_image_data(svg)
+                                .ok()?;
+                            Some(Some((patch.rect, image)))
+                        }
+                        Ok(None) => Some(None),
+                        // The page went or changed: asked again when it is back.
+                        Err(_) => None,
+                    }
+                })
+                .await;
+            this.update(cx, |view, cx| {
+                let Some(p) = page_of(view) else { return };
+                p.shooting = false;
+                let Some(shot) = got else { return };
+                p.store_pick(key, cards, shot, cx);
+                p.prefetch_next(cx);
+            })
+            .ok();
+        })
+        .detach();
+        true
+    }
+
+    /// A pick drawn over the brief goes once a render started after it has
+    /// drawn every band beneath it, so the redraw never shows an older pick.
+    fn retire_picks(&mut self) {
+        let Some(r) = self.current.as_ref() else {
+            return;
+        };
+        let scale = r.layout.geometry.scale.max(0.01);
+        let covered = |m: &RectCss| {
+            let (y0, y1) = ((m.y * scale) as u32, ((m.y + m.h) * scale).ceil() as u32);
+            r.tiles
+                .bands
+                .iter()
+                .filter(|b| b.top_dev < y1 && b.top_dev + b.height_dev > y0)
+                .all(|b| {
+                    r.tiles.png.contains_key(&b.top_dev) || r.tiles.gpu.contains_key(&b.top_dev)
+                })
+        };
+        let shown = self.shown_start;
+        let ahead = &self.picks_ahead;
+        self.picks_on.retain(|nid, (option, at)| {
+            let rect = ahead
+                .get(&(nid.clone(), option.clone()))
+                .and_then(|p| p.shot.as_ref().map(|(m, _)| *m));
+            match rect {
+                None => false,
+                Some(m) => *at >= shown || !covered(&m),
+            }
+        });
     }
 
     /// A video on the page was pressed: its file goes to the pane, as a
@@ -2878,7 +3929,14 @@ impl PageDoc {
             scroll: px(0.),
             clip: frame,
         };
-        match hit_at(&render.openers, &render.links, &render.closers, &map, at) {
+        match hit_at(
+            &render.anchors,
+            &render.openers,
+            &render.links,
+            &render.closers,
+            &map,
+            at,
+        ) {
             Some(PageHit::Closer) => {
                 self.escape(cx);
                 Pressed::Took
@@ -2888,6 +3946,7 @@ impl PageDoc {
                 Pressed::Took
             }
             Some(PageHit::Link(l)) => self.follow(&l, cx),
+            Some(PageHit::Choice { nid, title, option }) => self.pick(nid, title, &option, cx),
             None => Pressed::Took,
         }
     }
@@ -2896,6 +3955,8 @@ impl PageDoc {
     /// before, else rendered now, in a live page opened for it if the one
     /// the tiles came from has gone.
     fn open_dialog(&mut self, id: String, cx: &mut Context<DocumentView>) {
+        self.hover_on = None;
+        self.drop_patch(cx);
         if let Some(old) = self.dialog.take() {
             give_back(old.image.into_iter().collect(), cx);
         }
@@ -3078,6 +4139,19 @@ impl PageDoc {
         if let Some(d) = self.dialog.take() {
             images.extend(d.image);
         }
+        images.extend(self.cards.drain().filter_map(|(_, c)| c.map(|c| c.image)));
+        images.extend(
+            self.picks_ahead
+                .drain()
+                .filter_map(|(_, p)| p.shot.map(|(_, image)| image)),
+        );
+        self.picks_on.clear();
+        self.pressing = None;
+        if let (Some((page, _)), Ok(engine)) = (self.touch.take(), &self.engine) {
+            let engine = engine.clone();
+            cx.background_spawn(async move { engine.close(page) })
+                .detach();
+        }
         self.work = None;
         self.settle = None;
         let n = images.len();
@@ -3162,11 +4236,62 @@ impl PageDoc {
             m.origin = origin;
         }
         self.view = Some(m);
+        // The picks drawn from memory, over every band, until a render made
+        // after them is in beneath ([`Self::retire_picks`]).
+        let mut picks: Option<Vec<gpui::AnyElement>> = self
+            .current
+            .as_ref()
+            .or(self.old.as_ref())
+            .and_then(|r| self.map_for(r))
+            .map(|map| {
+                self.picks_on
+                    .iter()
+                    .filter_map(|(nid, (option, _))| {
+                        let key: PickKey = (nid.clone(), option.clone());
+                        let (rect, image) = self.picks_ahead.get(&key)?.shot.as_ref()?;
+                        let b = place(*rect, &map)?;
+                        Some(
+                            img(ImageSource::Render(image.clone()))
+                                .absolute()
+                                .left(b.origin.x)
+                                .top(b.origin.y)
+                                .w(b.size.width)
+                                .h(b.size.height)
+                                .object_fit(ObjectFit::Fill)
+                                .into_any_element(),
+                        )
+                    })
+                    .collect()
+            });
         if let Some(old) = self.old.as_ref() {
             layers.extend(self.tiles_of(old, m));
+            if self.current.is_none() {
+                layers.extend(picks.take().into_iter().flatten());
+            }
         }
         if let Some(r) = self.current.as_ref() {
             layers.extend(self.tiles_of(r, m));
+            layers.extend(picks.take().into_iter().flatten());
+            // What a hover opened, over the bands it was opened on.
+            let card = self
+                .hover_on
+                .and_then(|i| self.cards.get(&i))
+                .and_then(Option::as_ref);
+            if let (Some(patch), Some(map)) = (card, self.map_for(r)) {
+                let at = place(patch.rect, &map).filter(|_| patch.generation == r.tiles.generation);
+                if let Some(b) = at {
+                    layers.push(
+                        img(ImageSource::Render(patch.image.clone()))
+                            .absolute()
+                            .left(b.origin.x)
+                            .top(b.origin.y)
+                            .w(b.size.width)
+                            .h(b.size.height)
+                            .object_fit(ObjectFit::Fill)
+                            .into_any_element(),
+                    );
+                }
+            }
             if debug() {
                 // What this frame hands the GPU, each time it changes: the
                 // soak's evidence that no more than five are ever resident.
@@ -3274,7 +4399,7 @@ fn write_notes(
             )
         })
     })?;
-    if layout_hash(&bytes) != rendered {
+    if layout_hash(&bytes).body != rendered.body {
         return Err(Words::said(|l| {
             fill(l.strings().parts.notes_save_changed, &[("name", &name)])
         }));
@@ -3479,6 +4604,14 @@ impl Backend for PageDoc {
         PageDoc::hover(self, at, cx);
     }
 
+    fn view_point(&self, x: f32, y: f32) -> Option<Point<Pixels>> {
+        PageDoc::view_point(self, x, y)
+    }
+
+    fn page_probe(&self) -> Option<String> {
+        PageDoc::page_probe(self)
+    }
+
     fn key(&mut self, ks: &Keystroke, floating: bool, cx: &mut Context<DocumentView>) -> bool {
         PageDoc::key(self, ks, floating, cx)
     }
@@ -3605,7 +4738,10 @@ mod tests {
             let layout = PageLayout {
                 page: None,
                 generation: 7,
-                rendered: LayoutHash(1),
+                rendered: LayoutHash {
+                    body: 1,
+                    picks: None,
+                },
                 geometry: Geometry {
                     css_width: 600,
                     viewport_css_height: 800,
@@ -3627,6 +4763,8 @@ mod tests {
                 dialogs: vec![],
                 diagnostics: vec![],
                 videos: None,
+                controls: None,
+                hovers: None,
             };
             let mut tiles = TileSet::new(&layout);
             tiles.gpu.insert(0, image.clone());
@@ -3703,7 +4841,10 @@ mod tests {
         let layout = PageLayout {
             page: None,
             generation: 1,
-            rendered: LayoutHash(1),
+            rendered: LayoutHash {
+                body: 1,
+                picks: None,
+            },
             geometry: Geometry {
                 css_width: 1200,
                 viewport_css_height: 900,
@@ -3733,6 +4874,8 @@ mod tests {
             dialogs: vec![],
             diagnostics: vec![],
             videos: None,
+            controls: None,
+            hovers: None,
         };
         let tiles = TileSet::new(&layout);
         p.current = Some(Rendered {
@@ -3773,15 +4916,23 @@ mod tests {
             assert_eq!(labels, ["01", "02", "03"], "the figure gets no pip");
             assert_eq!((p.reading_pips, p.reading_zones.len()), (3, 3));
             assert!(frame.list.is_none() && p.reading_cover.is_none());
-            // Every pip is inside the strip that opens the list, so the
-            // pointer cannot reach one without the list coming with it.
+            // Every pip is inside the strip that holds an open list, so the
+            // pointer crosses them from the rail to the list without it
+            // shutting; and outside the rail, so a pip alone does not open it.
             for (b, _) in &frame.pips {
                 assert!(f32::from(b.origin.x) >= 1200. - sections::EDGE, "{b:?}");
+                assert!(f32::from(b.origin.x) < 1200. - sections::OPEN_EDGE, "{b:?}");
             }
 
             // Mid-page: still shut.
             p.hover(Some(point(px(600.), px(450.))), cx);
             assert!(!p.reading_open);
+            // On a pip: lit, but the list stays shut, so whatever sits beside
+            // the pips (a note button, in a narrow pane) is still reachable.
+            let pip = frame.pips[0].0;
+            p.hover(Some(pip.center()), cx);
+            assert!(!p.reading_open);
+            assert_eq!(p.reading_hot, Some(0));
             // The right edge: open, with a row for every passage.
             p.hover(Some(point(px(1196.), px(450.))), cx);
             assert!(p.reading_open);
@@ -3921,6 +5072,68 @@ mod tests {
         page.pending_top = Some(0.25);
         page.land(&layout);
         assert_eq!(page.scroll_css, 1250.0, "no fragment: the saved place");
+    }
+
+    /// A press is handed to the page at the CSS point under it: the mapping
+    /// back from the view undoes [`place`] exactly, zoomed, scrolled and
+    /// offset, and a point outside the view is on no part of the page.
+    #[test]
+    fn a_view_point_maps_back_to_the_page_point_it_was_drawn_from() {
+        let map = PageToView {
+            origin: point(px(12.), px(30.)),
+            px_per_css: 1.25,
+            scroll: px(500.),
+            clip: Bounds {
+                origin: point(px(0.), px(0.)),
+                size: size(px(900.), px(700.)),
+            },
+        };
+        let rect = RectCss {
+            x: 64.0,
+            y: 820.0,
+            w: 40.0,
+            h: 10.0,
+        };
+        let drawn = place(rect, &map).expect("on screen");
+        let (x, y) = page_point(&map, drawn.origin).expect("inside the view");
+        assert!(
+            (x - rect.x).abs() < 1e-3 && (y - rect.y).abs() < 1e-3,
+            "{x}, {y}"
+        );
+        assert_eq!(page_point(&map, point(px(950.), px(10.))), None);
+    }
+
+    /// Nested controls (a button inside a pressable card) take the press on
+    /// the innermost, and a point on none of them is on none.
+    #[test]
+    fn the_smallest_rect_under_a_point_is_the_one_it_is_on() {
+        let card = RectCss {
+            x: 0.0,
+            y: 0.0,
+            w: 300.0,
+            h: 200.0,
+        };
+        let button = RectCss {
+            x: 20.0,
+            y: 20.0,
+            w: 60.0,
+            h: 30.0,
+        };
+        let elsewhere = RectCss {
+            x: 400.0,
+            y: 0.0,
+            w: 50.0,
+            h: 50.0,
+        };
+        let rects = [card, button, elsewhere];
+        assert_eq!(rect_at(&rects, (30.0, 30.0)), Some(1));
+        assert_eq!(rect_at(&rects, (200.0, 150.0)), Some(0));
+        assert_eq!(rect_at(&rects, (350.0, 10.0)), None);
+        assert_eq!(
+            rect_at(&rects, (80.0, 30.0)),
+            Some(0),
+            "the right edge is outside"
+        );
     }
 
     #[test]
@@ -4116,25 +5329,31 @@ mod tests {
         };
         let at = |x: f32, y: f32| point(px(x), px(y));
         assert_eq!(
-            hit_at(&openers, &links, &[], &scrolled, at(30., 110.)),
+            hit_at(&[], &openers, &links, &[], &scrolled, at(30., 110.)),
             Some(PageHit::Opener("d-evidence".into()))
         );
         assert_eq!(
-            hit_at(&openers, &links, &[], &scrolled, at(30., 205.)),
+            hit_at(&[], &openers, &links, &[], &scrolled, at(30., 205.)),
             Some(PageHit::Link(links[0].clone()))
         );
         assert_eq!(
-            hit_at(&openers, &links, &[], &scrolled, at(300., 400.)),
+            hit_at(&[], &openers, &links, &[], &scrolled, at(300., 400.)),
             None
         );
-        assert_eq!(hit_at(&openers, &links, &[], &scrolled, at(0., 0.)), None);
+        assert_eq!(
+            hit_at(&[], &openers, &links, &[], &scrolled, at(0., 0.)),
+            None
+        );
         // At the top of the page the button is 3,000 px below the view: a
         // press where it would be at scroll 0 finds nothing.
         let top = PageToView {
             scroll: px(0.),
             ..scrolled
         };
-        assert_eq!(hit_at(&openers, &links, &[], &top, at(30., 110.)), None);
+        assert_eq!(
+            hit_at(&[], &openers, &links, &[], &top, at(30., 110.)),
+            None
+        );
         // In an open dialog, drawn at 0.8 px per CSS px from (40, 60): its
         // close button wins over a dialog button under the same point.
         let dialog = PageToView {
@@ -4155,11 +5374,11 @@ mod tests {
             inside: Some("d-evidence".into()),
         }];
         assert_eq!(
-            hit_at(&under, &[], &[closer], &dialog, at(445., 70.)),
+            hit_at(&[], &under, &[], &[closer], &dialog, at(445., 70.)),
             Some(PageHit::Closer)
         );
         assert_eq!(
-            hit_at(&under, &[], &[], &dialog, at(445., 70.)),
+            hit_at(&[], &under, &[], &[], &dialog, at(445., 70.)),
             Some(PageHit::Opener("d-books".into()))
         );
     }

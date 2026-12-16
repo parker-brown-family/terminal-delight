@@ -648,9 +648,9 @@ pub fn now_epoch() -> i64 {
         .unwrap_or(0)
 }
 
-/// "3h 47m", "12m", "6d 4h" — how long until `ts`. `None` when the stamp is
-/// unparseable or already past, so a stale window renders as nothing rather than
-/// as a confident negative.
+/// "6.2 days", "14 hours", "8h 21m", "12m" — how long until `ts`. `None` when
+/// the stamp is unparseable or already past, so a stale window renders as
+/// nothing rather than as a confident negative.
 #[cfg(test)]
 pub fn until(ts: &str, now: i64) -> Option<String> {
     until_in(ts, now, crate::lang::Lang::En)
@@ -663,7 +663,47 @@ pub fn until_in(ts: &str, now: i64, l: crate::lang::Lang) -> Option<String> {
     if left <= 0 {
         return None;
     }
-    Some(compact_duration(left, l))
+    Some(countdown(left, l))
+}
+
+/// The reset worth shouting about: the countdown of the ceiling closest to
+/// full, among those whose reset is still ahead. That is the clock that frees
+/// the plan up. `None` when no limit carries a future reset — never a made-up
+/// countdown.
+pub fn headline_reset(
+    limits: &[Limit],
+    now: i64,
+    l: crate::lang::Lang,
+) -> Option<(&Limit, String)> {
+    limits
+        .iter()
+        .filter_map(|x| until_in(&x.resets_at, now, l).map(|t| (x, t)))
+        .max_by(|a, b| a.0.percent.total_cmp(&b.0.percent))
+}
+
+/// A reset countdown at the precision a person plans with. Parker,
+/// 2026-11-30: minutes only once a reset is single-digit hours away ("8 hours
+/// and 21 minutes"), and far out "6.2 days" rather than "6d 4h". Between ten
+/// hours and a day, whole hours. "ago" keeps [`compact_duration`].
+fn countdown(secs: i64, l: crate::lang::Lang) -> String {
+    const HOUR: i64 = 3600;
+    const DAY: i64 = 86_400;
+    let p = l.strings().parts;
+    if secs >= DAY {
+        // tenths of a day, rounded: 6 days 4 hours is 6.17, said "6.2"
+        let tenths = (secs * 10 + DAY / 2) / DAY;
+        crate::lang::fill(
+            p.usage_dur_days,
+            &[
+                ("i", &(tenths / 10).to_string()),
+                ("f", &(tenths % 10).to_string()),
+            ],
+        )
+    } else if secs >= 10 * HOUR {
+        crate::lang::fill(p.usage_dur_hours, &[("h", &(secs / HOUR).to_string())])
+    } else {
+        compact_duration(secs, l)
+    }
 }
 
 /// "just now", "4m ago", "3h ago" — how long since `ts`.
@@ -1083,6 +1123,33 @@ mod tests {
     }
 
     #[test]
+    fn the_headline_reset_is_the_fullest_ceiling_with_a_future_reset() {
+        use crate::lang::Lang;
+        let now = 1_800_000_000;
+        let lim = |label: &str, percent: f32, resets_at: String| Limit {
+            label: label.into(),
+            percent,
+            resets_at,
+        };
+        let limits = vec![
+            lim("Session (5-hour)", 0.30, fmt_rfc3339(now + 2 * 3600)),
+            lim("Weekly (7-day)", 0.91, fmt_rfc3339(now + 3600 + 16 * 60)),
+            // fuller still, but its reset is already behind us: not a countdown
+            lim("Stale", 0.99, fmt_rfc3339(now - 60)),
+            // fullest of all, but the vendor never said when it resets
+            lim("Unsaid", 1.0, String::new()),
+        ];
+        let (l, t) = headline_reset(&limits, now, Lang::En).unwrap();
+        assert_eq!(l.label, "Weekly (7-day)");
+        assert_eq!(t, "1h 16m");
+        let none = vec![lim("Unsaid", 1.0, String::new())];
+        assert!(
+            headline_reset(&none, now, Lang::En).is_none(),
+            "no reset is not a zero countdown"
+        );
+    }
+
+    #[test]
     fn countdowns_read_the_way_a_person_says_them() {
         let now = parse_epoch("2026-09-02T12:00:00Z").unwrap();
         assert_eq!(
@@ -1090,7 +1157,36 @@ mod tests {
             Some("3h 47m")
         );
         assert_eq!(until("2026-09-02T12:12:00Z", now).as_deref(), Some("12m"));
-        assert_eq!(until("2026-09-08T16:00:00Z", now).as_deref(), Some("6d 4h"));
+        // far out, tenths of a day; under a day, whole hours until single digits
+        assert_eq!(
+            until("2026-09-08T16:00:00Z", now).as_deref(),
+            Some("6.2 days")
+        );
+        assert_eq!(
+            until("2026-09-03T12:00:00Z", now).as_deref(),
+            Some("1.0 days")
+        );
+        assert_eq!(
+            until("2026-09-03T02:21:00Z", now).as_deref(),
+            Some("14 hours")
+        );
+        assert_eq!(
+            until("2026-09-02T22:00:00Z", now).as_deref(),
+            Some("10 hours")
+        );
+        assert_eq!(
+            until("2026-09-02T21:59:00Z", now).as_deref(),
+            Some("9h 59m")
+        );
+        assert_eq!(
+            until("2026-09-02T20:21:00Z", now).as_deref(),
+            Some("8h 21m")
+        );
+        // a language with a decimal comma says it that way
+        assert_eq!(
+            until_in("2026-09-08T16:00:00Z", now, crate::lang::Lang::De).as_deref(),
+            Some("6,2 Tage")
+        );
         // a window that has already rolled over renders as nothing, never as -3h
         assert_eq!(until("2026-09-02T11:00:00Z", now), None);
         assert_eq!(

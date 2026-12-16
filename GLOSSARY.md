@@ -97,6 +97,15 @@ layer shared by every pane. Page: `/ui-config`.
 such a window lets `ctl` change MCP policy or act as a person (`bench`, `doc`,
 `tabs`, `adopt`); an ordinary window refuses. Page: `/ctl`.
 
+**tab request (0.5.6)** — `ctl request-tab`: something outside the window (the
+Folio launcher, a script) asks an ordinary window for a tab. Nothing opens until
+a person presses Enter or Open on the question it draws; Esc drops it. The one
+way into a live window that the fence leaves, because it ends in a person's
+press. A **desktop press** is that press made earlier, in the Omarchy shell (a
+card dropped on the Do Everything Strap): the window checks that the shell
+started the caller and asks it whether the press happened, then opens the tab
+without asking again. Page: `/ctl`.
+
 **Restricted (0.5.0)** — `terminal-delight restricted run`: an offline command
 with one project directory, a temporary home and no host services. Page:
 `/restricted`.

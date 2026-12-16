@@ -52,8 +52,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use docview::engine::{
-    bands, layout_hash, png_size, ConcurSupport, EngineError, Geometry, PageEngine, PageLayout,
-    PageRequest,
+    bands, layout_hash, png_size, ConcurSupport, EngineError, Geometry, InputAnswer, PageEngine,
+    PageInput, PageLayout, PageRequest,
 };
 use docview::notes;
 use docview::pref::Html;
@@ -726,6 +726,75 @@ fn the_first_screen_taken_early_is_the_picture_a_clipped_capture_takes() {
         );
         rig.engine.close(page);
     }
+    rig.done();
+}
+
+/// A brief's panels are photographed without the blur behind them. Three things keep theirs: a
+/// page that is not a brief, a dialog, and a hover card. Sharp stripes behind each piece of
+/// glass tell which is which: blurred, they come out one grey.
+#[test]
+fn only_a_briefs_panels_are_photographed_without_their_blur() {
+    let Some(mut rig) = Rig::new("brief-blur", Html::default(), Duration::from_secs(300)) else {
+        return;
+    };
+    let dir = scratch("brief-blur-pages");
+    let page = |name: &str, root: &str| {
+        let path = dir.join(name);
+        std::fs::write(
+            &path,
+            format!(
+                "<!doctype html><style>:root {{ {root} }} \
+                 body {{ margin: 0; height: 800px; background: repeating-linear-gradient(90deg, #000 0 8px, #fff 8px 16px); }} \
+                 .pane, .before::before, .tip {{ position: absolute; left: 0; width: 400px; height: 100px; content: ''; }} \
+                 .pane {{ top: 0; }} .before::before {{ top: 200px; }} .tip {{ top: 400px; }} .inner {{ top: 600px; backdrop-filter: none !important; }} .inner i {{ position: absolute; inset: 0; backdrop-filter: blur(20px); }} \
+                 .pane, .before::before, .tip, dialog {{ backdrop-filter: blur(20px); }} \
+                 dialog {{ margin: 0; left: 0; top: 0; width: 400px; height: 100px; padding: 0; border: 0; background: none; }} \
+                 dialog::backdrop {{ background: none; }}</style>\
+                 <section class=pane></section><div class=before></div><div class=tip></div><div class=\"tip inner\"><i></i></div><dialog id=d></dialog>"
+            ),
+        )
+        .unwrap();
+        path
+    };
+    // Light against dark along one row through the middle of a piece of
+    // glass, well inside its edges.
+    let contrast = |png: &[u8], y: u32| {
+        let img = image::load_from_memory(png).unwrap().to_luma8();
+        let row = (100..300).map(|x| img.get_pixel(x, y).0[0]);
+        row.clone().max().unwrap() - row.min().unwrap()
+    };
+    let g = Geometry {
+        scale: 1.0,
+        ..NARROW
+    };
+    let mut seen = Vec::new();
+    for (name, root) in [
+        ("brief.html", "--glass-blur: blur(16px) saturate(1.5);"),
+        ("other.html", "--another: 1;"),
+    ] {
+        let layout = rig.open(&page(name, root), g).unwrap();
+        let id = layout.page.unwrap();
+        let png = rig
+            .engine
+            .tile(id, layout.generation, layout.bands()[0])
+            .unwrap()
+            .png;
+        let dialog = rig.engine.dialog(id, layout.generation, "d").unwrap().png;
+        seen.push([50, 250, 450, 650].map(|y| contrast(&png, y) > 200));
+        // The panel under the dialog is sharp in a brief; the dialog's own
+        // blur softens it either way.
+        assert!(
+            contrast(&dialog, 50) < 60,
+            "{name}: the dialog lost its blur"
+        );
+        rig.engine.close(id);
+    }
+    assert_eq!(
+        seen,
+        [[true, true, false, false], [false; 4]],
+        "sharp behind the panel, its ::before, the hover card and glass inside one; a brief, then another page"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
     rig.done();
 }
 
@@ -1489,6 +1558,364 @@ fn a_pages_videos_are_reported_with_their_boxes_and_files() {
         vec![0.0, 180.0, 360.0, 540.0, 720.0, 774.0],
         "each where the page puts it"
     );
+    let _ = std::fs::remove_dir_all(&dir);
+    rig.done();
+}
+
+/// A page with a hover card, an expandable section and a button that asks
+/// `confirm()`, the last two below the first screen. The card behaves like
+/// data-figures' hovercard.js: it opens after the pointer rests 300 ms on its
+/// mark, and shuts on scroll and when the pointer leaves.
+const PRESSABLE: &str = "<!DOCTYPE html><html><head><style>\
+    html { scroll-behavior: smooth } body { margin: 0; font: 16px sans-serif }\
+    .tip { position: fixed; display: none; width: 220px; height: 90px; background: #345; color: #fff }\
+    .tip.on { display: block }\
+    </style></head><body>\
+    <p style=\"height: 1500px\">top of the page <a href=\"#x\">a link</a> <button data-dlg=\"d\">a dialog</button></p>\
+    <p style=\"margin-top: 0\"><span id=\"mark\" data-tip=\"what the mark is\">a mark</span></p>\
+    <details id=\"more\"><summary id=\"open\">more</summary><div style=\"height: 400px\">inside</div></details>\
+    <p><button id=\"ask\">ask</button> <span id=\"said\">unasked</span></p>\
+    <p style=\"height: 1200px\">bottom</p>\
+    <dialog id=\"d\"><button id=\"in-dialog\">in a dialog</button></dialog>\
+    <div class=\"tip\" id=\"tip\"></div>\
+    <script>\
+    var tip = document.getElementById('tip'), wait = 0;\
+    document.getElementById('ask').onclick = function () { document.getElementById('said').textContent = 'answered ' + confirm('sure?'); };\
+    document.addEventListener('pointerover', function (e) {\
+      clearTimeout(wait); var n = e.target.closest('[data-tip]');\
+      if (!n) { tip.classList.remove('on'); return; }\
+      wait = setTimeout(function () { var r = n.getBoundingClientRect(); tip.textContent = n.dataset.tip;\
+        tip.style.left = r.left + 'px'; tip.style.top = (r.bottom + 6) + 'px'; tip.classList.add('on'); }, 300);\
+    });\
+    document.addEventListener('pointerout', function (e) { if (!e.relatedTarget) { clearTimeout(wait); tip.classList.remove('on'); } });\
+    addEventListener('scroll', function () { clearTimeout(wait); tip.classList.remove('on'); }, { passive: true });\
+    </script></body></html>";
+
+/// A press or a hover the reader does not answer itself reaches the page's
+/// own script (docs/plans/html-press-through). The probe reports what can be
+/// pressed and hovered, leaving out what TD answers itself; a hover below
+/// the first screen opens its card and comes back as a picture of it; a
+/// press opens an expandable section and the page is laid out again,
+/// taller; a `confirm()` is answered no rather than blocking; and none of
+/// it is in the bands photographed afterwards.
+#[test]
+fn a_press_and_a_hover_reach_the_pages_own_script() {
+    let Some(mut rig) = Rig::new("press-through", Html::default(), Duration::from_secs(300)) else {
+        return;
+    };
+    let dir = scratch("press-through");
+    let page = dir.join("pressable.html");
+    std::fs::write(&page, PRESSABLE).unwrap();
+    let layout = rig.open(&page, NARROW).unwrap();
+    let id = layout.page.expect("a live page");
+    let controls = layout
+        .controls
+        .clone()
+        .expect("this probe reports controls");
+    let hovers = layout
+        .hovers
+        .clone()
+        .expect("this probe reports hover marks");
+    assert_eq!(hovers.len(), 1, "the one mark: {hovers:?}");
+    let mark = hovers[0];
+    assert!(mark.y > 1500.0, "below the first band: {mark:?}");
+    // The summary and the ask button; never the link, the dialog button or
+    // what is inside the dialog, which TD answers itself.
+    assert_eq!(controls.len(), 2, "{controls:?}");
+    let summary = controls[0];
+    let ask = controls[1];
+    assert!(summary.y > mark.y && ask.y > summary.y, "{controls:?}");
+
+    // The first screen, which the engine photographs as the page shows it
+    // rather than by a clip: any scroll or card left on the page is in it.
+    let first = layout.bands()[0];
+    let before = rig.engine.tile(id, layout.generation, first).unwrap().png;
+
+    let hover = rig
+        .engine
+        .input(
+            id,
+            layout.generation,
+            PageInput::Hover {
+                x: mark.x + 4.0,
+                y: mark.y + mark.h / 2.0,
+            },
+        )
+        .unwrap();
+    let InputAnswer::Patch(patch) = hover else {
+        panic!("the hover opened the card, so something changed: {hover:?}");
+    };
+    assert!(
+        patch.rect.y <= mark.y && patch.rect.y + patch.rect.h >= mark.y + mark.h + 90.0,
+        "the picture holds the mark and the 90 px card under it: {:?}",
+        patch.rect
+    );
+    let (w, h) = png_size(&patch.png).expect("a PNG");
+    assert!(w > 0 && h > 0);
+    // The card is open and the page scrolled to it: a band asked for now is
+    // still the page as it rests.
+    let mid = rig.engine.tile(id, layout.generation, first).unwrap().png;
+    assert!(
+        before == mid,
+        "a band photographed while a card is open does not show it"
+    );
+
+    let press = rig
+        .engine
+        .input(
+            id,
+            layout.generation,
+            PageInput::Press {
+                x: summary.x + 4.0,
+                y: summary.y + summary.h / 2.0,
+            },
+        )
+        .unwrap();
+    let InputAnswer::Relaid(opened) = press else {
+        panic!("the section opened, so the page changed: {press:?}");
+    };
+    assert!(
+        opened.height_css >= layout.height_css + 390.0,
+        "400 px of section opened: {} then {}",
+        layout.height_css,
+        opened.height_css
+    );
+    assert_ne!(opened.generation, layout.generation);
+    assert!(matches!(
+        rig.engine.tile(id, layout.generation, first),
+        Err(EngineError::Stale)
+    ));
+    let ask_now = opened.controls.as_ref().unwrap()[1];
+    assert!(ask_now.y >= ask.y + 390.0, "the button moved down with it");
+
+    let started = Instant::now();
+    let asked = rig
+        .engine
+        .input(
+            id,
+            opened.generation,
+            PageInput::Press {
+                x: ask_now.x + 4.0,
+                y: ask_now.y + ask_now.h / 2.0,
+            },
+        )
+        .unwrap();
+    assert!(
+        started.elapsed() < Duration::from_secs(5),
+        "confirm() was answered (by the DevTools client), not left open"
+    );
+    let InputAnswer::Relaid(answered) = asked else {
+        panic!("the page wrote its answer, so it changed: {asked:?}");
+    };
+
+    // The first band is above everything pressed: photographed again, it is
+    // the picture it was, with no card, no scroll and no pointer in it.
+    let after = rig.engine.tile(id, answered.generation, first).unwrap().png;
+    assert!(
+        before == after,
+        "the first band is unchanged by what happened below it"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+    rig.done();
+}
+
+/// A control whose script takes the page to another file closes the page
+/// rather than leave it showing that file: the press answers `Closed`, as a
+/// page the browser lost would, and nothing more is photographed from it.
+#[test]
+fn a_press_that_navigates_away_closes_the_page() {
+    let Some(mut rig) = Rig::new("press-away", Html::default(), Duration::from_secs(300)) else {
+        return;
+    };
+    let dir = scratch("press-away");
+    let page = dir.join("leaves.html");
+    std::fs::write(
+        dir.join("elsewhere.html"),
+        "<!DOCTYPE html><p>another file</p>",
+    )
+    .unwrap();
+    std::fs::write(
+        &page,
+        "<!DOCTYPE html><html><body style=\"margin:0\">\
+         <button id=\"go\" style=\"display:block;width:200px;height:40px\" \
+           onclick=\"location.href='elsewhere.html'\">go</button></body></html>",
+    )
+    .unwrap();
+    let layout = rig.open(&page, NARROW).unwrap();
+    let id = layout.page.expect("a live page");
+    let go = layout.controls.as_ref().unwrap()[0];
+    let pressed = rig.engine.input(
+        id,
+        layout.generation,
+        PageInput::Press {
+            x: go.x + 4.0,
+            y: go.y + 4.0,
+        },
+    );
+    assert!(matches!(pressed, Err(EngineError::Closed)), "{pressed:?}");
+    let first = layout.bands()[0];
+    assert!(matches!(
+        rig.engine.tile(id, layout.generation, first),
+        Err(EngineError::Closed)
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    rig.done();
+}
+
+/// A tick changes a property, not the markup, and a select list opens a
+/// popup outside the page: both used to leave the picture as it was. A tick
+/// now re-lays the page out, and a select list opens inside the page, taller,
+/// and takes the option pressed in it.
+#[test]
+fn a_tick_and_a_select_list_answer_a_press() {
+    let Some(mut rig) = Rig::new("press-form", Html::default(), Duration::from_secs(300)) else {
+        return;
+    };
+    let dir = scratch("press-form");
+    let page = dir.join("form.html");
+    std::fs::write(
+        &page,
+        "<!DOCTYPE html><html><body style=\"margin:0;font:16px sans-serif\">\
+         <input type=\"checkbox\" id=\"tick\" style=\"display:block;width:30px;height:30px;margin:0\">\
+         <select id=\"sel\" style=\"display:block;width:200px;font:16px sans-serif;margin:0\">\
+         <option>Red</option><option>Green</option><option>Blue</option></select>\
+         <p id=\"below\" style=\"margin:0\">below</p></body></html>",
+    )
+    .unwrap();
+    let layout = rig.open(&page, NARROW).unwrap();
+    let id = layout.page.expect("a live page");
+    let controls = layout.controls.clone().unwrap();
+    assert_eq!(controls.len(), 2, "{controls:?}");
+    let (tick, sel) = (controls[0], controls[1]);
+
+    let ticked = rig
+        .engine
+        .input(
+            id,
+            layout.generation,
+            PageInput::Press {
+                x: tick.x + 10.0,
+                y: tick.y + 10.0,
+            },
+        )
+        .unwrap();
+    let InputAnswer::Relaid(after_tick) = ticked else {
+        panic!("a tick changed nothing: {ticked:?}");
+    };
+
+    let opened = rig
+        .engine
+        .input(
+            id,
+            after_tick.generation,
+            PageInput::Press {
+                x: sel.x + 8.0,
+                y: sel.y + sel.h / 2.0,
+            },
+        )
+        .unwrap();
+    let InputAnswer::Relaid(open) = opened else {
+        panic!("the select list did not open in the page: {opened:?}");
+    };
+    let list = open.controls.as_ref().unwrap()[1];
+    assert!(
+        list.h > sel.h * 2.0,
+        "the list is {} px tall, closed it was {}",
+        list.h,
+        sel.h
+    );
+
+    // The middle of three rows is Green.
+    let picked = rig
+        .engine
+        .input(
+            id,
+            open.generation,
+            PageInput::Press {
+                x: list.x + 8.0,
+                y: list.y + list.h / 2.0,
+            },
+        )
+        .unwrap();
+    let InputAnswer::Relaid(closed) = picked else {
+        panic!("picking an option changed nothing: {picked:?}");
+    };
+    let back = closed.controls.as_ref().unwrap()[1];
+    assert!(
+        (back.h - sel.h).abs() < 2.0,
+        "the list folded back to {} px, not {}",
+        back.h,
+        sel.h
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+    rig.done();
+}
+
+/// A pick is drawn from the kept page without waiting for the brief to be
+/// drawn again from the saved file: the choice is shown picked, photographed
+/// at once, and the page put back as it was.
+#[test]
+fn a_pick_is_photographed_at_once_and_the_page_put_back() {
+    let Some(mut rig) = Rig::new("pick-now", Html::default(), Duration::from_secs(300)) else {
+        return;
+    };
+    let dir = scratch("pick-now");
+    let page = dir.join("choice.html");
+    std::fs::write(
+        &page,
+        "<!DOCTYPE html><html><head><style>\
+         body{margin:0;font:16px sans-serif;background:#123}\
+         .option{display:inline-block;width:120px;height:60px;margin:30px;border:2px solid #456;color:#eee}\
+         .option.picked{border-color:#7f7;background:#264}\
+         </style></head><body><p style=\"height:120px;margin:0\">above</p>\
+         <div class=\"ask choice\" data-nid=\"q-fruit\"><div class=\"options\">\
+         <div class=\"option\"><h4>Apple</h4></div><div class=\"option\"><h4>Banana</h4></div>\
+         </div></div></body></html>",
+    )
+    .unwrap();
+    let layout = rig.open(&page, NARROW).unwrap();
+    let id = layout.page.expect("a live page");
+    let band = layout.bands()[0];
+    let before = rig.engine.tile(id, layout.generation, band).unwrap().png;
+
+    let started = std::time::Instant::now();
+    let picked = rig
+        .engine
+        .show_pick(id, layout.generation, "q-fruit", Some("Banana"))
+        .unwrap()
+        .expect("the choice is on the page");
+    let took = started.elapsed();
+    assert!(
+        picked.rect.y > 80.0 && picked.rect.y < 130.0,
+        "{:?}",
+        picked.rect
+    );
+    // Put back: straight after the pick, the band is the file's again.
+    let after = rig.engine.tile(id, layout.generation, band).unwrap().png;
+    assert_eq!(before, after, "the pick stayed on the page");
+    // Left on the page, a pick changes the band; taken away, it is the file's again.
+    rig.engine
+        .set_pick(id, layout.generation, "q-fruit", Some("Banana"))
+        .unwrap();
+    let left = rig.engine.tile(id, layout.generation, band).unwrap().png;
+    assert_ne!(before, left, "a pick left on the page did not show");
+    rig.engine
+        .set_pick(id, layout.generation, "q-fruit", None)
+        .unwrap();
+    let cleared = rig.engine.tile(id, layout.generation, band).unwrap().png;
+    assert_eq!(before, cleared, "taking the pick away left it showing");
+    let none = rig
+        .engine
+        .show_pick(id, layout.generation, "q-fruit", None)
+        .unwrap()
+        .expect("the choice is on the page");
+    assert_ne!(picked.png, none.png, "the picked card looks like no pick");
+    assert!(took < Duration::from_secs(2), "a pick took {took:?}");
+    assert!(rig
+        .engine
+        .show_pick(id, layout.generation, "q-none", Some("Banana"))
+        .unwrap()
+        .is_none());
     let _ = std::fs::remove_dir_all(&dir);
     rig.done();
 }

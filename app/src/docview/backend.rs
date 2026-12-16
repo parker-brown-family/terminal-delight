@@ -154,6 +154,18 @@ pub trait Backend {
     /// them.
     fn hover(&mut self, _at: Option<Point<Pixels>>, _cx: &mut Context<DocumentView>) {}
 
+    /// Where a point on the page, in its own CSS pixels, is drawn in the
+    /// view, for `ctl doc press` and `ctl doc hover`. Only a page has one.
+    fn view_point(&self, _x: f32, _y: f32) -> Option<Point<Pixels>> {
+        None
+    }
+
+    /// The page's controls, hover marks and press and hover times, as one
+    /// line of JSON for `ctl doc page`. Only a page has one.
+    fn page_probe(&self) -> Option<String> {
+        None
+    }
+
     /// A key the pane's layer ladder handed over. `floating` says the view is
     /// the floating square, which the pane's Escape closes. Answers whether
     /// the key was taken; one that was not is the pane's.

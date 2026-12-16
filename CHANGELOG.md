@@ -7,6 +7,96 @@ reaches 1.0. Until then, `0.x` minor bumps may include breaking changes.
 
 ## [Unreleased]
 
+### Upgrading from 0.5.5
+
+- **Restart everything to finish the update.** 0.5.6 talks to its session host
+  differently from 0.5.5, so the new window cannot take over terminals an older
+  host is running. Your tabs, folders and agent conversations come back;
+  scrollback and programs running in a plain shell do not.
+
+### Agents
+
+- **A resting agent's pane no longer comes back cut off on the right.** Opening a
+  panel or a second pane beside an agent that had gone to rest, or closing one,
+  cropped its screen while the agent was frozen and could not redraw. The right
+  side stayed empty, or the prompt box stayed short, until something made the
+  agent draw again. A change of size now wakes the agent for long enough to
+  repaint, and it goes back to rest by the usual rule.
+- **A Claude Code pane shows its prompt cache, and can keep it warm.** A chip on
+  the left of the header says how long the cache has left and how large it is.
+  Click it, or use the pane's right-click menu, to keep it warm for 2, 4, 8, 16
+  or 24 hours: Terminal Delight types one short ping into that conversation five
+  minutes before the cache would expire. It is off until you choose it, uses a
+  little of your allowance for each ping, and stops with a reason if a ping finds
+  the cache already gone.
+- **The allowance cards lead with when each window refills.** There is one card
+  per subscription, with the weekly reset as the large clock and the five-hour
+  window under it.
+- **Agents at once** is a slider on CONFIG › Agents: how many agents other agents
+  may have running, from 1 to 64. It is still eight until you move it. Saving one
+  answer on that page no longer puts back an older copy of the others.
+- Codex starts again in a pane on Omarchy 4.6, whose account launcher and
+  Terminal Delight's own ran each other without end.
+- `list_panes` shows every agent in the window that you have not put off-limits,
+  including the members of a team. Reading one still needs a line you drew.
+- `floor_position` and `whoami` say whether you promoted the pane to
+  orchestrator.
+
+### Documents
+
+- **Buttons and hover cards in an HTML brief work in the reader.** A press on a
+  control, a tick box, a select list or a choice card reaches the page, and
+  resting the pointer on a marked name shows its card. A choice is saved into the
+  brief as a note. `interactive = false` in `documents.toml` turns the page's own
+  controls off.
+- **A PDF in the floating square wears the theme.** Its pages come up dark in the
+  theme's colours, and the **Paper** chip shows them as printed. Pictures keep
+  their own colours when `mutool` is installed.
+- **Typing cannot approve a page an agent opens.** A page an agent opens over its
+  pane writes no note and no CONCUR stamp from the keyboard until you press ↑, ↓,
+  PgUp, PgDn, Home or End, or use the pointer on it. The strip under the page says
+  so. In 0.5.5, `]` and `c` typed as it opened saved an approval.
+- **Opening a brief takes less of your processor.** Terminal Delight draws a brief
+  without the blur behind its glass panels, which the brief's own soft wallpaper
+  mostly hid. That saves 29 to 58% of the browser's processor time, about a second
+  a brief. Dialogs, hover cards and other pages keep their blur.
+- A brief's list of sections opens only from the rail at the right edge, so the
+  note button beside it can be reached.
+
+### Tabs and the desktop
+
+- **A launcher can ask your window for a tab.** `terminal-delight ctl
+  request-tab --cwd <dir> [--run <cmd>] [--from <name>]` puts a question on the
+  window, such as *Folio asks to open a tab in ~/Work/x that runs: claude*.
+  Enter or Open makes the tab under UNFILED; Esc drops it. Nothing opens without
+  your press, which is why an ordinary window takes it when it refuses `adopt`.
+- **A press on your Omarchy desktop opens its tab at once, already named.** When
+  something in the desktop shell asks for a tab because you pressed it, such as a
+  card on the Do Everything Strap, the window opens it without asking you again.
+  The window asks the shell itself whether the press happened, so an agent or a
+  script that only says so still gets the question. `request-tab` also takes
+  `--tab <name>` and `--pane <name>`, which name the tab in the left bar and the
+  pane it opens.
+- A pane that ends in the background no longer moves you to another tab or takes
+  the keyboard out of a rename or search box.
+
+### Fixes
+
+- **Re-snapshots preserve `ORIGIN` cursor position and reset scroll margins and
+  alt screen.** `gridwire::encode_snapshot` now restores `TermMode::ORIGIN`
+  (`?6h`/`?6l`) before cursor placement (preventing `?6h` from homing the cursor
+  to `(0, 0)` and triggering repeated divergence repairs) and resets active
+  DECSTBM scroll margins (`\x1b[r`) and stray alternate-screen state
+  (`\x1b[?1049l`) before repainting.
+- **Session host saves, resize bursts and fresh session IDs stay coherent.**
+  `Host::save` no longer overwrites the in-memory layout before the catastrophic
+  shrink guard passes (so a refused shrink cannot break subsequent checkpoints);
+  `HostLink` tracks fire-and-forget resize replies so dragging a window edge
+  past 64 resize frames does not desync the next RPC; and `fresh_hosted_id`
+  skips IDs that already have a live or unresponsive host socket without a
+  `.toml` file yet.
+- `serde_json` is 1.0.157, which fixes RUSTSEC-2026-0649 and RUSTSEC-2026-0650.
+
 ## [0.5.5] — 2026-11-25
 
 ### Upgrading from 0.5.4

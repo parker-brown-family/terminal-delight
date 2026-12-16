@@ -42,6 +42,7 @@ use std::time::Duration;
 
 use gpui::Context;
 
+use crate::desktop_press::{Claim, DesktopPress, ANSWER_WAIT};
 use crate::{mcp, mcp_transport, theme, Workspace};
 
 /// A tile adoption: open a fresh pane at `cwd`, optionally running `run` in it
@@ -52,6 +53,47 @@ pub(crate) struct AdoptReq {
     pub cwd: Option<String>,
     pub run: Option<String>,
 }
+
+/// A request for a tab, from outside the window: open a pane at `cwd`, perhaps
+/// running `run`, on behalf of `from`.
+///
+/// Unlike [`AdoptReq`] this is not person-acting, so a live window takes it,
+/// but nothing opens on arrival. The window shows it as a question and only a
+/// person's press opens the tab: theirs in the window
+/// (`Workspace::answer_tab_request`), or the one they have already made in the
+/// desktop shell, which the window checks for itself ([`DesktopPress`]).
+/// That is what lets a launcher such as Folio, or the desktop, reach a live
+/// window without reopening the hole the fence closed: anything may ask, nobody
+/// but the person can say yes.
+#[derive(Debug, PartialEq, Clone, Default)]
+pub(crate) struct TabRequestReq {
+    /// Who is asking, in the asker's own words: one line, at most
+    /// [`TAB_REQUEST_FROM_MAX`] characters. `None` when it did not say.
+    pub from: Option<String>,
+    /// Where the tab opens. Always absolute.
+    pub cwd: String,
+    /// The command line the new shell runs, shown to the person verbatim before
+    /// they agree to it. `None` is a plain shell.
+    pub run: Option<String>,
+    /// What the tab is called in the left bar once it opens, and what its pane
+    /// is called in its header. `None` leaves the name the window would give.
+    pub tab: Option<String>,
+    pub pane: Option<String>,
+    /// The asker says a person has just pressed something to send this. A claim
+    /// and no more: it only makes the window find out ([`DesktopPress::of`]).
+    pub pressed: Option<Claim>,
+}
+
+/// The longest name an asker may give itself on a tab request.
+pub(crate) const TAB_REQUEST_FROM_MAX: usize = 40;
+/// The longest command line a tab request may carry: long enough for an agent
+/// launch with a prompt, short enough to read in full before pressing Enter.
+pub(crate) const TAB_REQUEST_RUN_MAX: usize = 400;
+/// The longest name a tab request may give its tab or its pane.
+pub(crate) const TAB_REQUEST_NAME_MAX: usize = 80;
+/// The least time between two tab requests the socket takes. A looping caller
+/// can knock once a second, and never queue a pile of questions.
+const TAB_REQUEST_GAP: Duration = Duration::from_millis(1000);
 
 /// Who is asking, as they worked it out from their own process tree.
 ///
@@ -89,6 +131,9 @@ pub(crate) enum Req {
     Set(bool),
     Toggle,
     Adopt(AdoptReq),
+    /// A tab somebody outside the window asked for, waiting on a person.
+    /// With the proof of a desktop press, if the caller had one.
+    RequestTab(TabRequestReq, Option<DesktopPress>),
     McpPolicy(McpPolicy),
     Tabs(Vec<TabOp>),
     /// Choose the chrome skin for this window: a builtin id, `custom` for the
@@ -127,6 +172,10 @@ pub(crate) enum Req {
     DocClose(mpsc::Sender<String>),
     /// Scroll a floating document. See [`Cmd::DocScroll`].
     DocScroll(f32, mpsc::Sender<String>),
+    /// Read a floating page's controls and times. See [`Cmd::DocPage`].
+    DocPage(mpsc::Sender<String>),
+    /// Press or rest on a floating page. See [`Cmd::DocInput`].
+    DocInput(bool, f32, f32, mpsc::Sender<String>),
     /// Read what an open brief shows of its notes. See [`Cmd::DocNotes`].
     DocNotes(mpsc::Sender<String>),
     /// Add, delete, concur or save in an open brief. See [`Cmd::DocNote`].
@@ -383,6 +432,7 @@ enum Cmd {
     PaintStatus,
     Paint(Req),
     Adopt(AdoptReq),
+    RequestTab(TabRequestReq),
     /// A whole JSON-RPC line for the MCP handler, verbatim, plus who is asking
     /// when they were able to work it out.
     McpRpc(Option<Caller>, String),
@@ -444,6 +494,15 @@ enum Cmd {
     /// Scroll the floating document by this many logical pixels, down when
     /// positive — the wheel over it, for a caller with no pointer.
     DocScroll(f32),
+    /// A floating page's controls and hover marks, in page CSS pixels, where
+    /// the view is, and the last press and hover times: one line of JSON
+    /// after the pane's answer. For timing presses and hovers in a real
+    /// window, which nothing else on the socket can reach.
+    DocPage,
+    /// A press (`true`) or the pointer resting (`false`) at a point on the
+    /// floating page, in its own CSS pixels, through the handlers a hand
+    /// reaches. The point must be in view (`doc scroll` first).
+    DocInput(bool, f32, f32),
     /// What an open brief shows of its notes: the state, the bar's counts,
     /// and the map copy map would give — one line of JSON after the pane's
     /// answer. For a caller with no eyes, which is how the notes layer is
@@ -526,11 +585,12 @@ const USAGE: &str = "ping | whoami | paint on|off|toggle|status | \
      bench on|off|toggle|choose <n>|submit|say <text>|type <text>|probe | \
      bench click|hover <x> <y> [alt|ctrl|ctrl-alt] | \
      doc here <absolute path> | doc beside <absolute path> | doc close | \
-     doc scroll <pixels> | doc notes | doc note add <nid> <text> | \
+     doc scroll <pixels> | doc page | doc press|hover <x> <y> | doc notes | doc note add <nid> <text> | \
      doc note delete <nid> <text> | doc concur <nid> | doc save | \
      mcp status | mcp on|off, mcp writes on|off, mcp expose agents|all (err unless the window started with TD_MCP_SCRIPTED=1) | \
      mcp rpc <json> | mcp from <session> <pane|-> rpc <json> | \
      adopt {\"cwd\":\"/…\",\"run\":\"…\"} | \
+     request-tab {\"cwd\":\"/…\",\"run\":\"…\",\"from\":\"…\"} | \
      tabs [{\"op\":\"name\",\"pane\":1234,\"name\":\"DEV\"}, …] | \
      tab name <text> | tab group <name> | tab ungroup";
 
@@ -539,6 +599,9 @@ fn parse_line(s: &str) -> Result<Cmd, String> {
     // else stays word-shaped.
     if let Some(rest) = s.strip_prefix("adopt ") {
         return parse_adopt(rest.trim()).map(Cmd::Adopt);
+    }
+    if let Some(rest) = s.strip_prefix("request-tab ") {
+        return parse_request_tab(rest.trim()).map(Cmd::RequestTab);
     }
     // `bench say` carries a whole sentence: take the remainder VERBATIM
     // rather than splitting it into words, or every prompt loses its spacing.
@@ -677,6 +740,15 @@ fn parse_line(s: &str) -> Result<Cmd, String> {
             nid: (*nid).to_string(),
         })),
         ["doc", "save"] => Ok(Cmd::DocNote(crate::docview::NotesCommand::Save)),
+        ["doc", "page"] => Ok(Cmd::DocPage),
+        ["doc", verb @ ("press" | "hover"), x, y] => match (x.parse::<f32>(), y.parse::<f32>()) {
+            (Ok(x), Ok(y)) if x.is_finite() && y.is_finite() => {
+                Ok(Cmd::DocInput(*verb == "press", x, y))
+            }
+            _ => Err(format!(
+                "doc {verb}: {x:?} {y:?} is not a point on the page"
+            )),
+        },
         ["doc", "scroll", px] => px
             .parse::<f32>()
             .ok()
@@ -765,6 +837,55 @@ fn parse_adopt(json: &str) -> Result<AdoptReq, String> {
         return Err("adopt: needs cwd and/or run".into());
     }
     Ok(AdoptReq { cwd, run })
+}
+
+/// The `request-tab` payload: `cwd` (absolute, required), `run`, `from`, `tab`,
+/// `pane` and `pressed` (optional). Stricter than [`parse_adopt`] because what it carries is shown
+/// to a person as the thing they are agreeing to: a control character could
+/// draw a second line on the card, so it is refused rather than flattened, and
+/// a command too long to read whole is refused rather than cut.
+fn parse_request_tab(json: &str) -> Result<TabRequestReq, String> {
+    let v: serde_json::Value =
+        serde_json::from_str(json).map_err(|e| format!("request-tab payload is not JSON: {e}"))?;
+    if !v.is_object() {
+        return Err("request-tab: payload must be a JSON object".into());
+    }
+    let take = |k: &str, max: usize| -> Result<Option<String>, String> {
+        match &v[k] {
+            serde_json::Value::Null => Ok(None),
+            serde_json::Value::String(s) if s.trim().is_empty() => Ok(None),
+            serde_json::Value::String(s) if s.chars().any(char::is_control) => {
+                Err(format!("request-tab: {k} must be one line"))
+            }
+            serde_json::Value::String(s) if s.chars().count() > max => {
+                Err(format!("request-tab: {k} is longer than {max} characters"))
+            }
+            serde_json::Value::String(s) => Ok(Some(s.trim().to_string())),
+            other => Err(format!("request-tab: {k} must be a string, got {other}")),
+        }
+    };
+    let cwd = take("cwd", 4096)?.ok_or("request-tab: needs cwd")?;
+    if !cwd.starts_with('/') {
+        return Err(format!("request-tab: cwd must be absolute, got {cwd:?}"));
+    }
+    let pressed = match take("pressed", 160)? {
+        Some(p) => Some(Claim::parse(&p).ok_or("request-tab: pressed must be <who>:<code>")?),
+        None => None,
+    };
+    Ok(TabRequestReq {
+        from: take("from", TAB_REQUEST_FROM_MAX)?,
+        cwd,
+        run: take("run", TAB_REQUEST_RUN_MAX)?,
+        tab: take("tab", TAB_REQUEST_NAME_MAX)?,
+        pane: take("pane", TAB_REQUEST_NAME_MAX)?,
+        pressed,
+    })
+}
+
+/// Whether a tab request arriving `now` comes soon enough after the last one
+/// taken (`last`) to be turned away.
+fn tab_request_too_soon(last: Option<std::time::Instant>, now: std::time::Instant) -> bool {
+    last.is_some_and(|t| now.saturating_duration_since(t) < TAB_REQUEST_GAP)
 }
 
 /// The reply for a `mcp rpc` line that produced no response — a JSON-RPC
@@ -1088,6 +1209,22 @@ fn handle_conn(
                 "err ui gone".into()
             }
         }
+        Ok(Cmd::DocPage) => {
+            let (rtx, rrx) = mpsc::channel();
+            if tx.send(Req::DocPage(rtx)).is_ok() {
+                bench_outcome(rrx)
+            } else {
+                "err ui gone".into()
+            }
+        }
+        Ok(Cmd::DocInput(press, x, y)) => {
+            let (rtx, rrx) = mpsc::channel();
+            if tx.send(Req::DocInput(press, x, y, rtx)).is_ok() {
+                bench_outcome(rrx)
+            } else {
+                "err ui gone".into()
+            }
+        }
         Ok(Cmd::DocNotes) => {
             let (rtx, rrx) = mpsc::channel();
             if tx.send(Req::DocNotes(rtx)).is_ok() {
@@ -1116,6 +1253,29 @@ fn handle_conn(
                 "ok".into()
             } else {
                 "err ui gone".into()
+            }
+        }
+        // Not person-acting, so a live window gets here. "queued", never
+        // "ok": nothing has opened, and a person may still say no. "opening"
+        // is the one exception, for a press the person has already made.
+        Ok(Cmd::RequestTab(r)) => {
+            static LAST: Mutex<Option<std::time::Instant>> = Mutex::new(None);
+            let now = std::time::Instant::now();
+            let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+            if tab_request_too_soon(*last, now) {
+                "err busy: one tab request a second".into()
+            } else {
+                let press = r
+                    .pressed
+                    .as_ref()
+                    .and_then(|claim| DesktopPress::of(crate::host::peer_pid(&stream), claim));
+                let said = if press.is_some() { "opening" } else { "queued" };
+                if tx.send(Req::RequestTab(r, press)).is_ok() {
+                    *last = Some(now);
+                    said.into()
+                } else {
+                    "err ui gone".into()
+                }
             }
         }
         Err(e) => format!("err {e}"),
@@ -1208,6 +1368,11 @@ pub fn start(cx: &mut Context<Workspace>) {
                     // Adoption needs a Window to build the pane; this bridge is
                     // window-less, so park it — render() drains next frame.
                     Req::Adopt(a) => ws.queue_adopt(a, cx),
+                    // A question, not an action: the window shows it and a
+                    // person's press decides. Needs no Window to show.
+                    Req::RequestTab(r, None) => ws.queue_tab_request(r, cx),
+                    // That press was already made, in the desktop shell.
+                    Req::RequestTab(r, Some(press)) => ws.queue_tab_press(r, press, cx),
                     // Tab edits need no Window — the strip is workspace state.
                     Req::Tabs(ops) => ws.apply_tab_ops(ops, cx),
                     // The face is per-pane state, so this walks them. A
@@ -1244,6 +1409,12 @@ pub fn start(cx: &mut Context<Workspace>) {
                     }
                     Req::DocScroll(px, reply) => {
                         let _ = reply.send(ws.doc_scroll(px, cx));
+                    }
+                    Req::DocPage(reply) => {
+                        let _ = reply.send(ws.doc_page(cx));
+                    }
+                    Req::DocInput(press, x, y, reply) => {
+                        let _ = reply.send(ws.doc_input(press, x, y, cx));
                     }
                     Req::DocNotes(reply) => {
                         let _ = reply.send(ws.doc_notes(cx));
@@ -1391,7 +1562,10 @@ fn parse_cli(args: &[String]) -> Result<(String, Scope), String> {
     let mut words: Vec<&str> = Vec::new();
     let mut scope = Scope::ActiveWorkspace;
     let mut cwd: Option<String> = None;
+    let mut from: Option<String> = None;
     let mut run: Option<String> = None;
+    let (mut tab, mut pane): (Option<String>, Option<String>) = (None, None);
+    let mut pressed: Option<String> = None;
     let mut it = args.iter().map(String::as_str).peekable();
     // Whether the caller NAMED a scope. `tabs` defaults differently from every
     // other verb, and "they typed --workspace active" must not be mistaken for
@@ -1419,6 +1593,10 @@ fn parse_cli(args: &[String]) -> Result<(String, Scope), String> {
             }
             "--cwd" => cwd = Some(it.next().ok_or("--cwd needs a value")?.to_string()),
             "--run" => run = Some(it.next().ok_or("--run needs a value")?.to_string()),
+            "--from" => from = Some(it.next().ok_or("--from needs a value")?.to_string()),
+            "--tab" => tab = Some(it.next().ok_or("--tab needs a value")?.to_string()),
+            "--pane" => pane = Some(it.next().ok_or("--pane needs a value")?.to_string()),
+            "--pressed" => pressed = Some(it.next().ok_or("--pressed needs a value")?.to_string()),
             // A lone `-` is a WORD, not a flag: it is how `mcp from <session>
             // <pane|-> rpc` says the caller could not find out which pane it is
             // in. Without this the flag parser refused the only verb that can
@@ -1450,11 +1628,26 @@ fn parse_cli(args: &[String]) -> Result<(String, Scope), String> {
         parse_line(&line)?;
         return Ok((line, Scope::Owning));
     }
+    if (from.is_some() || tab.is_some() || pane.is_some() || pressed.is_some())
+        && words != ["request-tab"]
+    {
+        return Err("--from, --tab, --pane and --pressed only apply to request-tab".into());
+    }
     let line = if words == ["adopt"] {
         format!("adopt {}", serde_json::json!({ "cwd": cwd, "run": run }))
+    } else if words == ["request-tab"] {
+        let line = format!(
+            "request-tab {}",
+            serde_json::json!({
+                "cwd": cwd, "run": run, "from": from,
+                "tab": tab, "pane": pane, "pressed": pressed,
+            })
+        );
+        parse_line(&line)?;
+        line
     } else {
         if cwd.is_some() || run.is_some() {
-            return Err("--cwd/--run only apply to adopt".into());
+            return Err("--cwd/--run only apply to adopt and request-tab".into());
         }
         words.join(" ")
     };
@@ -1526,7 +1719,12 @@ fn send_within(path: &Path, line: &str, budget: Duration) -> std::io::Result<Str
 
 /// One request/response round trip against a socket.
 fn send(path: &Path, line: &str) -> std::io::Result<String> {
-    send_within(path, line, Duration::from_millis(800))
+    let mut wait = Duration::from_millis(800);
+    // The window may be asking the desktop shell about the press.
+    if line.starts_with("request-tab") {
+        wait += ANSWER_WAIT;
+    }
+    send_within(path, line, wait)
 }
 
 /// Ask the Hyprland IPC socket a `j/…` question. Direct socket, not `hyprctl`:
@@ -1672,7 +1870,7 @@ pub fn run_cli(args: &[String]) -> i32 {
         Err(e) => {
             eprintln!("terminal-delight ctl: {e}");
             eprintln!(
-                "usage: terminal-delight ctl <{USAGE} | adopt --cwd <dir> [--run <cmd>]> \
+                "usage: terminal-delight ctl <{USAGE} | adopt --cwd <dir> [--run <cmd>] | request-tab --cwd <dir> [--run <cmd>] [--from <name>] [--tab <name>] [--pane <name>] [--pressed <who>:<code>]> \
                  [--workspace active|<name-or-id> | --all | --pid <N>]"
             );
             return 1;
@@ -1747,7 +1945,10 @@ pub fn run_cli(args: &[String]) -> i32 {
 
     // Adoption is a placement and a tab edit is per-WINDOW (indices mean
     // nothing in another window's strip) — neither is a broadcast.
-    let targets: Vec<(u32, PathBuf)> = if line.starts_with("adopt") || line.starts_with("tabs ") {
+    let targets: Vec<(u32, PathBuf)> = if line.starts_with("adopt")
+        || line.starts_with("request-tab")
+        || line.starts_with("tabs ")
+    {
         targets.into_iter().take(1).collect()
     } else {
         targets
@@ -1927,6 +2128,8 @@ fn is_person_acting(cmd: &Cmd) -> bool {
             | Cmd::DocBeside(_)
             | Cmd::DocClose
             | Cmd::DocScroll(_)
+            | Cmd::DocPage
+            | Cmd::DocInput(..)
             | Cmd::DocNotes
             | Cmd::DocNote(_)
     )
@@ -1947,6 +2150,9 @@ fn person_acting_label(cmd: &Cmd) -> &'static str {
         Cmd::DocBeside(_) => "doc beside",
         Cmd::DocClose => "doc close",
         Cmd::DocScroll(_) => "doc scroll",
+        Cmd::DocPage => "doc page",
+        Cmd::DocInput(true, ..) => "doc press",
+        Cmd::DocInput(false, ..) => "doc hover",
         Cmd::DocNotes => "doc notes",
         Cmd::DocNote(_) => "doc note",
         _ => "that",
@@ -2913,6 +3119,17 @@ mod tests {
     #[test]
     fn a_floating_document_scrolls_without_a_pointer() {
         assert!(matches!(parse_line("doc scroll 2400"), Ok(Cmd::DocScroll(p)) if p == 2400.0));
+        assert!(matches!(parse_line("doc page"), Ok(Cmd::DocPage)));
+        assert!(matches!(
+            parse_line("doc press 60 310.5"),
+            Ok(Cmd::DocInput(true, x, y)) if x == 60.0 && y == 310.5
+        ));
+        assert!(matches!(
+            parse_line("doc hover 50 405"),
+            Ok(Cmd::DocInput(false, ..))
+        ));
+        assert!(parse_line("doc press 60").is_err());
+        assert!(parse_line("doc hover x 4").is_err());
         assert!(matches!(parse_line("doc scroll -120.5"), Ok(Cmd::DocScroll(p)) if p == -120.5));
         assert!(parse_line("doc scroll down").is_err());
         assert!(parse_line("doc scroll NaN").is_err());
@@ -3168,6 +3385,139 @@ mod tests {
         // relative cwd and non-string types are protocol errors
         assert!(parse_adopt(r#"{"cwd":"rel/path"}"#).is_err());
         assert!(parse_adopt(r#"{"cwd":42}"#).is_err());
+    }
+
+    /// The door the fence leaves open, and all it opens: a live window takes a
+    /// tab request and answers "queued" (never "ok", since nothing has opened),
+    /// while `adopt` beside it is still refused and never reaches the queue.
+    /// The only test here that sends `request-tab` down a socket, because the
+    /// one-a-second gate is process-wide.
+    #[test]
+    fn a_live_window_queues_a_tab_request_and_still_refuses_adopt() {
+        let verbs = [
+            r#"request-tab {"cwd":"/tmp/project","run":"claude","from":"Folio","pressed":"strap:abcdef123456"}"#,
+            r#"adopt {"cwd":"/tmp/project","run":"claude"}"#,
+        ];
+        let (replies, queued) = serve_fence("tab-request-live", PolicyControl::Refused, &verbs);
+        assert_eq!(replies[0], "queued");
+        assert!(
+            replies[1].starts_with("err adopt: refused"),
+            "{}",
+            replies[1]
+        );
+        match queued.as_slice() {
+            // The test is not the desktop shell, so claiming a press buys it
+            // nothing: no proof travels with the request.
+            [Req::RequestTab(r, None)] => {
+                assert!(r.pressed.is_some());
+                assert_eq!(r.cwd, "/tmp/project");
+                assert_eq!(r.run.as_deref(), Some("claude"));
+                assert_eq!(r.from.as_deref(), Some("Folio"));
+            }
+            other => panic!("expected exactly the tab request on the queue, got {other:?}"),
+        }
+    }
+
+    /// What a request carries is shown to a person as the thing they agree to,
+    /// so anything that could draw a second line, or not fit to be read whole,
+    /// is refused rather than tidied.
+    #[test]
+    fn a_tab_request_payload_is_refused_rather_than_tidied() {
+        let ok = parse_request_tab(r#"{"cwd":"/home/p/x","run":"claude","from":"Folio"}"#).unwrap();
+        assert_eq!(
+            ok,
+            TabRequestReq {
+                from: Some("Folio".into()),
+                cwd: "/home/p/x".into(),
+                run: Some("claude".into()),
+                ..Default::default()
+            }
+        );
+        let named = parse_request_tab(r#"{"cwd":"/x","tab":"Band","pane":" Hall "}"#).unwrap();
+        assert_eq!(named.tab.as_deref(), Some("Band"));
+        assert_eq!(named.pane.as_deref(), Some("Hall"));
+        assert_eq!(named.pressed, None, "unsaid is not pressed");
+        let plain = parse_request_tab(r#"{"cwd":"/x","run":"","from":"  "}"#).unwrap();
+        assert_eq!((plain.run, plain.from), (None, None), "blank is absent");
+        for bad in [
+            r#"{}"#,
+            r#"{"run":"claude"}"#,
+            r#"{"cwd":"rel/x"}"#,
+            r#"{"cwd":"/x","run":"claude\nrm -rf ~"}"#,
+            r#"{"cwd":"/x","from":"Folio\u001b[2J"}"#,
+            r#"{"cwd":"/x","from":"a name far longer than forty characters, really"}"#,
+            r#"{"cwd":"/x","run":42}"#,
+            r#"{"cwd":"/x","tab":"Band\nHall"}"#,
+            r#"{"cwd":"/x","pressed":"yes"}"#,
+            r#"{"cwd":"/x","pressed":true}"#,
+            r#"["cwd","/x"]"#,
+            "not json",
+        ] {
+            assert!(parse_request_tab(bad).is_err(), "should refuse {bad}");
+        }
+        let long_run = format!(
+            r#"{{"cwd":"/x","run":"{}"}}"#,
+            "a".repeat(TAB_REQUEST_RUN_MAX + 1)
+        );
+        assert!(parse_request_tab(&long_run).is_err());
+    }
+
+    #[test]
+    fn tab_requests_are_taken_at_most_once_a_second() {
+        let t0 = std::time::Instant::now();
+        assert!(!tab_request_too_soon(None, t0), "the first is always taken");
+        assert!(tab_request_too_soon(
+            Some(t0),
+            t0 + Duration::from_millis(400)
+        ));
+        assert!(!tab_request_too_soon(
+            Some(t0),
+            t0 + Duration::from_millis(1000)
+        ));
+    }
+
+    #[test]
+    fn cli_request_tab_builds_the_json_line_and_aims_at_one_window() {
+        let s = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let (line, scope) = parse_cli(&s(&[
+            "request-tab",
+            "--cwd",
+            "/tmp/x",
+            "--run",
+            "claude --permission-mode auto",
+            "--from",
+            "Folio",
+            "--tab",
+            "The band",
+            "--pane",
+            "Riverside Hall",
+            "--pressed",
+            "strap:abcdef123456",
+            "--pid",
+            "9",
+        ]))
+        .unwrap();
+        assert_eq!(scope, Scope::Pid(9));
+        let Ok(Cmd::RequestTab(r)) = parse_line(&line) else {
+            panic!("request-tab CLI produced an unparseable line: {line:?}");
+        };
+        assert_eq!(r.run.as_deref(), Some("claude --permission-mode auto"));
+        assert_eq!(r.from.as_deref(), Some("Folio"));
+        assert_eq!(r.tab.as_deref(), Some("The band"));
+        assert_eq!(r.pane.as_deref(), Some("Riverside Hall"));
+        assert_eq!(r.pressed, Claim::parse("strap:abcdef123456"));
+        // A bad request fails at the CLI, before any socket is touched.
+        assert!(parse_cli(&s(&["request-tab", "--cwd", "rel"])).is_err());
+        // These mean nothing to any other verb.
+        assert!(parse_cli(&s(&["adopt", "--cwd", "/x", "--from", "Folio"])).is_err());
+        assert!(parse_cli(&s(&[
+            "adopt",
+            "--cwd",
+            "/x",
+            "--pressed",
+            "strap:abcdef123456"
+        ]))
+        .is_err());
     }
 
     #[test]
@@ -3660,6 +4010,13 @@ mod tests {
             Cmd::SkinSnapshot,
             Cmd::McpPolicy(McpPolicy::Enabled(true)),
             Cmd::McpRpc(None, "{}".into()),
+            // Asks, never acts: the window answers it only on a person's press.
+            Cmd::RequestTab(TabRequestReq {
+                from: None,
+                cwd: "/tmp".into(),
+                run: Some("htop".into()),
+                ..Default::default()
+            }),
         ];
         for c in &open {
             assert!(!is_person_acting(c), "{c:?} must pass the fence");

@@ -80,6 +80,55 @@ pub trait PageEngine: Send + Sync {
     /// behind them, and the button-to-dialog mapping is plain markup.
     fn dialog(&self, page: PageId, generation: u64, id: &str) -> Result<DialogRender, EngineError>;
     fn close(&self, page: PageId);
+    /// Whether a press or a hover TD does not answer itself may reach the
+    /// page's own script (`interactive` in `documents.toml`). An engine with
+    /// no live page has nothing to hand it to.
+    fn interactive(&self) -> bool {
+        false
+    }
+    /// Hand a press or a hover to the page, as a real pointer event its own
+    /// script answers, and say what came of it. `Err(Stale)` when
+    /// `generation` is not the page's current one, `Err(Closed)` when the
+    /// page is gone; see [`PageInput`] and [`InputAnswer`].
+    fn input(
+        &self,
+        _page: PageId,
+        _generation: u64,
+        _input: PageInput,
+    ) -> Result<InputAnswer, EngineError> {
+        Err(EngineError::Closed)
+    }
+    /// The pointer left: whatever a hover opened shuts, and the page goes
+    /// back to how it is photographed. Harmless on a page never hovered.
+    fn leave(&self, _page: PageId) {}
+
+    /// A choice card was picked (or, with `None`, the pick taken back): show
+    /// it on the page kept for presses as the page's own notes script would
+    /// draw it, and photograph the choice, so the reader can draw the pick at
+    /// once while the brief is drawn again from the saved file. The page is
+    /// put back as it was afterwards. `Ok(None)` when the page has no such
+    /// choice.
+    fn show_pick(
+        &self,
+        _page: PageId,
+        _generation: u64,
+        _nid: &str,
+        _option: Option<&str>,
+    ) -> Result<Option<Patch>, EngineError> {
+        Err(EngineError::Closed)
+    }
+
+    /// Leave a pick on the page kept for presses, as the brief's own script
+    /// would show it, with no photograph.
+    fn set_pick(
+        &self,
+        _page: PageId,
+        _generation: u64,
+        _nid: &str,
+        _option: Option<&str>,
+    ) -> Result<(), EngineError> {
+        Err(EngineError::Closed)
+    }
     /// Complete local resource inventory after capture. Unknown means this
     /// render must not be reused from disk.
     fn dependencies(&self, _page: PageId) -> Option<Vec<Dependency>> {
@@ -150,7 +199,12 @@ impl Geometry {
 
 /// Which bytes the anchors were laid out from.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
-pub struct LayoutHash(pub u64);
+pub struct LayoutHash {
+    /// Document bytes outside the reader-owned islands. Guards writes.
+    pub body: u64,
+    /// Ordinary pick notes affect the photographed card styles. Guards pixels.
+    pub picks: Option<u64>,
+}
 
 pub struct PageRequest {
     pub path: PathBuf,
@@ -230,6 +284,16 @@ pub struct PageLayout {
     /// "has none".
     #[serde(default)]
     pub videos: Option<Vec<PageVideo>>,
+    /// Everything on the page a press does something to that TD does not
+    /// answer itself: buttons, expandable sections, tabs, anything the page
+    /// marks pressable. A press there goes to the page's own script. `None`
+    /// from a probe too old to report them, which is unknown, not "none".
+    #[serde(default)]
+    pub controls: Option<Vec<RectCss>>,
+    /// Everything that opens a hover card when the pointer rests on it.
+    /// `None` is unknown, as above.
+    #[serde(default)]
+    pub hovers: Option<Vec<RectCss>>,
 }
 
 /// A `<video>` or `<audio>` on a page. The page is a photograph, so the
@@ -361,7 +425,10 @@ impl PageLayout {
         PageLayout {
             page: None,
             generation: 1,
-            rendered: LayoutHash(1),
+            rendered: LayoutHash {
+                body: 1,
+                picks: None,
+            },
             geometry: Geometry {
                 css_width: 600,
                 viewport_css_height: 800,
@@ -383,6 +450,8 @@ impl PageLayout {
             dialogs: vec![],
             diagnostics: vec![],
             videos: Some(vec![]),
+            controls: Some(vec![]),
+            hovers: Some(vec![]),
         }
     }
 }
@@ -395,6 +464,37 @@ pub struct Target {
     /// closed dialog, or `display: none`.
     #[serde(default)]
     pub top: Option<f32>,
+}
+
+/// A press or a hover handed through to the page, at a point in its CSS px
+/// (page coordinates, scroll added back).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum PageInput {
+    Press { x: f32, y: f32 },
+    Hover { x: f32, y: f32 },
+}
+
+/// What the page did with a [`PageInput`].
+#[derive(Debug, Default)]
+pub enum InputAnswer {
+    /// Nothing on the page changed.
+    #[default]
+    Nothing,
+    /// A press changed the page: it is laid out again under a new
+    /// generation, and every band must be photographed again. The page in
+    /// the engine now differs from the file, so none of it is for the cache.
+    Relaid(Box<PageLayout>),
+    /// A hover showed something (a hover card, a hover style): its picture,
+    /// to be drawn over the bands until the pointer moves off it.
+    Patch(Patch),
+}
+
+/// A picture of part of the page, taken while the pointer was over it.
+#[derive(Debug)]
+pub struct Patch {
+    /// Where it goes, in page CSS px.
+    pub rect: RectCss,
+    pub png: Vec<u8>,
 }
 
 /// A rectangle in CSS px: page coordinates, or relative to a dialog's box.
@@ -421,6 +521,16 @@ fn rect_or_none<'de, D: Deserializer<'de>>(d: D) -> Result<Option<RectCss>, D::E
     Ok(raw.filter(RectCss::is_place))
 }
 
+/// A choice card on its owning decision anchor, in page or dialog coordinates.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ChoiceOption {
+    #[serde(deserialize_with = "rect_or_none")]
+    pub rect: Option<RectCss>,
+    pub name: String,
+    pub recommended: bool,
+    pub controls: Vec<RectCss>,
+}
+
 /// One element notes.js made annotatable.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 // The notes layer reads these; this slice only carries them from the page.
@@ -439,6 +549,8 @@ pub struct Anchor {
     /// Only where this brief's notes.js made a concur zone.
     #[serde(default, deserialize_with = "rect_or_none")]
     pub concur_zone: Option<RectCss>,
+    #[serde(default)]
+    pub choices: Option<Vec<ChoiceOption>>,
     /// Whether the brief's own notes.js marked it as having notes, as the
     /// page shows it. `None` from a probe too old to ask: unknown, not no.
     #[serde(default)]
@@ -707,21 +819,26 @@ pub fn fnv64(bytes: &[u8]) -> u64 {
     h
 }
 
-/// Which bytes a render was made from, with the notes left out: every byte
-/// but the notes island's open tag and text, the concurs island and the last
-/// `READER NOTES` mirror ([`super::notes::notes_regions`]). A save changes
-/// only those, so a saved note keeps its render, its cache entry and its
-/// anchors; any other byte changing is a new render. Least-confident
-/// decision 2 rests on it, and the notes-write slice measured it.
+/// A picture depends on the document and on the picks its notes.js paints.
 pub fn layout_hash(bytes: &[u8]) -> LayoutHash {
+    read_layout(bytes).0
+}
+
+pub fn read_layout(bytes: &[u8]) -> (LayoutHash, super::notes::NotesRead) {
+    let read = super::notes::read(bytes);
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
-    for piece in super::notes::outside_notes(bytes) {
+    for piece in super::notes::outside_notes(bytes, &read.regions) {
         for &b in piece {
             h ^= u64::from(b);
             h = h.wrapping_mul(0x0000_0100_0000_01b3);
         }
     }
-    LayoutHash(h)
+    let picks = read
+        .notes
+        .as_ref()
+        .and_then(|n| n.as_ref().ok())
+        .and_then(|n| n.pick_hash());
+    (LayoutHash { body: h, picks }, read)
 }
 
 #[cfg(test)]

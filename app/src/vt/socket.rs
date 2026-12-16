@@ -27,8 +27,9 @@ pub struct SocketSource {
     stream: UnixStream,
     announce_resize: Box<dyn FnMut(WindowSize) + Send>,
     /// A resting pane's freezer hand: every write passes it first, so no byte
-    /// can reach a frozen agent. A resize deliberately does not — re-tiling a
-    /// tab is not a person touching the panes in it.
+    /// can reach a frozen agent. A resize thaws too, because only the program
+    /// can repaint at the new size, but it is not counted as a touch — re-tiling
+    /// a tab is not a person touching the panes in it.
     gate: Option<Arc<crate::panegroup::Gate>>,
 }
 
@@ -89,6 +90,10 @@ impl Source for SocketSource {
     }
 
     fn resize(&mut self, size: WindowSize) -> io::Result<()> {
+        // Thawed first, so the program is running when its size changes.
+        if let Some(gate) = &self.gate {
+            gate.on_resize();
+        }
         (self.announce_resize)(size);
         Ok(())
     }
@@ -116,7 +121,7 @@ mod gate_tests {
     use super::*;
 
     #[test]
-    fn every_write_passes_the_gate_and_a_resize_does_not() {
+    fn every_write_passes_the_gate_and_a_resize_is_not_a_touch() {
         let (ours, _theirs) = UnixStream::pair().unwrap();
         let gate: Arc<crate::panegroup::Gate> = Default::default();
         let mut source = SocketSource::with_resize(ours, |_| {})
@@ -134,6 +139,7 @@ mod gate_tests {
             })
             .unwrap();
         assert_eq!(gate.writes(), 2, "re-tiling a tab is not a touch");
+        assert_eq!(gate.epoch(), 3, "but the gate heard about it");
     }
 
     #[test]

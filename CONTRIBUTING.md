@@ -169,7 +169,8 @@ the same one.
 ```bash
 cd app
 cargo fmt -- --check
-cargo clippy --locked -- -D warnings   # warnings are errors
+cargo clippy --locked --all-targets -- -D warnings   # warnings are errors, tests included
+cargo clippy --locked --all-targets --features core-alacritty -- -D warnings   # the reference core
 cargo test --locked
 cargo build --release --locked
 cargo deny check                       # license + source policy

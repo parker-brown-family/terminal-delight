@@ -333,6 +333,10 @@ pub struct Look {
     pub focused: bool,
     /// The person pinned this pane awake.
     pub keep_awake: bool,
+    /// The person is keeping this pane's cache warm (`keepwarm.rs`). It may
+    /// rest between pings, since a ping wakes it, but never sleep: a woken
+    /// sleeper is a new process whose first call may not find the old cache.
+    pub kept_warm: bool,
     /// Since the person last typed, clicked or focused this pane.
     pub since_touch: Option<Duration>,
     /// Since the pane last printed anything.
@@ -392,6 +396,8 @@ pub enum Refusal {
     NoConversation,
     /// Sleep only: the launch line cannot be rebuilt exactly.
     LaunchLine(String),
+    /// Sleep only: the person is keeping this pane's cache warm.
+    KeptWarm,
 }
 
 /// The kinds of refusal a person is shown, counted on the Agents page.
@@ -416,7 +422,7 @@ impl Refusal {
         Some(match self {
             Refusal::Off => RefusalClass::Off,
             Refusal::Focused | Refusal::Touched => RefusalClass::Touched,
-            Refusal::KeptAwake => RefusalClass::KeptAwake,
+            Refusal::KeptAwake | Refusal::KeptWarm => RefusalClass::KeptAwake,
             Refusal::Printing
             | Refusal::AgentBusy(_)
             | Refusal::WakeupPending
@@ -511,6 +517,9 @@ pub fn may_sleep(
         Some(Agent::Codex) if look.owns_helpers == Some(true) => {}
         Some(Agent::Codex) => return Err(Refusal::CodexKeepsItsHelpers),
         None => return Err(Refusal::NotAnAgent),
+    }
+    if look.kept_warm {
+        return Err(Refusal::KeptWarm);
     }
     if rested < t.sleep_after_rest {
         return Err(Refusal::NotRestedLongEnough);
@@ -1265,6 +1274,48 @@ pub const SLEEP_SCALE: Scale = Scale {
 pub const REST_SCALE: Scale = Scale {
     knots: &[2.0, 5.0, 10.0, 20.0, 30.0, 60.0, 120.0],
 };
+/// The slider for how many agents orchestrators may have running in a window
+/// at once (`agentcfg::Prefs::team_live_max`). The same track and the same
+/// click stops as the two above, counting agents where they count minutes,
+/// so a stop's `minutes` here is a number of agents: 4, 8 (the shipped
+/// count), 12, 16, 20 and 32. A drag reaches every count from 1 to 64. The
+/// stops are the agent's, 2026-12-14; Parker asked for the control and named
+/// only twenty.
+pub const TEAM_DETENTS: &[Detent] = &[
+    Detent {
+        minutes: 4,
+        from: 0,
+        to: 5,
+    },
+    Detent {
+        minutes: 8,
+        from: 6,
+        to: 9,
+    },
+    Detent {
+        minutes: 12,
+        from: 10,
+        to: 13,
+    },
+    Detent {
+        minutes: 16,
+        from: 14,
+        to: 17,
+    },
+    Detent {
+        minutes: 20,
+        from: 18,
+        to: 25,
+    },
+    Detent {
+        minutes: 32,
+        from: 26,
+        to: u32::MAX,
+    },
+];
+pub const TEAM_SCALE: Scale = Scale {
+    knots: &[1.0, 4.0, 8.0, 12.0, 16.0, 20.0, 32.0, 64.0],
+};
 
 impl Scale {
     fn segments(&self) -> f64 {
@@ -1325,6 +1376,40 @@ pub fn drag(scale: &Scale, pos: f64) -> u32 {
 
 #[cfg(test)]
 mod tests {
+
+    /// The team-count slider: its stops stand on the track's knots, a click
+    /// anywhere lands on one of them, every count from 1 to the ceiling is
+    /// some click's and some drag's, and the two ends are 1 and the ceiling.
+    #[test]
+    fn the_team_count_slider_reaches_every_count_and_clicks_land_on_its_stops() {
+        use super::{click, drag, TEAM_DETENTS, TEAM_SCALE};
+        let ceiling = crate::team::MAX_LIVE_CEILING as u32;
+        assert_eq!(drag(&TEAM_SCALE, 0.0), 1);
+        assert_eq!(drag(&TEAM_SCALE, 1.0), ceiling);
+        assert!(TEAM_DETENTS
+            .iter()
+            .any(|d| d.minutes as usize == crate::team::MAX_LIVE));
+        let mut next = 0;
+        for d in TEAM_DETENTS {
+            assert!(TEAM_SCALE.knots.contains(&f64::from(d.minutes)), "{d:?}");
+            assert_eq!(d.from, next, "the spans leave no count out: {d:?}");
+            assert!(d.from <= d.minutes && d.minutes <= d.to, "{d:?}");
+            assert_eq!(click(TEAM_DETENTS, f64::from(d.minutes)), d.minutes);
+            assert_eq!(
+                drag(&TEAM_SCALE, TEAM_SCALE.position_of(f64::from(d.minutes))),
+                d.minutes,
+                "a stop is where its label stands"
+            );
+            next = d.to.saturating_add(1);
+        }
+        assert_eq!(TEAM_DETENTS.last().map(|d| d.to), Some(u32::MAX));
+        for n in 1..=ceiling {
+            let pos = TEAM_SCALE.position_of(f64::from(n));
+            assert_eq!(drag(&TEAM_SCALE, pos), n, "a drag can choose {n}");
+            let landed = click(TEAM_DETENTS, f64::from(n));
+            assert!(TEAM_DETENTS.iter().any(|d| d.minutes == landed), "{n}");
+        }
+    }
 
     /// A signalled agent is asleep the moment it is seen gone, however late,
     /// and given up on only after a full minute still running.
@@ -1632,6 +1717,26 @@ mod tests {
         let mut l = idle_claude();
         l.enabled = false;
         assert_eq!(may_rest(&l, &t), Err(Refusal::Off));
+    }
+
+    #[test]
+    fn a_pane_kept_warm_rests_between_pings_but_never_sleeps() {
+        let t = Thresholds::default();
+        let wake: Result<Vec<String>, String> = Ok(vec!["claude".into()]);
+        let mut l = idle_claude();
+        l.kept_warm = true;
+        // Rest is a freeze the ping thaws, so it stays allowed.
+        assert_eq!(may_rest(&l, &t), Ok(()));
+        assert_eq!(
+            may_sleep(&l, Duration::from_secs(24 * 3600), &t, &wake),
+            Err(Refusal::KeptWarm)
+        );
+        assert_eq!(Refusal::KeptWarm.class(), Some(RefusalClass::KeptAwake));
+        l.kept_warm = false;
+        assert_eq!(
+            may_sleep(&l, Duration::from_secs(24 * 3600), &t, &wake),
+            Ok(())
+        );
     }
 
     #[test]

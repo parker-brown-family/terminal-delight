@@ -289,6 +289,7 @@ fn scoped_snapshot(
         },
         chart: ws.chart.clone(),
         orgs: ws.floor_orgs.clone(),
+        promoted: ws.team.orchestrators.clone(),
         moved: ws.mcp_moves(cx),
         far: if matches!(need, Panes { far: true, .. }) {
             ws.far_seen(cx)
@@ -676,6 +677,7 @@ mod tests {
                 name: None,
                 agent: None,
                 dormancy: None,
+                cache: None,
                 grade: mcp::GradeReport::default(),
             }],
             outer_grade: mcp::GradeReport::default(),
@@ -694,6 +696,7 @@ mod tests {
             documents: vec![],
             chart: crate::threshing_floor::Chart::default(),
             orgs: crate::threshing_floor::Orgs::default(),
+            promoted: Default::default(),
             moved: vec![],
             far: vec![],
         }

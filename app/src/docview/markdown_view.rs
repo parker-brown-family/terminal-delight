@@ -95,6 +95,7 @@ impl MarkdownDoc {
                     dialog: None,
                     rect,
                     button,
+                    choices: None,
                     concur_zone: None,
                     has_note: None,
                     has_concur: None,

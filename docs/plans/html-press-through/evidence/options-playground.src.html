@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="en"><head><title>Press every kind of option in a brief</title><!-- briefing: {"id": "html-press-through-playground", "purpose": "summary"} --><!--BRIEF:head-->
+<style>
+/* This brief's own figures and notes. The house look arrives through BRIEF:head, and it
+   already sizes a drawing: figure svg { display: block; width: 100%; height: auto }. Scope any
+   SVG rule of your own to figure svg; a bare svg { } also resizes the page's own controls. */
+.small{font-size:13px;color:var(--dim)}
+.play{display:flex;flex-wrap:wrap;gap:10px 22px;align-items:center;margin:12px 0}
+.play label{display:inline-flex;gap:8px;align-items:center;font-size:17px;cursor:pointer}
+.play input{width:20px;height:20px;accent-color:var(--accent,#7fd19b)}
+.play select{font:16px var(--sans);padding:6px 10px;border-radius:8px;background:rgba(0,0,0,.35);color:var(--fgb);border:1px solid var(--line)}
+.out{font:14px var(--mono);color:var(--dim)}
+.tabs{display:flex;gap:6px}
+.tabs button{font:15px var(--sans);padding:7px 14px;border-radius:9px;border:1px solid var(--line);background:rgba(0,0,0,.25);color:var(--fg);cursor:pointer}
+.tabs button[aria-selected=true]{background:rgba(0,0,0,.5);color:var(--fgb);border-color:var(--accent,currentColor);box-shadow:inset 0 -2px 0 var(--accent,currentColor)}
+.panel{margin-top:10px;padding:12px 14px;border-radius:10px;background:rgba(0,0,0,.22)}
+</style></head><body>
+<!--brief-content-->
+<header class="top"><div class="wrap"><div class="eyebrow">Terminal Delight · document reader · a page to press</div><div class="opening" id="top" data-brief-anchor="top"><h1>Press every kind of option in a brief</h1> <p class="lede">Each section below holds one kind of thing to press: choice cards, radio buttons, checkboxes, a select list, tabs and an expandable section. Press them in the reader. The line under each one says what the page itself now holds.</p></div><nav class="sections"></nav></div></header>
+<main class="wrap">
+<section class="pane"><h2 id="sec-choice" data-brief-anchor="sec-choice"><span class="n">01</span> Choice cards: the reader answers these itself</h2>
+<p>A press picks a card and writes the pick into the notes. The reader draws this itself, so it doesn't go through the page at all.</p>
+<div class="grill">
+  <div class="ask choice" id="q-fruit" data-brief-anchor="q-fruit">
+    <h3>1 · Which fruit goes in the lunchbox?</h3>
+    <p>A test choice with nothing riding on it.</p>
+    <div class="options">
+      <div class="option" data-rec><h4>Apple</h4><p class="meta">crunchy · keeps a day</p><p>Survives the bottom of a bag.</p>
+        <ul class="stats"><li style="--v:.9"><span>Keeps</span><b>a day</b></li><li style="--v:.4"><span>Mess</span><b>low</b></li></ul></div>
+      <div class="option"><h4>Banana</h4><p class="meta">soft · bruises</p><p>Best eaten before ten.</p>
+        <ul class="stats"><li style="--v:.3"><span>Keeps</span><b>hours</b></li><li style="--v:.7"><span>Mess</span><b>some</b></li></ul></div>
+      <div class="option"><h4>Grapes</h4><p class="meta">small · shareable</p><p>Easy to split between two.</p>
+        <ul class="stats"><li style="--v:.6"><span>Keeps</span><b>half a day</b></li><li><span>Mess</span><b>unknown</b></li></ul></div>
+    </div>
+  </div>
+</div></section>
+
+<section class="pane"><h2 id="sec-radio" data-brief-anchor="sec-radio"><span class="n">02</span> Radio buttons and checkboxes: the page answers</h2>
+<p>Press a label or its circle or box. Only one radio button stays on; each checkbox is ticked and unticked on its own.</p>
+<div class="play" id="radios"><label><input type="radio" name="size" value="Small" checked> Small</label><label><input type="radio" name="size" value="Medium"> Medium</label><label><input type="radio" name="size" value="Large"> Large</label></div>
+<div class="play" id="ticks"><label><input type="checkbox" value="Lid"> Lid</label><label><input type="checkbox" value="Straw" checked> Straw</label><label><input type="checkbox" value="Napkin"> Napkin</label></div>
+<p class="out" id="out-form">size: Small · extras: Straw</p></section>
+
+<section class="pane"><h2 id="sec-select" data-brief-anchor="sec-select"><span class="n">03</span> A select list: it opens inside the page</h2>
+<p>In a browser this opens a dropdown. Here the list opens in the page itself, because the browser's own dropdown can't be photographed. Press an option to choose it and close the list.</p>
+<div class="play"><select id="colour"><option>Red</option><option>Orange</option><option selected>Green</option><option>Blue</option><option>Violet</option></select></div>
+<p class="out" id="out-colour">colour: Green</p></section>
+
+<section class="pane"><h2 id="sec-tabs" data-brief-anchor="sec-tabs"><span class="n">04</span> Tabs: the page swaps what is shown</h2>
+<div class="tabs" role="tablist"><button role="tab" aria-selected="true" data-panel="p-one">Morning</button><button role="tab" aria-selected="false" data-panel="p-two">Afternoon</button><button role="tab" aria-selected="false" data-panel="p-three">Evening</button></div>
+<div class="panel" id="p-one">Morning: a run before breakfast.</div><div class="panel" id="p-two" hidden>Afternoon: the long meeting.</div><div class="panel" id="p-three" hidden>Evening: reading, and an early night.</div></section>
+
+<section class="pane"><h2 id="sec-more" data-brief-anchor="sec-more"><span class="n">05</span> An expandable section: the page grows</h2>
+<details><summary>Press to open three more lines</summary><p>This text was folded away. Opening it makes the page taller, so everything below moves down, and the notes stay on their passages.</p><p>A second line, to make the change easy to see.</p><p>A third line.</p></details></section>
+<footer><p>A test page for presses in the reader, built for the press-through work: <a href="../00-status.md">the status file</a>.</p></footer></main>
+<script>
+(function () {
+  function sayForm() {
+    var size = document.querySelector('input[name=size]:checked');
+    var extras = Array.prototype.filter.call(document.querySelectorAll('#ticks input'), function (i) { return i.checked; }).map(function (i) { return i.value; });
+    document.getElementById('out-form').textContent = 'size: ' + (size ? size.value : 'none') + ' · extras: ' + (extras.length ? extras.join(', ') : 'none');
+  }
+  document.querySelectorAll('#radios input, #ticks input').forEach(function (i) { i.addEventListener('change', sayForm); });
+  var colour = document.getElementById('colour');
+  colour.addEventListener('change', function () { document.getElementById('out-colour').textContent = 'colour: ' + colour.value; });
+  document.querySelectorAll('[role=tab]').forEach(function (t) {
+    t.addEventListener('click', function () {
+      document.querySelectorAll('[role=tab]').forEach(function (o) {
+        var on = o === t; o.setAttribute('aria-selected', on ? 'true' : 'false');
+        document.getElementById(o.getAttribute('data-panel')).hidden = !on;
+      });
+    });
+  });
+})();
+</script>
+<!--/brief-content-->
+<!--BRIEF:notes--></body></html>
