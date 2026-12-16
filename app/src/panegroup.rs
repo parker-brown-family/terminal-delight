@@ -434,13 +434,16 @@ pub fn reclaim_paced(group: &PaneGroup) -> Option<u64> {
 ///
 /// Every write to the pane passes [`Gate::on_input`] first, so a key, a paste,
 /// a mouse report or a bench write can never reach a frozen agent: whatever
-/// froze it is undone before the bytes go on. The freeze and the thaw take the
-/// same lock, and a freeze is refused if anything was written since the policy
-/// looked, so a keystroke racing the decision wins.
+/// froze it is undone before the bytes go on. A new size passes
+/// [`Gate::on_resize`] and thaws it too, because only the program can repaint
+/// its screen at the new size. The freeze and the thaw take the same lock, and
+/// a freeze is refused if anything was written, or the pane changed size, since
+/// the policy looked, so a keystroke or a resize racing the decision wins.
 #[derive(Debug, Default)]
 pub struct Gate {
     held: std::sync::Mutex<Option<PathBuf>>,
     writes: std::sync::atomic::AtomicU64,
+    resizes: std::sync::atomic::AtomicU64,
     woke: std::sync::atomic::AtomicBool,
     /// Set while the pane is asleep: nothing may reach the shell behind the
     /// sleep card, by any path — a paste, a bench line, a mouse report.
@@ -463,6 +466,24 @@ impl Gate {
         }
     }
 
+    /// Called before the program is told a new size. Thaws what is held.
+    ///
+    /// A resize crops the grid at once, here and in the host, and only the
+    /// program can draw what belongs in the new shape. A frozen one cannot, so
+    /// its pane stood cropped until the next key or wheel notch. Worse, a pane
+    /// squeezed and put back while frozen woke at the size it remembered:
+    /// the freezer sends no signal on a thaw, so Claude saw no change, repainted
+    /// nothing, and kept the cut through typing and scrolling (2026-12-16).
+    ///
+    /// Not a touch: it adds nothing to [`Gate::writes`] and does not set the
+    /// flag [`Gate::take_woke`] reads. The policy finds the pane awake at its
+    /// next look and rests it again by the ordinary rule.
+    pub fn on_resize(&self) {
+        self.resizes
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        self.release();
+    }
+
     /// Swallow every write while `on` (an asleep pane).
     pub fn set_blocked(&self, on: bool) {
         self.blocked.store(on, std::sync::atomic::Ordering::SeqCst);
@@ -473,16 +494,23 @@ impl Gate {
         self.blocked.load(std::sync::atomic::Ordering::SeqCst)
     }
 
-    /// How many writes have passed; the policy reads it when it looks.
+    /// How many writes have passed. A change is a touch.
     pub fn writes(&self) -> u64 {
         self.writes.load(std::sync::atomic::Ordering::SeqCst)
     }
 
-    /// Freeze `group`, unless anything was written since `epoch`. Returns
-    /// whether the group is now frozen and held by this gate.
+    /// Everything that must stop a freeze or a sleep decided before it: the
+    /// writes and the resizes. The policy reads it when it looks. Both counts
+    /// only grow, so an equal sum means neither moved.
+    pub fn epoch(&self) -> u64 {
+        self.writes() + self.resizes.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// Freeze `group`, unless anything was written, or the pane changed size,
+    /// since `epoch` (a reading of [`Gate::epoch`]). Returns whether the group is now frozen and held by this gate.
     pub fn freeze_if_quiet(&self, group: &PaneGroup, epoch: u64) -> bool {
         let mut held = self.held();
-        if self.writes() != epoch {
+        if self.epoch() != epoch {
             return false;
         }
         if !set_frozen(group, true, Duration::from_millis(500)) {
@@ -508,8 +536,17 @@ impl Gate {
     }
 
     /// Take over a group a previous window left frozen, so input thaws it.
-    pub fn adopt_frozen(&self, group: &PaneGroup) {
-        *self.held() = Some(group.dir.clone());
+    /// Returns whether it was taken over frozen: if this window has already
+    /// given the pane a new size, the program slept through it, so the group
+    /// is thawed to repaint instead.
+    pub fn adopt_frozen(&self, group: &PaneGroup) -> bool {
+        let mut held = self.held();
+        if self.resizes.load(std::sync::atomic::Ordering::SeqCst) > 0 {
+            thaw_dir(&group.dir);
+            return false;
+        }
+        *held = Some(group.dir.clone());
+        true
     }
 
     /// Whether a frozen group is held by this gate now.
@@ -769,14 +806,21 @@ mod tests {
             dir: dir.clone(),
         };
         let gate = Gate::default();
-        let epoch = gate.writes();
+        let epoch = gate.epoch();
         gate.on_input();
-        assert_eq!(gate.writes(), epoch + 1);
+        assert_eq!(gate.epoch(), epoch + 1);
         let refused = !gate.freeze_if_quiet(&group, epoch);
+        let epoch = gate.epoch();
+        gate.on_resize();
+        let refused_a_resize = !gate.freeze_if_quiet(&group, epoch);
         let untouched = std::fs::read_to_string(dir.join("cgroup.freeze")).unwrap() == "0";
-        let fresh = gate.freeze_if_quiet(&group, gate.writes());
+        let fresh = gate.freeze_if_quiet(&group, gate.epoch());
         std::fs::remove_dir_all(&dir).unwrap();
         assert!(refused, "a write since the look must refuse the freeze");
+        assert!(
+            refused_a_resize,
+            "a resize since the look must refuse it too, or the agent is frozen before it repaints"
+        );
         assert!(
             untouched,
             "a refused freeze must not have written the freezer"
@@ -806,6 +850,36 @@ mod tests {
         assert!(!gate.holds());
         assert!(gate.take_woke());
         assert!(!gate.take_woke());
+    }
+
+    #[test]
+    fn a_resize_thaws_what_the_gate_holds_and_is_not_a_touch() {
+        let dir = std::env::temp_dir().join(format!("td-gate-resize-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("cgroup.freeze"), "1").unwrap();
+        std::fs::write(dir.join("cgroup.events"), "populated 1\nfrozen 0\n").unwrap();
+        let gate = Gate::default();
+        gate.adopt_frozen(&PaneGroup {
+            unit: "u".into(),
+            dir: dir.clone(),
+        });
+        let writes = gate.writes();
+        gate.on_resize();
+        let written = std::fs::read_to_string(dir.join("cgroup.freeze")).unwrap();
+        // A window that resized the pane before it found the group frozen.
+        std::fs::write(dir.join("cgroup.freeze"), "1").unwrap();
+        let again = gate.adopt_frozen(&PaneGroup {
+            unit: "u".into(),
+            dir: dir.clone(),
+        });
+        let written_again = std::fs::read_to_string(dir.join("cgroup.freeze")).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(written, "0", "only a thawed program can repaint");
+        assert!(!gate.holds());
+        assert!(!again, "it slept through a size this window gave it");
+        assert_eq!(written_again, "0");
+        assert_eq!(gate.writes(), writes, "nobody touched the pane");
+        assert!(!gate.take_woke(), "nobody touched the pane");
     }
 
     #[test]

@@ -5,7 +5,7 @@ description: "Model-check Terminal Delight's agent rest and sleep (freezing an i
 
 # Verify rest and sleep
 
-**The promise.** Rest never freezes an agent in the middle of a turn, sleep never ends an agent that still has work pending, a sleeper always has a conversation to wake into, and rest never freezes a pane the person just wrote to.
+**The promise.** Rest never freezes an agent in the middle of a turn, sleep never ends an agent that still has work pending, a sleeper always has a conversation to wake into, and rest never freezes a pane the person just wrote to or that just changed size.
 
 **The harm if it breaks.** An agent working unattended is frozen and stays frozen until someone touches its pane, or a self-paced `/loop` is ended and its next turn never comes.
 
@@ -47,6 +47,7 @@ To read a break as a path in plain words, and to see the whole chart, run the mo
 | `Freeze` | `panegroup.rs`, `Gate::freeze_if_quiet(group, epoch)` |
 | `Verify` (Fixed) | `agentrest_io.rs` `run`, Stage::Awake arm: `agentrest::said_the_same(look, frozen)`, else `Gate::release` |
 | `Sleep` | `agentrest_io.rs`, `Stage::Resting` arm: `may_sleep`, `conversation_saved`, `sleep` |
+| `PaneResized` | `vt/socket.rs` `SocketSource::resize` → `panegroup.rs`, `Gate::on_resize` (thaws, moves `Gate::epoch`, is not a touch) |
 | `PersonTypes` | the gate's write path (thaw), the wake script (`agentrest::wake_argv`) |
 | agent steps | Claude's own behaviour, as measured in issue 1176 |
 
@@ -59,6 +60,7 @@ To read a break as a path in plain words, and to see the whole chart, run the mo
 Each rule that holds was broken on purpose and caught (`verify/mutate.sh`):
 
 - Freeze ignoring the person's key (`stage' = "resting"` unconditionally) → `NoFreezeOverATouch` BREAKS.
+- A resize leaving a resting pane frozen (`stage' = stage` in `PaneResized`) → `NoFreezeOverATouch` BREAKS. In the real code, `Gate::on_resize` without its release fails `a_resize_thaws_what_the_gate_holds_and_is_not_a_touch`.
 - Sleep without `conversation_saved` (drop `/\ saved` from `Sleep`) → `SleepKeepsTheConversation` BREAKS.
 - The look no longer refusing a pending wakeup (`agent \in {"prompt", "waiting"}` under Fixed) → `SleepLosesNothing` BREAKS, while `NeverFrozenMidTurn` still holds, by the second reading alone. Also making the freeze stand without that reading (`Verify` always rests) → `NeverFrozenMidTurn` BREAKS.
 - In the real code, `may_rest` letting `Some(true)` through fails `a_claude_waiting_for_its_own_wakeup_neither_rests_nor_sleeps`, and `said_the_same` ignoring `since_ms` fails `a_freeze_stands_only_if_the_agent_says_what_it_said_at_the_look`.

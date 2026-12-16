@@ -31,7 +31,8 @@ VARIABLES
                 \*   freeze has not happened yet (agentrest_io.rs, Stage::Awake arm)
                 \*   "frozen": Fixed only: frozen, and its word not yet read again
     seen,       \* what the agent was at the look (its word, its conversation)
-    touched,    \* the person wrote to the pane since the look (Gate writes != epoch)
+    touched,    \* the person wrote to the pane, or it changed size, since the
+                \*   look (Gate::epoch /= the epoch the look recorded)
     saved,      \* Claude has written the conversation down (conversation_saved)
     lost        \* ghost: an agent was ended while work was still pending
 
@@ -64,6 +65,15 @@ PersonTypes ==
           /\ agent' = "prompt"
     /\ touched' = TRUE
     /\ UNCHANGED <<seen, saved, lost>>
+
+\* The pane changes size: a split, a panel beside it, the window. Only the
+\* program can repaint, so Gate::on_resize thaws a frozen one, and the resize
+\* counts in Gate::epoch. The agent starts no turn. An asleep pane has none.
+PaneResized ==
+    /\ stage /= "asleep"
+    /\ stage' = IF Running THEN stage ELSE "awake"
+    /\ touched' = TRUE
+    /\ UNCHANGED <<agent, seen, saved, lost>>
 
 (* --- the agent, only while its process can run -------------------------- *)
 
@@ -102,7 +112,7 @@ Look ==
     /\ UNCHANGED <<agent, saved, lost>>
 
 \* Gate::freeze_if_quiet(group, epoch): refuses when the person wrote since
-\* the epoch, and otherwise freezes, whatever the agent did meanwhile. Fixed:
+\* the epoch, or the pane changed size, and otherwise freezes, whatever the agent did meanwhile. Fixed:
 \* the freeze is not yet a rest; its word is read again first.
 Freeze ==
     /\ stage = "looked"
@@ -129,6 +139,7 @@ Sleep ==
 
 Next ==
     \/ PersonTypes
+    \/ PaneResized
     \/ AgentFinishes
     \/ AgentSchedulesWakeup
     \/ WakeupFires
@@ -150,6 +161,7 @@ SleepLosesNothing == ~lost
 \* A sleeper always has a conversation to wake into.
 SleepKeepsTheConversation == stage = "asleep" => saved
 
-\* Rest never freezes a pane the person wrote to since the look.
+\* Rest never freezes a pane the person wrote to, or that changed size, since
+\* the look, and a pane that changes size at rest does not stay frozen.
 NoFreezeOverATouch == stage = "resting" => ~touched
 =============================================================================
