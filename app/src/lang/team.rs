@@ -19,7 +19,7 @@ pub struct Team {
     pub orch_needs_switch: &'static str,
     /// Settings row title: the switch that lets the page reader Hotiron type the person's own notes into an agent. Hotiron is a product name.
     pub reader_title: &'static str,
-    /// Under it: what pressing Enter there does, that it waits, and what off means.
+    /// Under it: what sending notes there does, that it waits, and what off means.
     pub reader_sub: &'static str,
 }
 
@@ -30,7 +30,7 @@ pub const EN: Team = Team {
     orch_row: "Orchestrator: may start agents",
     orch_needs_switch: "needs High trust agentic",
     reader_title: "Notes from Hotiron",
-    reader_sub: "When you press Enter on a page in Hotiron, type your notes into the agent that made it and send them. It waits until that agent is at rest. Off: Hotiron types nothing here.",
+    reader_sub: "When you send your notes in Hotiron, type them into the agent that made the page, as its next message. It waits until that agent is at rest. Off: Hotiron types nothing here.",
 };
 
 pub const ES: Team = Team {
@@ -40,7 +40,7 @@ pub const ES: Team = Team {
     orch_row: "Orquestador: puede iniciar agentes",
     orch_needs_switch: "requiere Agentes de alta confianza",
     reader_title: "Notas de Hotiron",
-    reader_sub: "Cuando pulsas Intro en una página de Hotiron, escribe tus notas en el agente que la hizo y las envía. Espera a que ese agente esté en reposo. Apagado: Hotiron no escribe nada aquí.",
+    reader_sub: "Cuando envías tus notas en Hotiron, se escriben en el agente que hizo la página, como su siguiente mensaje. Espera a que ese agente esté en reposo. Apagado: Hotiron no escribe nada aquí.",
 };
 
 pub const DE: Team = Team {
@@ -50,7 +50,7 @@ pub const DE: Team = Team {
     orch_row: "Orchestrator: darf Agenten starten",
     orch_needs_switch: "braucht Agenten mit hohem Vertrauen",
     reader_title: "Notizen aus Hotiron",
-    reader_sub: "Wenn du auf einer Seite in Hotiron Enter drückst, werden deine Notizen in den Agenten getippt, der sie erstellt hat, und abgeschickt. Es wartet, bis dieser Agent ruht. Aus: Hotiron tippt hier nichts.",
+    reader_sub: "Wenn du deine Notizen in Hotiron sendest, werden sie als nächste Nachricht in den Agenten getippt, der die Seite erstellt hat. Es wartet, bis dieser Agent ruht. Aus: Hotiron tippt hier nichts.",
 };
 
 pub const FR: Team = Team {
@@ -60,7 +60,7 @@ pub const FR: Team = Team {
     orch_row: "Orchestrateur : peut démarrer des agents",
     orch_needs_switch: "nécessite Agents à haute confiance",
     reader_title: "Notes depuis Hotiron",
-    reader_sub: "Quand vous appuyez sur Entrée sur une page dans Hotiron, vos notes sont saisies dans l'agent qui l'a faite, puis envoyées. Cela attend que cet agent soit au repos. Désactivé : Hotiron n'écrit rien ici.",
+    reader_sub: "Quand vous envoyez vos notes dans Hotiron, elles sont saisies dans l'agent qui a fait la page, comme son prochain message. Cela attend que cet agent soit au repos. Désactivé : Hotiron n'écrit rien ici.",
 };
 
 pub const RU: Team = Team {
@@ -70,7 +70,7 @@ pub const RU: Team = Team {
     orch_row: "Оркестратор: может запускать агентов",
     orch_needs_switch: "нужен режим «Агенты с высоким доверием»",
     reader_title: "Заметки из Hotiron",
-    reader_sub: "Когда вы нажимаете Enter на странице в Hotiron, ваши заметки вводятся агенту, который её сделал, и отправляются. Ввод ждёт, пока агент освободится. Выключено: Hotiron здесь ничего не вводит.",
+    reader_sub: "Когда вы отправляете заметки в Hotiron, они вводятся агенту, который сделал страницу, как его следующее сообщение. Ввод ждёт, пока агент освободится. Выключено: Hotiron здесь ничего не вводит.",
 };
 
 pub const ZH: Team = Team {
@@ -80,7 +80,7 @@ pub const ZH: Team = Team {
     orch_row: "编排者：可以启动代理",
     orch_needs_switch: "需要开启高信任代理模式",
     reader_title: "来自 Hotiron 的笔记",
-    reader_sub: "你在 Hotiron 的页面上按 Enter 时，把你的笔记输入到制作该页面的代理并发送。会等到该代理空闲。关闭时：Hotiron 不会在这里输入任何内容。",
+    reader_sub: "你在 Hotiron 中发送笔记时，笔记会输入到制作该页面的代理，作为它的下一条消息。会等到该代理空闲。关闭时：Hotiron 不会在这里输入任何内容。",
 };
 
 pub const JA: Team = Team {
@@ -90,7 +90,7 @@ pub const JA: Team = Team {
     orch_row: "オーケストレーター: エージェントを起動できる",
     orch_needs_switch: "高信頼エージェントが必要",
     reader_title: "Hotiron からのメモ",
-    reader_sub: "Hotiron のページで Enter を押すと、そのページを作ったエージェントにメモを入力して送信します。エージェントの手が空くまで待ちます。オフ: Hotiron はここに何も入力しません。",
+    reader_sub: "Hotiron でメモを送信すると、そのページを作ったエージェントに次のメッセージとして入力します。エージェントの手が空くまで待ちます。オフ: Hotiron はここに何も入力しません。",
 };
 
 pub const KO: Team = Team {
@@ -100,7 +100,7 @@ pub const KO: Team = Team {
     orch_row: "오케스트레이터: 에이전트를 시작할 수 있음",
     orch_needs_switch: "고신뢰 에이전트 필요",
     reader_title: "Hotiron의 메모",
-    reader_sub: "Hotiron 페이지에서 Enter를 누르면 그 페이지를 만든 에이전트에 메모를 입력하고 보냅니다. 에이전트가 쉴 때까지 기다립니다. 끔: Hotiron는 여기에 아무것도 입력하지 않습니다.",
+    reader_sub: "Hotiron에서 메모를 보내면 그 페이지를 만든 에이전트에 다음 메시지로 입력합니다. 에이전트가 쉴 때까지 기다립니다. 끔: Hotiron은 여기에 아무것도 입력하지 않습니다.",
 };
 
 pub const HI: Team = Team {
@@ -110,5 +110,5 @@ pub const HI: Team = Team {
     orch_row: "ऑर्केस्ट्रेटर: एजेंट शुरू कर सकता है",
     orch_needs_switch: "उच्च भरोसे वाले एजेंट चालू होना चाहिए",
     reader_title: "Hotiron से नोट्स",
-    reader_sub: "जब आप Hotiron में किसी पेज पर Enter दबाते हैं, तो आपके नोट्स उसे बनाने वाले एजेंट में टाइप करके भेजे जाते हैं। यह एजेंट के खाली होने तक रुकता है। बंद: Hotiron यहाँ कुछ भी टाइप नहीं करता।",
+    reader_sub: "जब आप Hotiron में अपने नोट्स भेजते हैं, तो वे पेज बनाने वाले एजेंट में उसके अगले संदेश के रूप में टाइप किए जाते हैं। यह एजेंट के खाली होने तक रुकता है। बंद: Hotiron यहाँ कुछ भी टाइप नहीं करता।",
 };

@@ -8,7 +8,7 @@ Every byte that reaches the pty of a pane you are already using originates from 
 pointer gesture you made (a scroll, a ▲/▼ click, a context-menu paste, a ↪ in a brief's notes
 bar), the terminal protocol answering the program running in the pane, a prompt another agent
 sent along a line you drew at `prompt` in the Threshing Floor (row #10, since 0.5 development), or
-your own notes, sent by your Enter in the page reader Hotiron, in a window where you switched
+your own notes, when you send them in the page reader Hotiron, in a window where you switched
 that on (row #10, since 0.5.6 development; see *A person's notes from Hotiron*). No timer, plugin or notification callback can put text in front of an agent that
 is already running, and the one MCP verb that can, `prompt_agent`, reaches only an agent whose
 person drew that line, by the rules in *A prompt from another agent*.
@@ -351,9 +351,9 @@ removal: take the keep-warm rows out of the pane's menu, and nothing else can sw
 
 ## A person's notes from Hotiron
 
-Hotiron is a reader for the pages agents make. A person writes notes on a page and presses Enter,
-and the notes become the next turn of the agent that made it. The press is made in another program's
-window, so this window cannot see it. The question is what it may believe.
+Hotiron is a reader for the pages agents make. A person writes notes on a page and sends
+them, and the notes become the next turn of the agent that made it. They are sent from another
+program's window, so this window cannot see it happen. The question is what it may believe.
 
 **The socket line proves nothing.** Every program this user runs can open the control socket, and
 agents are such programs. So two things have to be true, and neither is in the line:
@@ -394,8 +394,8 @@ through a note in that document, which keeps its caret. That is why it asks for 
 A delivery by itself changes nothing on the screen but the agent's own lines. It goes to the terminal's
 process and not through the keyboard, so a document that holds the keyboard neither swallows it nor loses it.
 
-**What it does not stop.** The window knows *which program* is calling. It does not know a person
-pressed Enter; it takes Hotiron's word for that. So a program that can make the real Hotiron
+**What it does not stop.** The window knows *which program* is calling. It does not know that a
+person sent the notes; it takes Hotiron's word for that. So a program that can make the real Hotiron
 send, that rewrites Hotiron's files or its plugin, or that runs its own copy of the shell with a plugin of
 its own (`scripts/reader-door-check.py` does exactly that, privately) can type into an agent in a window where the
 switch is on. A program that edits the session file while the window is shut can have the switch on at

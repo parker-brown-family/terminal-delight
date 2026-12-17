@@ -1,8 +1,8 @@
 //! Hotiron's door: the notes a person wrote on a page, typed into the
-//! conversation of the agent that made it, when they press Enter in the
-//! reader.
+//! conversation of the agent that made it, when they send their notes in
+//! the reader.
 //!
-//! Hotiron is a program of its own, so its Enter is pressed outside this
+//! Hotiron is a program of its own, so notes are sent from outside this
 //! window. The control socket is open to every program this user runs, and
 //! agents are such programs, so a `deliver` line proves nothing about who sent
 //! it. Two things have to hold, and neither is in the line:
@@ -16,7 +16,7 @@
 //!    its parent, and asks that shell whether Hotiron's own plugin started
 //!    that very process.
 //!
-//! What the window does not see is the Enter itself. It knows the words came
+//! What the window does not see is the person sending them. It knows the words came
 //! from the real Hotiron, and Hotiron is what promises that only a
 //! press sends. `docs/security/terminal-input.md` says what that leaves open.
 //!
