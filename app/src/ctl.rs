@@ -42,7 +42,7 @@ use std::time::Duration;
 
 use gpui::Context;
 
-use crate::desktop_press::{Claim, DesktopPress, ANSWER_WAIT};
+use crate::desktop_press::{Claim, DesktopPress, ReaderProcess, ANSWER_WAIT};
 use crate::{mcp, mcp_transport, theme, Workspace};
 
 /// A tile adoption: open a fresh pane at `cwd`, optionally running `run` in it
@@ -134,6 +134,11 @@ pub(crate) enum Req {
     /// A tab somebody outside the window asked for, waiting on a person.
     /// With the proof of a desktop press, if the caller had one.
     RequestTab(TabRequestReq, Option<DesktopPress>),
+    /// A person's notes from Hotiron, with the proof that it is Hotiron,
+    /// and where its one-line answer goes.
+    Deliver(crate::reader::Delivery, ReaderProcess, mpsc::Sender<String>),
+    /// Hotiron's press to go to an agent: its pane and this window in front.
+    ShowAgent(crate::reader::Show, ReaderProcess, mpsc::Sender<String>),
     McpPolicy(McpPolicy),
     Tabs(Vec<TabOp>),
     /// Choose the chrome skin for this window: a builtin id, `custom` for the
@@ -433,6 +438,11 @@ enum Cmd {
     Paint(Req),
     Adopt(AdoptReq),
     RequestTab(TabRequestReq),
+    /// The payload of a `deliver` line, unread: whoever sent it is placed before
+    /// a word of it is believed.
+    Deliver(String),
+    /// The payload of a `show-agent` line, unread for the same reason.
+    ShowAgent(String),
     /// A whole JSON-RPC line for the MCP handler, verbatim, plus who is asking
     /// when they were able to work it out.
     McpRpc(Option<Caller>, String),
@@ -591,6 +601,7 @@ const USAGE: &str = "ping | whoami | paint on|off|toggle|status | \
      mcp rpc <json> | mcp from <session> <pane|-> rpc <json> | \
      adopt {\"cwd\":\"/…\",\"run\":\"…\"} | \
      request-tab {\"cwd\":\"/…\",\"run\":\"…\",\"from\":\"…\"} | \
+     deliver <json> | show-agent <json> (Hotiron only) | \
      tabs [{\"op\":\"name\",\"pane\":1234,\"name\":\"DEV\"}, …] | \
      tab name <text> | tab group <name> | tab ungroup";
 
@@ -602,6 +613,12 @@ fn parse_line(s: &str) -> Result<Cmd, String> {
     }
     if let Some(rest) = s.strip_prefix("request-tab ") {
         return parse_request_tab(rest.trim()).map(Cmd::RequestTab);
+    }
+    if let Some(rest) = s.strip_prefix("deliver ") {
+        return Ok(Cmd::Deliver(rest.trim().to_string()));
+    }
+    if let Some(rest) = s.strip_prefix("show-agent ") {
+        return Ok(Cmd::ShowAgent(rest.trim().to_string()));
     }
     // `bench say` carries a whole sentence: take the remainder VERBATIM
     // rather than splitting it into words, or every prompt loses its spacing.
@@ -966,7 +983,7 @@ fn handle_conn(
     mirror: &AtomicBool,
     mcp_mirror: &AtomicU8,
     skin_mirror: &Mutex<SkinMirror>,
-    tx: &impl ControlQueue,
+    tx: &(impl ControlQueue + Clone + Send + 'static),
     policy_control: PolicyControl,
 ) {
     let _ = stream.set_read_timeout(Some(Duration::from_millis(400)));
@@ -1050,6 +1067,28 @@ fn handle_conn(
                 // now owns the stream, so there is nothing left to answer on;
                 // the client's read timeout turns this into "unreachable".
                 eprintln!("terminal-delight: ctl could not spawn an mcp worker");
+            }
+            return; // the worker owns the connection from here
+        }
+        // Placing the caller asks the desktop shell, and finding the agent
+        // reads files, so this has a thread of its own as `mcp rpc` does.
+        Ok(cmd @ (Cmd::Deliver(_) | Cmd::ShowAgent(_))) => {
+            let peer = crate::host::peer_pid(&stream);
+            let tx = tx.clone();
+            let spawned = thread::Builder::new()
+                .name("td-ctl-deliver".into())
+                .spawn(move || {
+                    let from = ReaderProcess::of(peer);
+                    let said = match &cmd {
+                        Cmd::ShowAgent(payload) => show_agent(payload, from, &tx),
+                        Cmd::Deliver(payload) => deliver(payload, from, &tx),
+                        _ => unreachable!("only the two are matched above"),
+                    };
+                    let mut stream = stream;
+                    let _ = writeln!(stream, "{said}");
+                });
+            if spawned.is_err() {
+                eprintln!("terminal-delight: ctl could not spawn a deliver worker");
             }
             return; // the worker owns the connection from here
         }
@@ -1284,6 +1323,58 @@ fn handle_conn(
     let _ = writeln!(stream, "{reply}");
 }
 
+/// How long the window has to place a delivery before the caller is told that
+/// nobody knows. It may ask again with the same key and type nothing twice.
+/// A window that has just opened can take several seconds over its first one.
+const DELIVER_WAIT: Duration = Duration::from_secs(10);
+
+/// Answer a `deliver` line.
+fn deliver(payload: &str, from: Option<ReaderProcess>, tx: &impl ControlQueue) -> String {
+    let read = || crate::reader::parse(payload).map(|d| (d.window.clone(), d));
+    ask_for_reader(from, tx, read, Req::Deliver)
+}
+
+/// Answer a `show-agent` line, under the same proofs as `deliver`.
+fn show_agent(payload: &str, from: Option<ReaderProcess>, tx: &impl ControlQueue) -> String {
+    let read = || crate::reader::parse_show(payload).map(|s| (s.window.clone(), s));
+    ask_for_reader(from, tx, read, Req::ShowAgent)
+}
+
+/// Ask the window something for Hotiron. Who sent it comes first: a caller
+/// that is not Hotiron learns that and nothing about this window's agents.
+fn ask_for_reader<T>(
+    from: Option<ReaderProcess>,
+    tx: &impl ControlQueue,
+    read: impl FnOnce() -> Result<(String, T), String>,
+    req: impl FnOnce(T, ReaderProcess, mpsc::Sender<String>) -> Req,
+) -> String {
+    use crate::reader;
+    let Some(from) = from else {
+        return reader::refused(
+            "not_the_reader",
+            "only Hotiron, started by the Omarchy shell, may use this. An agent reaches another \
+             agent along a line its person draws in the Threshing Floor",
+        );
+    };
+    let (window, ask) = match read() {
+        Ok(a) => a,
+        Err(e) => return reader::refused("bad_request", &e),
+    };
+    let mine = crate::instance::key();
+    if window != mine {
+        return reader::refused(
+            "wrong_window",
+            &format!("this window is session {mine:?}, and that agent is in {window:?}"),
+        );
+    }
+    let (reply, said) = mpsc::channel();
+    if tx.send(req(ask, from, reply)).is_err() {
+        return reader::unknown("the window is closing");
+    }
+    said.recv_timeout(DELIVER_WAIT)
+        .unwrap_or_else(|_| reader::unknown("the window did not answer in time; ask again"))
+}
+
 /// Start the control server once per process. Call from `Workspace::build`.
 /// Failure to bind is a warning, never fatal — the terminal works without its
 /// control surface, it just can't be painted from the bar.
@@ -1373,6 +1464,8 @@ pub fn start(cx: &mut Context<Workspace>) {
                     Req::RequestTab(r, None) => ws.queue_tab_request(r, cx),
                     // That press was already made, in the desktop shell.
                     Req::RequestTab(r, Some(press)) => ws.queue_tab_press(r, press, cx),
+                    Req::Deliver(d, from, reply) => ws.reader_deliver(d, from, reply, cx),
+                    Req::ShowAgent(s, from, reply) => ws.reader_show(s, from, reply, cx),
                     // Tab edits need no Window — the strip is workspace state.
                     Req::Tabs(ops) => ws.apply_tab_ops(ops, cx),
                     // The face is per-pane state, so this walks them. A
@@ -1751,14 +1844,16 @@ fn hypr_request(cmd: &str) -> Option<String> {
 /// the classic `dispatch focuswindow pid:N` is a Lua error. The classic form is
 /// still sent as a fallback when the Lua form errors, so a stock Hyprland
 /// works too. Blocking (~ms unix-socket round trip) — call off the UI thread.
-pub(crate) fn focus_this_window() {
+///
+/// `true` only when the compositor answered `ok`. Anything else, a desktop that
+/// is not Hyprland included, is "nobody confirmed it".
+pub(crate) fn focus_this_window() -> bool {
     let pid = std::process::id();
+    let ok = |reply: Option<String>| reply.is_some_and(|r| r.trim() == "ok");
     let lua = format!("dispatch hl.dsp.focus({{window=\"pid:{pid}\"}})");
     match hypr_request(&lua) {
-        Some(reply) if !reply.starts_with("error") => {}
-        _ => {
-            let _ = hypr_request(&format!("dispatch focuswindow pid:{pid}"));
-        }
+        Some(reply) if !reply.starts_with("error") => ok(Some(reply)),
+        _ => ok(hypr_request(&format!("dispatch focuswindow pid:{pid}"))),
     }
 }
 
@@ -3951,6 +4046,69 @@ mod tests {
         );
     }
 
+    const NOTES: &str =
+        r#"deliver {"key":"k1","window":"default","pane":1,"agent":"conv-1","text":"do it"}"#;
+
+    const GO: &str = r#"show-agent {"window":"default","agent":"conv-1"}"#;
+
+    /// An agent trying Hotiron's door: this test is one to the window, a
+    /// program of the same user that the desktop shell did not start. It is
+    /// turned away before its words are read, on a live window and on a
+    /// scripted one, and nothing reaches the window's queue.
+    ///
+    /// Mutation-tested: answering with a proof made without the check queues
+    /// the request and fails this.
+    #[test]
+    fn a_caller_the_shell_did_not_start_cannot_deliver_notes() {
+        for (tag, policy) in [
+            ("deliver-live", PolicyControl::Refused),
+            ("deliver-scripted", PolicyControl::Scripted),
+        ] {
+            let (replies, queued) = serve_fence(tag, policy, &[NOTES, "deliver nonsense", GO]);
+            for r in &replies {
+                let v: serde_json::Value = serde_json::from_str(r).unwrap();
+                assert_eq!(
+                    (v["state"].as_str(), v["code"].as_str()),
+                    (Some("refused"), Some("not_the_reader")),
+                    "{r}"
+                );
+            }
+            assert!(queued.is_empty(), "{queued:?}");
+        }
+    }
+
+    /// Hotiron itself, asking the wrong window or sending what cannot be
+    /// read, is told which, and the window is not asked.
+    #[test]
+    fn the_reader_is_told_when_it_has_the_wrong_window_or_bad_words() {
+        let (tx, rx) = mpsc::channel::<Req>();
+        let ask = |payload: &str| {
+            let said = deliver(payload, Some(ReaderProcess::for_test()), &tx);
+            let v: serde_json::Value = serde_json::from_str(&said).unwrap();
+            v["code"].as_str().unwrap_or_default().to_string()
+        };
+        let json = NOTES.strip_prefix("deliver ").unwrap();
+        let here = json.replace("default", crate::instance::key());
+        let there = json.replace("default", "some-other-window");
+        assert_eq!(ask(&there), "wrong_window");
+        assert_eq!(ask("{}"), "bad_request");
+        let show = |payload: &str| show_agent(payload, Some(ReaderProcess::for_test()), &tx);
+        let go = GO.strip_prefix("show-agent ").unwrap();
+        assert!(show(&go.replace("default", "some-other-window")).contains("wrong_window"));
+        assert!(show(r#"{"window":"default","agent":"../x"}"#).contains("bad_request"));
+        assert!(rx.try_recv().is_err(), "neither reached the window");
+        // The right window is asked, and its own words come back.
+        let window = thread::spawn(move || match rx.recv().unwrap() {
+            Req::Deliver(d, _, reply) => {
+                assert_eq!((d.agent.as_str(), d.text.as_str()), ("conv-1", "do it"));
+                reply.send(crate::reader::refused("gone", "x")).unwrap();
+            }
+            other => panic!("{other:?}"),
+        });
+        assert_eq!(ask(&here), "gone");
+        window.join().unwrap();
+    }
+
     /// A window the operator deliberately launched `TD_MCP_SCRIPTED=1` obeys the
     /// person-acting verbs — the same explicit opt-in that unlocks the MCP
     /// switches. This is the one allow-path, and it is a property of the window,
@@ -4017,6 +4175,9 @@ mod tests {
                 run: Some("htop".into()),
                 ..Default::default()
             }),
+            // Takes a proof of its own, which a scripted window does not waive.
+            Cmd::Deliver("{}".into()),
+            Cmd::ShowAgent("{}".into()),
         ];
         for c in &open {
             assert!(!is_person_acting(c), "{c:?} must pass the fence");

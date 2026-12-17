@@ -127,6 +127,9 @@ pub struct Worker {
     /// checked again on every tick: an erased line stops a prompt that has not
     /// been typed.
     pub allowed: Result<(), Refusal>,
+    /// Something about this worker is not known just now, in the words to say
+    /// so, and nothing is typed until it is: neither the paste nor the Enter.
+    pub unsure: Option<&'static str>,
     /// The worker's shell pid as the window found it: a woken worker has a
     /// new one, and the prompt follows it.
     pub pid: Option<u32>,
@@ -144,6 +147,7 @@ impl Worker {
             turn_began_ms: None,
             rows: Vec::new(),
             allowed: Err(Refusal::Gone),
+            unsure: None,
             pid: None,
         }
     }
@@ -254,6 +258,9 @@ pub struct Sent {
     pub probing: bool,
     pub probed_ms: Option<u64>,
     pub ended_ms: Option<u64>,
+    /// The worker was seen taking it. Kept past the end, where a failure alone
+    /// cannot say whether the words had reached anyone.
+    pub taken: bool,
 }
 
 impl Sent {
@@ -525,9 +532,12 @@ impl PromptBook {
                 return Err(Refusal::PromptKeyStoreUnavailable);
             }
         }
-        if self
-            .open()
-            .any(|s| s.sender_pane == p.sender_pane && s.target_pid == p.target_pid)
+        // A person reads several pages and sends each: theirs queue, up to the
+        // reader's own limit.
+        if !crate::reader::is_sender(p.sender_pane)
+            && self
+                .open()
+                .any(|s| s.sender_pane == p.sender_pane && s.target_pid == p.target_pid)
         {
             return Err(Refusal::PromptBusy);
         }
@@ -557,6 +567,7 @@ impl PromptBook {
             probing: false,
             probed_ms: None,
             ended_ms: None,
+            taken: false,
         };
         let status = s.status(p.now_ms);
         if let Some(key) = &s.key {
@@ -671,7 +682,21 @@ impl PromptBook {
         let mut seen_workers: Vec<u32> = Vec::new();
         for i in 0..self.sent.len() {
             let pid = self.sent[i].target_pid;
-            if !self.sent[i].stage.is_open() || seen_workers.contains(&pid) {
+            if !self.sent[i].stage.is_open() {
+                continue;
+            }
+            if seen_workers.contains(&pid) {
+                // Behind another prompt it is not looked at, but its wait still
+                // runs out: a person's notes can hold the head for hours.
+                let s = &mut self.sent[i];
+                if matches!(s.stage, PromptStage::Waiting { .. }) && overdue(s, now_ms) {
+                    end(
+                        s,
+                        failed("another prompt was still ahead of it when its wait ran out"),
+                        now_ms,
+                    );
+                    acts.push(Act::Record(s.id));
+                }
                 continue;
             }
             seen_workers.push(pid);
@@ -714,6 +739,16 @@ fn end(s: &mut Sent, stage: PromptStage, now_ms: u64) {
     s.ended_ms = Some(now_ms);
     s.reading_reply = false;
     s.probing = false;
+}
+
+/// Whether a prompt has waited as long as its sender's kind waits.
+fn overdue(s: &Sent, now: u64) -> bool {
+    let most = if crate::reader::is_sender(s.sender_pane) {
+        crate::reader::WAIT_MS
+    } else {
+        WAIT_FOR_REST_MS
+    };
+    now.saturating_sub(s.sent_ms) > most
 }
 
 /// One prompt's move on one tick.
@@ -766,9 +801,14 @@ fn step(s: &mut Sent, w: &Worker, now: u64, acts: &mut Vec<Act>) {
                 end(s, failed(r.why()), now);
                 return;
             }
-            if now.saturating_sub(s.sent_ms) > WAIT_FOR_REST_MS {
+            if overdue(s, now) {
+                let long = if crate::reader::is_sender(s.sender_pane) {
+                    "twelve hours"
+                } else {
+                    "ten minutes"
+                };
                 let why = format!(
-                    "the worker did not come to rest at its prompt within ten minutes (it was {})",
+                    "the worker did not come to rest at its prompt within {long} (it was {})",
                     w.label
                 );
                 end(s, failed(&why), now);
@@ -784,6 +824,7 @@ fn step(s: &mut Sent, w: &Worker, now: u64, acts: &mut Vec<Act>) {
                     "at a prompt that does not take a paste".to_string()
                 }
                 Seen::Ready if !settled => "coming to rest".to_string(),
+                Seen::Ready if w.unsure.is_some() => w.unsure.unwrap_or_default().to_string(),
                 Seen::Ready => {
                     s.before = w.rows.clone();
                     s.pasted_ms = Some(now);
@@ -843,6 +884,18 @@ fn step(s: &mut Sent, w: &Worker, now: u64, acts: &mut Vec<Act>) {
                 );
                 return;
             }
+            if let Some(what) = w.unsure {
+                if since >= SHOW_PASTE_MS {
+                    end(
+                        s,
+                        failed(&format!(
+                            "pasted, not sent: {what}. The words may be sitting at its prompt."
+                        )),
+                        now,
+                    );
+                }
+                return;
+            }
             if shows_paste(&s.before, &w.rows, s.id) {
                 s.entered_ms = Some(now);
                 s.stage = PromptStage::Delivered;
@@ -865,6 +918,9 @@ fn step(s: &mut Sent, w: &Worker, now: u64, acts: &mut Vec<Act>) {
             // begin after Enter — one that began and ended between two looks.
             let worked = matches!(s.stage, PromptStage::Working { .. })
                 || w.turn_began_ms.is_some_and(|t| t >= entered);
+            // Not the stage: an error on screen reads as `Working` there, and it
+            // can come up before a turn has begun.
+            s.taken |= w.seen == Seen::Working || w.turn_began_ms.is_some_and(|t| t >= entered);
             if w.seen == Seen::Errored {
                 let since = *s.errored_ms.get_or_insert(now);
                 if now.saturating_sub(since) >= ERROR_ENDS_MS {
@@ -1289,6 +1345,138 @@ mod tests {
         }
     }
 
+    fn notes(id: u64, pid: u32) -> NewPrompt {
+        NewPrompt {
+            key: Some(format!("send-{id}")),
+            text: compose(&crate::reader::header(AskId(id)), "yes"),
+            ..new(id, crate::reader::SENDER, pid, None)
+        }
+    }
+
+    /// A person's notes outwait a long turn, several sends queue, and an
+    /// agent's prompt behind them still gives up at its own ten minutes.
+    ///
+    /// Mutation-tested: giving the reader an agent's ten minutes, dropping
+    /// its exemption from one at a time, and dropping the look at prompts
+    /// behind the head each fail this.
+    #[test]
+    fn a_persons_notes_wait_out_a_long_turn_and_hold_nobody_behind_them_open() {
+        let mut b = PromptBook::default();
+        assert!(matches!(b.send(notes(1, 500)), Ok(Taken::New(_))));
+        assert!(matches!(b.send(notes(2, 500)), Ok(Taken::New(_))));
+        b.send(new(3, 10, 500, None)).unwrap();
+        let acts = b.tick(T0 + WAIT_FOR_REST_MS + 1, |_| worker(Seen::Working));
+        assert!(b.get(AskId(1)).unwrap().stage.is_open());
+        assert!(b.get(AskId(2)).unwrap().stage.is_open());
+        assert!(matches!(
+            b.get(AskId(3)).unwrap().stage,
+            PromptStage::Failed { .. }
+        ));
+        assert!(acts.contains(&Act::Record(AskId(3))));
+        assert!(!acts.iter().any(|a| matches!(a, Act::Paste(_))));
+        b.tick(T0 + crate::reader::WAIT_MS + 1, |_| worker(Seen::Working));
+        for id in [1, 2] {
+            assert!(matches!(
+                b.get(AskId(id)).unwrap().stage,
+                PromptStage::Failed { .. }
+            ));
+        }
+        assert!(crate::reader::standing(b.get(AskId(1))).contains("twelve hours"));
+    }
+
+    /// While something about the worker is not known, neither the paste nor the
+    /// Enter goes, and a paste left without its Enter says so. An error that
+    /// comes up straight after Enter is not the agent taking the words.
+    ///
+    /// Mutation-tested: dropping the hold at either step, and counting the
+    /// `Working` stage as taken, each fail this.
+    #[test]
+    fn notes_are_held_while_the_conversation_is_unknown_and_an_error_is_not_delivery() {
+        let unsure = || Worker {
+            unsure: Some("not known"),
+            ..worker(Seen::Ready)
+        };
+        let mut b = PromptBook::default();
+        b.send(notes(1, 500)).unwrap();
+        b.tick(T0, |_| unsure());
+        assert!(b.tick(T0 + SETTLE_MS, |_| unsure()).is_empty());
+        assert!(crate::reader::standing(b.get(AskId(1))).contains("not known"));
+        // Known again: pasted. Unknown again before Enter: no Enter, though
+        // the paste is there to see.
+        let t = T0 + SETTLE_MS + 1;
+        assert!(b
+            .tick(t, |_| worker(Seen::Ready))
+            .contains(&Act::Paste(AskId(1))));
+        let shown = tag(AskId(1));
+        let landed = |w: Worker| with_rows(w, &[&shown, "? for shortcuts"]);
+        assert!(b.tick(t + ENTER_AFTER_MS, |_| landed(unsure())).is_empty());
+        let mut lost = b;
+        let mut b = PromptBook::default();
+        lost.tick(t + SHOW_PASTE_MS, |_| landed(unsure()));
+        assert!(crate::reader::standing(lost.get(AskId(1))).contains("left_at_prompt"));
+
+        b.send(notes(2, 500)).unwrap();
+        b.tick(T0, |_| worker(Seen::Ready));
+        b.tick(T0 + SETTLE_MS, |_| worker(Seen::Ready));
+        let t = T0 + SETTLE_MS + ENTER_AFTER_MS;
+        let shown = tag(AskId(2));
+        let acts = b.tick(t, |_| {
+            with_rows(worker(Seen::Ready), &[&shown, "? for shortcuts"])
+        });
+        assert!(acts.contains(&Act::Enter(AskId(2))));
+        for later in [1, 1_000, ERROR_ENDS_MS + 2] {
+            b.tick(t + later, |_| worker(Seen::Errored));
+            assert!(!crate::reader::standing(b.get(AskId(2))).contains("delivered"));
+        }
+        assert!(!b.get(AskId(2)).unwrap().stage.is_open());
+        assert!(crate::reader::standing(b.get(AskId(2))).contains("unknown"));
+    }
+
+    /// What Hotiron is told at each stage: delivered only once the agent
+    /// was seen taking the words, and unknown where nobody can say.
+    #[test]
+    fn the_reader_is_told_delivered_only_when_the_agent_took_it() {
+        let state = |s: &Sent| {
+            let v: serde_json::Value =
+                serde_json::from_str(&crate::reader::standing(Some(s))).unwrap();
+            (
+                v["state"].as_str().unwrap().to_string(),
+                v["code"].as_str().unwrap_or_default().to_string(),
+            )
+        };
+        let mut b = PromptBook::default();
+        b.send(notes(1, 500)).unwrap();
+        let s = b.get(AskId(1)).unwrap().clone();
+        let at = |stage, f: &dyn Fn(&mut Sent)| {
+            let mut s = Sent { stage, ..s.clone() };
+            f(&mut s);
+            state(&s)
+        };
+        let says = |a: &str, b: &str| (a.to_string(), b.to_string());
+        assert_eq!(state(&s), says("waiting", ""));
+        assert_eq!(at(PromptStage::Typing, &|_| ()), says("waiting", ""));
+        assert_eq!(at(PromptStage::Delivered, &|_| ()), says("waiting", ""));
+        // An error on screen reads as working too. Only a turn seen is one.
+        let working = PromptStage::Working { worker: "x".into() };
+        assert_eq!(at(working.clone(), &|_| ()), says("waiting", ""));
+        assert_eq!(at(working, &|s| s.taken = true), says("delivered", ""));
+        let finished = |reply: Option<&str>| PromptStage::Finished {
+            reply: reply.map(str::to_string),
+            reply_unknown: None,
+        };
+        assert_eq!(at(finished(Some("ok")), &|_| ()), says("delivered", ""));
+        assert_eq!(at(finished(None), &|_| ()), says("unknown", ""));
+        let pasted = |s: &mut Sent| s.pasted_ms = Some(T0);
+        let entered = |s: &mut Sent| (s.pasted_ms, s.entered_ms) = (Some(T0), Some(T0));
+        let taken = |s: &mut Sent| (s.entered_ms, s.taken) = (Some(T0), true);
+        assert_eq!(at(failed("w"), &|_| ()), says("refused", "not_typed"));
+        assert_eq!(at(failed("w"), &pasted), says("refused", "left_at_prompt"));
+        assert_eq!(at(failed("w"), &entered), says("unknown", ""));
+        assert_eq!(at(failed("w"), &taken), says("delivered", ""));
+        assert_eq!(at(PromptStage::Expired, &|_| ()), says("unknown", ""));
+        assert!(crate::reader::standing(None).contains("unknown"));
+    }
+
     /// The first look after the pause before Enter.
     const E: u64 = ENTER_AFTER_MS + 200;
 
@@ -1302,6 +1490,7 @@ mod tests {
             turn_began_ms: None,
             rows: vec!["\u{2500}".repeat(20), "> ".into(), "? for shortcuts".into()],
             allowed: Ok(()),
+            unsure: None,
             pid: None,
         }
     }

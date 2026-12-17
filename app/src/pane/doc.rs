@@ -350,6 +350,8 @@ impl TerminalView {
         doc.to_read = on;
         doc.in_glow = !on;
         doc.seated = !on;
+        doc.lifted = false;
+        doc.keys_to_agent = false;
         // A person moved it: their hand is on it. An agent's open sets this
         // itself, after ([`Self::open_here`]).
         doc.untouched = false;
@@ -362,11 +364,35 @@ impl TerminalView {
     /// inside the screen.
     pub(super) fn square_rect(&self, float: &FloatingDoc) -> crate::docopen::FloatRect {
         let (w, h) = self.screen_size().unwrap_or((0.0, 0.0));
-        if float.seated {
+        let at = if float.seated {
             crate::docopen::glow_home(w, h)
         } else {
             crate::docopen::clamp_float(float.rect, w, h)
+        };
+        if !float.lifted {
+            return at;
         }
+        let (k1, k2) = self.warp_k;
+        let (_, pad_y) = grid_pad_drawn(w, h, k1, k2, self.scale);
+        let strip = pad_y + crate::docopen::PROMPT_ROWS * self.cell_h;
+        crate::docopen::clear_of_prompt(at, w, h, strip, self.paint_inverted)
+    }
+
+    /// A person went to this pane's agent: the terminal is the face that
+    /// shows, and a document on the pane stays open, notes and all, clear of
+    /// the prompt. One on the Document face waits behind alt+k as it always
+    /// does. Nothing is typed, and a note being written keeps its caret.
+    pub(crate) fn show_prompt(&mut self, cx: &mut Context<Self>) {
+        self.set_face(crate::workbench::Face::Terminal, cx);
+        // Scrolled back, the prompt is not on the screen at all.
+        self.leave_scroll_mode(cx);
+        let mut float = self.float.as_mut();
+        while let Some(f) = float {
+            f.lifted = true;
+            f.keys_to_agent = true;
+            float = f.below.as_deref_mut();
+        }
+        cx.notify();
     }
 
     /// Open a video or a sound as a clip: in a glowing box of its own, above
@@ -693,6 +719,8 @@ impl TerminalView {
         float.in_glow = carry.in_glow;
         float.untouched = carry.untouched;
         float.seated = carry.seated;
+        float.lifted = carry.lifted;
+        float.keys_to_agent = carry.keys_to_agent;
         float.below = carry.below.map(|b| Box::new(Self::float_back(*b, cx)));
         float
     }
@@ -889,8 +917,8 @@ impl TerminalView {
                 }
                 match seat {
                     crate::docopen::DocSeat::Float => {
-                        let Some((rect, in_glow, seated)) =
-                            self.float.as_ref().map(|f| (f.rect, f.in_glow, f.seated))
+                        let Some((rect, in_glow, seated, lifted)) =
+                            self.float.as_ref().map(|f| (f.rect, f.in_glow, f.seated, f.lifted))
                         else {
                             return;
                         };
@@ -903,6 +931,7 @@ impl TerminalView {
                         // unless it landed on something that is only looked at.
                         next.in_glow = in_glow && next.view.read(cx).target().kind.reads();
                         next.seated = seated;
+                        next.lifted = lifted;
                         self.float = Some(next);
                         self.note_opened_path(&opened);
                     }
@@ -1784,6 +1813,7 @@ impl TerminalView {
             return;
         };
         float.untouched = false;
+        float.keys_to_agent = false;
         let view = float.view.clone();
         match zone.hit {
             FloatHit::Close => {
@@ -1865,6 +1895,7 @@ impl TerminalView {
             if rect != float.rect {
                 float.rect = rect;
                 float.seated = false;
+                float.lifted = false;
                 cx.notify();
             }
         } else if let Some(body) = body {
@@ -2082,6 +2113,14 @@ impl TerminalView {
         let report = view.update(cx, |v, cx| v.notes_command(cmd, cx))?;
         cx.notify();
         Ok(report.to_string())
+    }
+
+    /// Where the square on top is drawn and how tall the screen is, for the
+    /// window's tests: `(top, bottom, screen height)`.
+    #[cfg(test)]
+    pub(crate) fn fixture_square(&self) -> Option<(f32, f32, f32)> {
+        let r = self.square_rect(self.float.as_ref()?);
+        Some((r.y, r.y + r.h, self.screen_size()?.1))
     }
 
     /// Whether a document is open on this pane, floating or on its face.

@@ -4337,6 +4337,54 @@ fn a_brief_in_the_glow_pane_is_read_from_the_keyboard(cx: &mut TestAppContext) {
     );
 }
 
+/// After a person goes to the agent under a page, what they type is the
+/// agent's, with the page still up and clear of the prompt; a press on the
+/// page gives it the reading keys back, and dragging it puts it where the hand
+/// says, over the prompt too.
+///
+/// Mutation-tested: a press that leaves the keys with the agent, and a drag
+/// that leaves the square lifted, each fail this.
+#[gpui::test]
+fn going_to_the_agent_gives_it_the_keys_until_the_page_is_pressed(cx: &mut TestAppContext) {
+    let (mut pane, _dir, brief, _png) = pane_showing_a_brief(cx, "glow-go");
+    read_the_brief_in_the_glow_pane(&mut pane, &brief);
+    pane.settle();
+    let was = pane.float_rect().expect("the square");
+    pane.view.update(pane.cx, |v, cx| v.show_prompt(cx));
+    pane.redraw();
+    let lifted = pane.float_rect().expect("still open");
+    let (_, sy, _, sh) = pane.read(|v| v.tube_rect()).expect("laid out");
+    assert!(
+        lifted.1 + lifted.3 < was.1 + was.3,
+        "{lifted:?} from {was:?}"
+    );
+    pane.keys("z q z q enter");
+    pane.wait_for("zqzq");
+    let reading = |pane: &mut Pane| {
+        pane.view
+            .read_with(pane.cx, |v, cx| v.reading_view(cx).is_some())
+    };
+    assert!(!reading(&mut pane));
+
+    let body = pane.float_zone(FloatHit::Body).expect("its body");
+    pane.click(Pane::middle(body), Default::default());
+    pane.redraw();
+    assert!(reading(&mut pane), "a press on the page reads it again");
+    assert_eq!(pane.float_rect(), Some(lifted), "and does not move it");
+
+    let strip = point(px(lifted.0 + 30.0), px(lifted.1 + 10.0));
+    let low = point(strip.x, px(sy + sh - 4.0));
+    pane.press(strip);
+    pane.drag_to(low);
+    pane.release(low);
+    pane.redraw();
+    let (_, y, _, h) = pane.float_rect().expect("still open");
+    assert!(
+        (y + h - sy - sh).abs() < 1.0,
+        "a hand puts it where it likes"
+    );
+}
+
 /// Escape with nothing selected closes the glow pane's document, and the
 /// keyboard is the shell's again.
 #[gpui::test]

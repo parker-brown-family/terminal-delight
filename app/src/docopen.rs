@@ -713,6 +713,33 @@ pub fn glow_home(screen_w: f32, screen_h: f32) -> FloatRect {
     }
 }
 
+/// How many rows a document leaves clear beside an agent's prompt when a
+/// person goes to that agent ([`clear_of_prompt`]): the input box with its
+/// status and footer, and the last few lines of what the agent is saying.
+pub const PROMPT_ROWS: f32 = 14.0;
+
+/// The same square, off the rows where the agent's prompt is drawn. `strip` is
+/// their height, taken from the bottom of the screen, or from the top when the
+/// prompt is drawn there. It is moved, and made shorter only by what moving
+/// cannot free. The strip is never more than half the screen, so a small pane
+/// shows some of each.
+pub fn clear_of_prompt(
+    r: FloatRect,
+    screen_w: f32,
+    screen_h: f32,
+    strip: f32,
+    prompt_on_top: bool,
+) -> FloatRect {
+    let room = screen_h - strip.clamp(0.0, screen_h / 2.0);
+    let h = r.h.min(room);
+    let y = if prompt_on_top {
+        r.y.clamp(screen_h - room, screen_h - h)
+    } else {
+        r.y.clamp(0.0, room - h)
+    };
+    clamp_float(FloatRect { y, h, ..r }, screen_w, screen_h)
+}
+
 /// The square's strip: its file's name and its controls, across the top.
 pub const FLOAT_STRIP_H: f32 = 22.0;
 
@@ -1842,6 +1869,34 @@ mod tests {
             None,
             "super+1"
         );
+    }
+
+    /// Going to an agent moves the square off the rows its prompt is drawn on,
+    /// shortens it only when moving is not enough, and keeps it on the screen.
+    /// One already clear of them does not move.
+    ///
+    /// Mutation-tested: not moving it, and shortening it when there was room
+    /// to move, each fail this.
+    #[test]
+    fn a_square_is_lifted_off_the_prompt_and_shortened_only_when_it_must_be() {
+        let sq = |y, h| FloatRect {
+            x: 40.0,
+            y,
+            w: 300.0,
+            h,
+        };
+        let at = |r, top| clear_of_prompt(r, 800.0, 600.0, 200.0, top);
+        assert_eq!(at(sq(10.0, 300.0), false), sq(10.0, 300.0), "already clear");
+        assert_eq!(at(sq(250.0, 300.0), false), sq(100.0, 300.0), "moved up");
+        assert_eq!(at(sq(30.0, 540.0), false), sq(0.0, 400.0), "and shortened");
+        // Drawn prompt first, the prompt is at the top.
+        assert_eq!(at(sq(10.0, 300.0), true), sq(200.0, 300.0), "moved down");
+        assert_eq!(at(sq(30.0, 540.0), true), sq(200.0, 400.0));
+        // A strip taller than the pane still leaves the document half of it.
+        let small = clear_of_prompt(sq(0.0, 200.0), 800.0, 200.0, 400.0, false);
+        assert_eq!(small, sq(0.0, 100.0));
+        // A pane not laid out yet has no size, and that is not a panic.
+        assert_eq!(clear_of_prompt(sq(0.0, 9.0), 0.0, 0.0, 200.0, false).h, 0.0);
     }
 
     fn origin() -> FloatRect {

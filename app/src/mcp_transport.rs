@@ -657,6 +657,7 @@ mod tests {
                 events: true,
                 writable: false,
                 team: false,
+                reader: false,
             },
             panes: vec![mcp::PaneInfo {
                 project: None,

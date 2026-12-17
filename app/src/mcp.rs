@@ -53,6 +53,12 @@ pub struct McpConfig {
     /// existed, and a swap's comparison of saved settings sees no change.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub team: bool,
+    /// Hotiron may type a person's notes into the agent that made the page
+    /// ([`crate::reader`]). It is no part of MCP and does not need the server
+    /// on; it is kept here with the other switches over what may reach an
+    /// agent. Off by default, and saved only when on, as `team` is.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub reader: bool,
 }
 
 impl Default for McpConfig {
@@ -63,6 +69,7 @@ impl Default for McpConfig {
             events: true,
             writable: false,
             team: false,
+            reader: false,
         }
     }
 }
@@ -5216,6 +5223,7 @@ mod tests {
             enabled: true,
             writable: true,
             team: false,
+            reader: false,
             ..Default::default()
         };
         let note = ConfigPatch {
@@ -5413,6 +5421,7 @@ mod tests {
             events: true,
             writable: false,
             team: false,
+            reader: false,
         };
         assert!(should_expose(&c, true, false), "agent pane exposed");
         assert!(!should_expose(&c, false, false), "plain shell NOT exposed");
@@ -5426,6 +5435,7 @@ mod tests {
             events: false,
             writable: false,
             team: false,
+            reader: false,
         };
         assert!(should_expose(&c, true, false));
         assert!(should_expose(&c, false, false), "All exposes shells too");
@@ -5444,6 +5454,7 @@ mod tests {
                 events: true,
                 writable: true,
                 team: false,
+                reader: false,
             };
             assert!(!should_expose(&c, true, true), "{expose:?}: an agent pane");
             assert!(!should_expose(&c, false, true), "{expose:?}: a shell");
@@ -5465,6 +5476,7 @@ mod tests {
             events: true,
             writable: true,
             team: false,
+            reader: false,
         };
         assert!(!may_write(&on, true, true, false), "another agent's write");
         assert!(may_write(&on, true, true, true), "its own agent's write");
@@ -5636,6 +5648,7 @@ mod tests {
             events: false,
             writable: true,
             team: false,
+            reader: false,
         };
         let body = toml::to_string(&c).unwrap();
         // kebab-case on the enum: "all", not "All".
@@ -5798,6 +5811,7 @@ mod tests {
                 events,
                 writable: false,
                 team: false,
+                reader: false,
             },
             panes,
             outer_grade: GradeReport::default(),
