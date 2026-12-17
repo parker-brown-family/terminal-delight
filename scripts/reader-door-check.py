@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Artifactory's door, through a real window, a real Quickshell and a stand-in agent.
+"""Hotiron's door, through a real window, a real Quickshell and a stand-in agent.
 
     scripts/reader-door-check.py --bin app/target/debug/terminal-delight --icd LVP_ICD.json --out DIR
 
@@ -8,9 +8,9 @@ an Xvfb of its own with software Vulkan, and HOME, every XDG directory and the
 session are under DIR.
 
 The unit tests hold the rules. What they cannot reach is whether the window
-really knows Artifactory from anybody else, so this runs the real
+really knows Hotiron from anybody else, so this runs the real
 /usr/bin/quickshell as the desktop shell, at the real path, with a stand-in for
-Artifactory's plugin in it. The path belongs to root, so the stand-in is bound
+Hotiron's plugin in it. The path belongs to root, so the stand-in is bound
 over it in a private mount namespace (bubblewrap).
 
 Exit 0: every step held. 1: one did not. 2: something this needs is missing."""
@@ -20,7 +20,7 @@ from pathlib import Path
 SHELL_DIR = "/usr/share/omarchy/shell"
 CONV, SLUG_SAFE = "0f0f0f0f-1111-4222-8333-444444444444", lambda p: "".join(c if c.isalnum() else "-" for c in p)
 
-# The stand-in for Artifactory's plugin: it starts one process and says yes for
+# The stand-in for Hotiron's plugin: it starts one process and says yes for
 # that one. `menu` is Omarchy's own habit of running what it is handed.
 SHELL_QML = """
 import QtQuick
@@ -30,7 +30,7 @@ ShellRoot {
   Process { id: desk; running: true; command: ["python3", "-I", "%(caller)s", "%(out)s/reader"] }
   Process { id: menu }
   IpcHandler {
-    target: "artifactory"
+    target: "hotiron"
     function started(pid: string): string { return desk.running && String(desk.processId) === pid ? "yes" : "no" }
   }
   IpcHandler {
@@ -55,6 +55,20 @@ while True:
         f.unlink()
         t = f.with_suffix(".tmp"); t.write_text(got); t.rename(f.with_suffix(".said"))
     time.sleep(0.05)
+"""
+
+# Hyprland's command socket, as far as bringing a window forward goes: it
+# writes down what it was asked and says ok.
+HYPR = """
+import pathlib, socket, sys
+p = pathlib.Path(sys.argv[1]); p.parent.mkdir(parents=True)
+s = socket.socket(socket.AF_UNIX); s.bind(str(p)); s.listen()
+while True:
+    c, _ = s.accept()
+    said = c.recv(4096).decode()
+    if said.startswith("dispatch"):
+        open(sys.argv[2], "a").write(said + "\\n"); c.sendall(b"ok")
+    c.close()
 """
 
 # The stand-in agent: Claude Code's idle footer, bracketed paste on, what it is
@@ -99,6 +113,7 @@ if not a.inside:
         (out / d).mkdir(parents=True, exist_ok=True)
     (out / "rt").chmod(0o700)
     (out / "caller.py").write_text(CALLER)
+    (out / "hypr.py").write_text(HYPR)
     (out / "shell/shell.qml").write_text(SHELL_QML % {"caller": out / "caller.py", "out": out})
     (out / "bin/claude").write_text(AGENT % {"out": str(out)})
     (out / "bin/claude").chmod(0o755)
@@ -110,7 +125,7 @@ n = next(i for i in range(90, 400) if not os.path.exists(f"/tmp/.X11-unix/X{i}")
 env = {"HOME": str(out / "home"), "USER": "rig", "PATH": "/usr/bin:/bin", "SHELL": "/bin/bash", "TERM": "xterm-256color",
        "LANG": "C.UTF-8", "DISPLAY": f":{n}", "XDG_SESSION_TYPE": "x11", "XDG_RUNTIME_DIR": str(out / "rt"),
        "XDG_CONFIG_HOME": str(out / "config"), "XDG_STATE_HOME": str(out / "state"), "XDG_DATA_HOME": str(out / "data"),
-       "XDG_CACHE_HOME": str(out / "cache"), "TD_SESSION": "door", "VK_ICD_FILENAMES": a.icd, "VK_DRIVER_FILES": a.icd}
+       "XDG_CACHE_HOME": str(out / "cache"), "TD_SESSION": "door", "HYPRLAND_INSTANCE_SIGNATURE": "rig", "VK_ICD_FILENAMES": a.icd, "VK_DRIVER_FILES": a.icd}
 
 
 def start(args, name, **more):
@@ -140,6 +155,7 @@ def window(reader_on):
     f = out / "config/terminal-delight/sessions/door.toml"
     if not f.exists():
         f.write_text('active = 0\nwarp = 0.0\n\n[mcp]\nenabled = false\n\n[[tabs]]\n\n[tabs.node.Leaf]\n'
+                     f'cwd = "{out}/work"\n\n[[tabs]]\n\n[tabs.node.Leaf]\n'
                      f'cwd = "{out}/work"\nresume = "{out}/bin/claude --resume {CONV}"\n')
     text = f.read_text().replace("reader = true\n", "")
     f.write_text(text.replace("[mcp]\n", "[mcp]\nreader = true\n") if reader_on else text)
@@ -154,21 +170,21 @@ def window(reader_on):
     return w, wid, str(sock), x
 
 
-def ask(box, sock, **d):
+def ask(box, sock, verb="deliver", **d):
     """As the contract says: a window that did not answer in time is asked again."""
     for _ in range(5):
-        said = ask_once(box, sock, **d)
+        said = ask_once(box, sock, verb, **d)
         if "in time" not in said.get("why", ""):
             break
     return said
 
 
-def ask_once(box, sock, **d):
+def ask_once(box, sock, verb="deliver", **d):
     global asked
     asked += 1
     f = out / box / f"{asked}.ask"
     t = f.with_suffix(".new")
-    t.write_text(f"{sock}\ndeliver {json.dumps(d)}")
+    t.write_text(f"{sock}\n{verb} {json.dumps(d)}")
     t.rename(f)
     at = time.time()
     said = json.loads(until("an answer", lambda: f.with_suffix(".said").exists() and f.with_suffix(".said").read_text(), 20))
@@ -176,10 +192,10 @@ def ask_once(box, sock, **d):
     return said
 
 
-def direct(sock, **d):
+def direct(sock, verb="deliver", **d):
     s = socket.socket(socket.AF_UNIX)
     s.connect(sock)
-    s.sendall(f"deliver {json.dumps(d)}\n".encode())
+    s.sendall(f"{verb} {json.dumps(d)}\n".encode())
     return json.loads(s.makefile().readline())
 
 
@@ -215,6 +231,21 @@ try:
     check("the pane holds another conversation: refused", got.get("code") == "other_conversation", got)
     got = ask("reader", sock, key="k5", **note | {"agent": "another-conversation", "pane": 9999})
     check("the pane is gone: refused", got.get("code") == "gone", got)
+    go = {"window": session, "agent": CONV}
+    got = direct(sock, "show-agent", **go)
+    check("going to the agent, asked by an agent: refused", got.get("code") == "not_the_reader", got)
+    got = ask("reader", sock, "show-agent", **go | {"agent": "another-conversation"})
+    check("going to an agent in no pane: refused", got.get("code") == "gone", got)
+    x("key", "--window", wid, "z")
+    time.sleep(1)
+    check("another tab is in front: a key does not reach the agent", typed() == b"", typed())
+    check("no refused request moved a window", not (out / "hypr.log").exists())
+    start(["python3", "-I", str(out / "hypr.py"), str(out / "rt/hypr/rig/.socket.sock"), str(out / "hypr.log")], "hypr")
+    until("the stand-in compositor", (out / "rt/hypr/rig/.socket.sock").exists)
+    got = ask("reader", sock, "show-agent", **go)
+    check("going to the agent: shown, and the window raised", got == {"state": "shown", "raised": True}, got)
+    raised = (out / "hypr.log").read_text() if (out / "hypr.log").exists() else ""
+    check("the compositor was asked for this window and no other", raised == f'dispatch hl.dsp.focus({{window="pid:{w.pid}"}})\n', raised)
     check("nothing was typed by any of those", typed() == b"", typed())
 
     (out / "busy").touch()
@@ -224,7 +255,8 @@ try:
     time.sleep(12)
     got = ask("reader", sock, key="real", **note)
     check("twelve seconds later, still waiting and nothing typed", got.get("state") == "waiting" and typed() == b"", (got, typed()))
-    # A person's key, through the window: pressed while the agent is still working.
+    # A person's key, through the window: pressed while the agent is still working. It
+    # reaches the agent because show-agent brought its tab to the front.
     x("key", "--window", wid, "h")
     until("the person's key to reach the agent", lambda: typed() == b"h", 10)
     (out / "busy").unlink()
@@ -237,14 +269,14 @@ try:
     sent = typed().decode()
     body = sent.removeprefix("h\x1b[200~").removesuffix("\x1b[201~\r")
     check("one paste and one Enter", sent.startswith("h\x1b[200~[") and sent.endswith("\x1b[201~\r") and sent.count("\r") == 1, sent)
-    check("the person's words, under a line that says whose they are", body.endswith("]\n\n" + words) and "from Artifactory" in body.split("\n")[0], body)
+    check("the person's words, under a line that says whose they are", body.endswith("]\n\n" + words) and "from Hotiron" in body.split("\n")[0], body)
     time.sleep(8)
     got = ask("reader", sock, key="real", **note)
     check("the same key again types nothing", got == {"state": "delivered"} and typed().decode() == sent, got)
     # A picture of the switch, as a person finds it: the gear, then a search.
     x("mousemove", "990", "722"), x("click", "1")
     time.sleep(2)
-    x("type", "--delay", "60", "artifactory")
+    x("type", "--delay", "60", "hotiron")
     time.sleep(2)
     sp.run(["import", "-display", f":{n}", "-window", "root", str(out / "settings.png")], env=env, capture_output=True)
     record = out / "typed.txt"

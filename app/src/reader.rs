@@ -1,8 +1,8 @@
-//! Artifactory's door: the notes a person wrote on a page, typed into the
+//! Hotiron's door: the notes a person wrote on a page, typed into the
 //! conversation of the agent that made it, when they press Enter in the
 //! reader.
 //!
-//! Artifactory is a program of its own, so its Enter is pressed outside this
+//! Hotiron is a program of its own, so its Enter is pressed outside this
 //! window. The control socket is open to every program this user runs, and
 //! agents are such programs, so a `deliver` line proves nothing about who sent
 //! it. Two things have to hold, and neither is in the line:
@@ -10,14 +10,14 @@
 //! 1. **A person switched the door on** in this window ([`McpConfig::reader`],
 //!    off by default, in Settings beside the Threshing Floor). No verb, socket
 //!    line or file an agent is handed turns it on.
-//! 2. **The desktop shell started the caller as Artifactory**
+//! 2. **The desktop shell started the caller as Hotiron**
 //!    ([`crate::desktop_press::ReaderProcess`]). The window reads who is on the
 //!    other end of the connection from the kernel, finds the Omarchy shell as
-//!    its parent, and asks that shell whether Artifactory's own plugin started
+//!    its parent, and asks that shell whether Hotiron's own plugin started
 //!    that very process.
 //!
 //! What the window does not see is the Enter itself. It knows the words came
-//! from the real Artifactory, and Artifactory is what promises that only a
+//! from the real Hotiron, and Hotiron is what promises that only a
 //! press sends. `docs/security/terminal-input.md` says what that leaves open.
 //!
 //! Past those two, this is an ordinary prompt: the same
@@ -93,6 +93,30 @@ pub fn parse(payload: &str) -> Result<Delivery, String> {
         return Err("agent must be a conversation id".into());
     }
     Ok(d)
+}
+
+/// One `show-agent` line: a person pressed to go to the agent in Hotiron.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+pub struct Show {
+    /// `TD_SESSION` from the agent's environment: the window it lives in.
+    pub window: String,
+    /// The agent's conversation id.
+    pub agent: String,
+}
+
+/// Read a `show-agent` payload.
+pub fn parse_show(payload: &str) -> Result<Show, String> {
+    let s: Show = serde_json::from_str(payload).map_err(|e| e.to_string())?;
+    if !crate::benchstore::safe_segment(&s.agent) {
+        return Err("agent must be a conversation id".into());
+    }
+    Ok(s)
+}
+
+/// The pane is in front in its window. `raised` is whether the desktop said it
+/// brought the window forward too; `false` is "it did not say so".
+pub fn shown(raised: bool) -> String {
+    json!({ "state": "shown", "raised": raised }).to_string()
 }
 
 /// Whether a person's notes may go to this worker, as things stand now. Asked
@@ -175,8 +199,8 @@ pub fn look(
 /// the paste is found on the screen, and says whose words follow.
 pub fn header(id: AskId) -> String {
     format!(
-        "[{} from Artifactory, the page reader: these are your person's own notes on a page this \
-         conversation handed them. They let Artifactory deliver here. Answer them as you would a \
+        "[{} from Hotiron, the page reader: these are your person's own notes on a page this \
+         conversation handed them. They let Hotiron deliver here. Answer them as you would a \
          message they typed to you.]",
         crate::prompt::tag(id)
     )
@@ -272,7 +296,7 @@ mod tests {
         );
         assert_eq!(d.text, "Yes.\nShip it.");
         // The pane only explains a refusal, so it may be left out, and a field
-        // a later Artifactory adds is not an error here.
+        // a later Hotiron adds is not an error here.
         let d = parse(r#"{"key":"k","window":"1","agent":"a-1","text":"t","page":"/x"}"#).unwrap();
         assert_eq!(d.pane, None);
         for bad in [
@@ -359,14 +383,14 @@ mod tests {
     /// The turn says whose words it carries, and its first line holds the
     /// number the paste is proven by.
     #[test]
-    fn the_header_names_artifactory_and_the_person_and_holds_the_number() {
+    fn the_header_names_hotiron_and_the_person_and_holds_the_number() {
         let h = header(AskId(17));
         assert!(
             h.starts_with(&format!("[{}", crate::prompt::tag(AskId(17)))),
             "{h}"
         );
         assert!(
-            h.contains("Artifactory") && h.contains("your person's own notes"),
+            h.contains("Hotiron") && h.contains("your person's own notes"),
             "{h}"
         );
         assert_eq!(h.lines().count(), 1);

@@ -980,7 +980,7 @@ pub enum Refusal {
     /// Keyed prompt receipts cannot be read or durably written. Repeating a
     /// key while its earlier use is unknown could create duplicate work.
     PromptKeyStoreUnavailable,
-    /// The person has not let Artifactory deliver their notes in this window.
+    /// The person has not let Hotiron deliver their notes in this window.
     ReaderOff,
     /// The pane a person's notes are for now holds another conversation.
     OtherConversation,
@@ -1010,7 +1010,7 @@ impl Refusal {
             Self::PromptBusy => "your earlier prompt to that pane has not finished; read it with prompt_status first",
             Self::NoSuchPrompt => "no prompt by that id was sent from your pane",
             Self::PromptBeforeThisWindow => "that prompt is older than this window: it may have been sent and still be running, but its record stayed with the window that sent it (a window swap keeps only keyed prompts' receipts). Its outcome is unknown here; read the worker with pane_events",
-            Self::ReaderOff => "delivery from Artifactory is off in this window. A person switches on Notes from Artifactory in Settings, under Sharing & access",
+            Self::ReaderOff => "delivery from Hotiron is off in this window. A person switches on Notes from Hotiron in Settings, under Sharing & access",
             Self::OtherConversation => "that pane now holds another conversation",
             Self::PromptKeyStoreUnavailable => "the prompt key record is unavailable; this request sent no work. Repair the record or storage, then restart Terminal Delight before retrying that key",
         }

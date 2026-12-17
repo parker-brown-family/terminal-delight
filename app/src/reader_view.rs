@@ -1,4 +1,4 @@
-//! The window's half of Artifactory's door ([`crate::reader`]): finding the
+//! The window's half of Hotiron's door ([`crate::reader`]): finding the
 //! pane that holds the conversation a person's notes are for, putting them in
 //! the prompt book, and looking again at that conversation for as long as they
 //! wait.
@@ -11,7 +11,7 @@ use gpui::{App, Context, Entity};
 use crate::desktop_press::ReaderProcess;
 use crate::pane::TerminalView;
 use crate::prompt::{self, Taken};
-use crate::reader::{self, Delivery};
+use crate::reader::{self, Delivery, Show};
 use crate::threshing_floor::{self, AskId, Refusal};
 use crate::threshing_floor_view::prompt_party;
 use crate::{askrecord, paneident, session, Workspace};
@@ -27,7 +27,7 @@ pub(crate) struct ReaderDesk {
 }
 
 impl Workspace {
-    /// One `deliver` line from Artifactory, answered on `reply`. The proof is
+    /// One `deliver` line from Hotiron, answered on `reply`. The proof is
     /// what lets it in; everything else is decided here and now.
     pub(crate) fn reader_deliver(
         &mut self,
@@ -178,6 +178,87 @@ impl Workspace {
         }
     }
 
+    /// The pane that held this conversation when it was looked at.
+    fn reader_holder(
+        &self,
+        want: Option<&str>,
+        look: &reader::Look,
+        cx: &App,
+    ) -> Option<Entity<TerminalView>> {
+        let want = want?;
+        let (pid, _) = look.held.iter().find(|(_, h)| h.root == want)?;
+        self.leaf_by_shell_pid(*pid, cx)
+    }
+
+    /// One `show-agent` line from Hotiron: put that agent's tab and pane in
+    /// front and bring this window forward, as a click on a notification does.
+    /// It types nothing and wakes nothing.
+    pub(crate) fn reader_show(
+        &mut self,
+        s: Show,
+        _from: ReaderProcess,
+        reply: mpsc::Sender<String>,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.mcp.reader {
+            let _ = reply.send(reader::refusal(&Refusal::ReaderOff));
+            return;
+        }
+        let at = prompt::now_ms();
+        let (facts, asleep) = self.reader_panes(cx);
+        cx.spawn(async move |this, cx| {
+            let (want, look) = cx
+                .background_executor()
+                .spawn(async move {
+                    let home = session::home_dir();
+                    (
+                        reader::root_of(&s.agent, &home),
+                        reader::look(at, &facts, asleep, &home),
+                    )
+                })
+                .await;
+            let found = this.update(cx, |ws, cx| ws.reader_bring(want.as_deref(), &look, cx));
+            let said = match found {
+                Ok(Ok(())) => {
+                    // The compositor draws no frame for a window nobody can
+                    // see, so the jump lands once this has brought it forward.
+                    let raise = async { crate::ctl::focus_this_window() };
+                    reader::shown(cx.background_executor().spawn(raise).await)
+                }
+                Ok(Err(r)) => reader::refusal(&r),
+                Err(_) => reader::unknown("the window closed"),
+            };
+            let _ = reply.send(said);
+        })
+        .detach();
+    }
+
+    /// Park the jump to the pane holding `want` for the next frame, and put
+    /// away the pages that would cover it. A draft in the composer is kept. A
+    /// dialog that is asking something stays up.
+    fn reader_bring(
+        &mut self,
+        want: Option<&str>,
+        look: &reader::Look,
+        cx: &mut Context<Self>,
+    ) -> Result<(), Refusal> {
+        if !self.mcp.reader {
+            return Err(Refusal::ReaderOff);
+        }
+        let leaf = self.reader_holder(want, look, cx).ok_or(Refusal::Gone)?;
+        self.composer_put_away();
+        self.close_threshing_floor();
+        if self.settings.is_some() {
+            self.close_settings(cx);
+        }
+        if self.focus_read.is_some() {
+            self.close_focus_read(cx);
+        }
+        self.pending_jump = Some(leaf.entity_id());
+        cx.notify();
+        Ok(())
+    }
+
     /// The pane holding the conversation the words are for.
     fn reader_target(
         &self,
@@ -188,13 +269,7 @@ impl Workspace {
         cx: &App,
     ) -> Result<Entity<TerminalView>, Refusal> {
         reader::fits(chars)?;
-        let holder = want.and_then(|want| {
-            look.held
-                .iter()
-                .find(|(_, h)| h.root == want)
-                .and_then(|(pid, _)| self.leaf_by_shell_pid(*pid, cx))
-        });
-        let Some(leaf) = holder else {
+        let Some(leaf) = self.reader_holder(want, look, cx) else {
             // Nobody holds it. Say what became of the pane that did.
             let was = d.pane.and_then(|p| self.leaf_by_pane_id(p, cx));
             let Some(was) = was else {
@@ -295,6 +370,7 @@ mod tests {
     use crate::threshing_floor_view::{
         floor_test_fixture, prompt_scratch, prompt_ticks_until, prompt_worker,
     };
+    use gpui::Focusable;
     use std::time::Duration;
 
     const CONV: &str = "conv-of-the-maker";
@@ -575,6 +651,45 @@ mod tests {
         assert_eq!(ask(&ws, cx).1, "reader_off");
         ws.update(cx, |ws, _| ws.mcp.reader = true);
         assert_eq!(ask(&ws, cx).1, "gone");
+    }
+
+    /// Going to an agent from Hotiron: its tab and pane come to the front and
+    /// take the keyboard, from under a page that covered them, and nothing is
+    /// typed. Without the switch, or with nobody holding that conversation,
+    /// the window stays where the person left it.
+    ///
+    /// Mutation-tested: not parking the jump, leaving the settings page up and
+    /// not asking the switch each fail this.
+    #[gpui::test]
+    fn going_to_an_agent_puts_its_pane_in_front_and_types_nothing(cx: &mut gpui::TestAppContext) {
+        let _warp = serial();
+        let (ws, cx, _) = floor_test_fixture(cx);
+        let dir = prompt_scratch("reader-show");
+        let log = dir.join("worker.log");
+        let worker = prompt_worker(&ws, cx, &log, "? for shortcuts");
+        let look = reader::Look {
+            at_ms: prompt::now_ms(),
+            held: HashMap::from([(pid(&worker, cx), held(CONV))]),
+        };
+        let was = ws.read_with(cx, |ws, _| ws.active);
+        let go = |want: &str, on: bool, cx: &mut gpui::VisualTestContext| {
+            let said = ws.update(cx, |ws, cx| {
+                ws.mcp.reader = on;
+                ws.open_settings(None, cx);
+                ws.reader_bring(Some(want), &look, cx)
+            });
+            cx.run_until_parked();
+            let (at, page) = ws.read_with(cx, |ws, _| (ws.active, ws.settings.is_some()));
+            (said, at, page)
+        };
+        assert_eq!(go(CONV, false, cx), (Err(Refusal::ReaderOff), was, true));
+        assert_eq!(go("nobody", true, cx), (Err(Refusal::Gone), was, true));
+        let last = ws.read_with(cx, |ws, _| ws.tabs.len() - 1);
+        assert_ne!(last, was);
+        assert_eq!(go(CONV, true, cx), (Ok(()), last, false));
+        let focused = cx.update(|w, cx| worker.read(cx).focus_handle(cx).is_focused(w));
+        assert!(focused, "the keyboard is still somewhere else");
+        assert!(!log.exists(), "going to an agent typed into it");
     }
 
     /// An agent nobody seated is given a seat, which is what waiting notes

@@ -29,11 +29,12 @@ reaches 1.0. Until then, `0.x` minor bumps may include breaking changes.
   minutes before the cache would expire. It is off until you choose it, uses a
   little of your allowance for each ping, and stops with a reason if a ping finds
   the cache already gone.
-- **Enter in Artifactory reaches the agent.** Press Enter on a page in the
-  Artifactory reader and your notes are typed into the agent that made the page, as its next turn,
+- **Enter in Hotiron reaches the agent.** Press Enter on a page in the
+  Hotiron reader and your notes are typed into the agent that made the page, as its next turn,
   Claude Code or Codex. They wait until it is at rest and you are not typing
-  there. Off until you switch on **Notes from Artifactory** in CONFIG › Sharing &
-  access, and only Artifactory itself is let in.
+  there. Off until you switch on **Notes from Hotiron** in CONFIG › Sharing &
+  access, and only Hotiron itself is let in. Going to the agent from Hotiron
+  brings its window, tab and pane to the front.
 - **The allowance cards lead with when each window refills.** There is one card
   per subscription, with the weekly reset as the large clock and the five-hour
   window under it.

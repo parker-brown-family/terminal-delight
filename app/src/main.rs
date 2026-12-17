@@ -5612,7 +5612,7 @@ struct Workspace {
     /// their agents, what each machine last said about who is there, and the
     /// prompts sent across (see [`far_floor_view`]).
     far_floor: far_floor_view::FarFloor,
-    /// Notes Artifactory handed over that are waiting to be typed.
+    /// Notes Hotiron handed over that are waiting to be typed.
     reader_desk: reader_view::ReaderDesk,
     /// Teams that agents here have started, and those allowed and waiting
     /// for a pass with a window (see [`team_view`]).

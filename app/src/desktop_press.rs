@@ -179,7 +179,7 @@ fn shell_says_yes(pid: u32, question: [&str; 3]) -> bool {
     }
 }
 
-/// Proof that the process on the other end of a connection is Artifactory, the
+/// Proof that the process on the other end of a connection is Hotiron, the
 /// page reader, as the desktop shell started it. Made only by [`Self::of`], so
 /// the door that types a person's notes ([`crate::reader`]) cannot be reached
 /// by code that skipped the check.
@@ -190,14 +190,14 @@ fn shell_says_yes(pid: u32, question: [&str; 3]) -> bool {
 #[derive(Debug)]
 pub(crate) struct ReaderProcess(());
 
-/// What Artifactory's plugin answers to in the shell's IPC, and the question:
+/// What Hotiron's plugin answers to in the shell's IPC, and the question:
 /// `started <pid>`, which is `yes` for the process it started itself.
-const READER_TARGET: &str = "artifactory";
+const READER_TARGET: &str = "hotiron";
 const READER_QUESTION: &str = "started";
 
 impl ReaderProcess {
     /// The proof, when `peer` is the shell's own child and the shell's
-    /// Artifactory plugin says it started that very process.
+    /// Hotiron plugin says it started that very process.
     pub(crate) fn of(peer: Option<u32>) -> Option<Self> {
         let peer = peer?;
         let shell = DesktopPress::started_by_shell(Some(peer))?;
@@ -301,8 +301,8 @@ mod tests {
         assert!(!from_shell(&[], ME));
     }
 
-    /// Artifactory is the shell's own child, and its plugin says so. A program
-    /// Artifactory opened, and one an agent had Omarchy's menu start, are not it.
+    /// Hotiron is the shell's own child, and its plugin says so. A program
+    /// Hotiron opened, and one an agent had Omarchy's menu start, are not it.
     #[test]
     fn only_the_process_the_plugin_started_is_the_reader() {
         assert!(reader_vouched(7, 7, || true));

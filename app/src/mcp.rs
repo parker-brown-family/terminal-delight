@@ -53,7 +53,7 @@ pub struct McpConfig {
     /// existed, and a swap's comparison of saved settings sees no change.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub team: bool,
-    /// Artifactory may type a person's notes into the agent that made the page
+    /// Hotiron may type a person's notes into the agent that made the page
     /// ([`crate::reader`]). It is no part of MCP and does not need the server
     /// on; it is kept here with the other switches over what may reach an
     /// agent. Off by default, and saved only when on, as `team` is.

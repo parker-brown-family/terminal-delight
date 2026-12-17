@@ -1432,7 +1432,7 @@ mod tests {
         assert!(crate::reader::standing(b.get(AskId(2))).contains("unknown"));
     }
 
-    /// What Artifactory is told at each stage: delivered only once the agent
+    /// What Hotiron is told at each stage: delivered only once the agent
     /// was seen taking the words, and unknown where nobody can say.
     #[test]
     fn the_reader_is_told_delivered_only_when_the_agent_took_it() {

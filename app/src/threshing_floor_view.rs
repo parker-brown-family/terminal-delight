@@ -6396,7 +6396,7 @@ impl Workspace {
             // Keep warm's pings come from the window itself, which never
             // closes under them; a switched-off keep warm is checked below.
             .filter(|p| !crate::keepwarm::is_sender(*p))
-            // Artifactory has no pane either. Its window may be shut: the
+            // Hotiron has no pane either. Its window may be shut: the
             // person has already said send.
             .filter(|p| !crate::reader::is_sender(*p))
             .filter(|p| self.leaf_by_pane_id(*p, cx).is_none())
