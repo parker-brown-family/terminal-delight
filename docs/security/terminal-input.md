@@ -386,8 +386,13 @@ Enter may follow holds unchanged. What differs:
 
 **`show-agent` is the same door without the words.** A press in Hotiron to go to the agent puts that
 conversation's tab and pane in front, puts away a page that covers them, and asks Hyprland to bring this
-window forward, as a click on a notification does. It writes nothing to a terminal and wakes nothing. It
-does move the keyboard: what the person types next goes to that agent, which is why it asks for the same two proofs.
+window forward, as a click on a notification does. It writes nothing to a terminal and wakes nothing. A
+document open on that pane stays open, moved off the prompt and shortened if it must be. It
+does move the keyboard: what the person types next goes to that agent, unless they were half way
+through a note in that document, which keeps its caret. That is why it asks for the same two proofs.
+
+A delivery by itself changes nothing on the screen but the agent's own lines. It goes to the terminal's
+process and not through the keyboard, so a document that holds the keyboard neither swallows it nor loses it.
 
 **What it does not stop.** The window knows *which program* is calling. It does not know a person
 pressed Enter; it takes Hotiron's word for that. So a program that can make the real Hotiron

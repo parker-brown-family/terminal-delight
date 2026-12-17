@@ -251,9 +251,13 @@ impl Workspace {
         if self.settings.is_some() {
             self.close_settings(cx);
         }
-        if self.focus_read.is_some() {
+        if let Some(read) = self.focus_read.as_ref().and_then(|w| w.upgrade()) {
+            // A document read in the frame would close with it. It goes back to
+            // the pane it belongs to, open and with its notes.
+            read.update(cx, |v, cx| v.set_float_to_read(false, cx));
             self.close_focus_read(cx);
         }
+        leaf.update(cx, |v, cx| v.show_prompt(cx));
         self.pending_jump = Some(leaf.entity_id());
         cx.notify();
         Ok(())
@@ -690,6 +694,141 @@ mod tests {
         let focused = cx.update(|w, cx| worker.read(cx).focus_handle(cx).is_focused(w));
         assert!(focused, "the keyboard is still somewhere else");
         assert!(!log.exists(), "going to an agent typed into it");
+    }
+
+    /// Parker's ask: notes sent to an agent with a document open over it are
+    /// not swallowed by the document, and going to that agent shows its prompt
+    /// with the document still there. Walked through a document in the glow
+    /// pane, which holds the keyboard; the same one with a note half written
+    /// in it; the same one read in the frame over the whole window; and a
+    /// document filling the pane.
+    ///
+    /// A delivery changes nothing a person sees: the tab, the face, the
+    /// square's place, who has the keyboard and the half-written note are the
+    /// same after the agent has taken the words.
+    ///
+    /// Mutation-tested: staying on the Document face, not lifting the square,
+    /// letting the frame close its document and leaving the page the keyboard
+    /// each fail this.
+    #[gpui::test]
+    fn notes_pass_under_an_open_document_and_going_to_the_agent_shows_its_prompt(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let _warp = serial();
+        let (ws, cx, _) = floor_test_fixture(cx);
+        let dir = prompt_scratch("reader-under-a-document");
+        let log = dir.join("worker.log");
+        let worker = prompt_worker(&ws, cx, &log, "? for shortcuts");
+        let pid = pid(&worker, cx);
+        let md = dir.join("plan.md");
+        std::fs::write(&md, "A paragraph that takes a note.\n").unwrap();
+        let target = crate::docopen::drawable_document(&md).unwrap();
+        ws.update(cx, |ws, _| {
+            ws.prompt_key_path = dir.join("keys.jsonl");
+            ws.mcp.reader = true;
+            ws.active = ws.tabs.len() - 1;
+        });
+        let draw = |cx: &mut gpui::VisualTestContext| {
+            for _ in 0..2 {
+                cx.update(|w, cx| {
+                    w.refresh();
+                    w.draw(cx).clear();
+                });
+                cx.run_until_parked();
+            }
+        };
+        cx.update(|w, cx| w.focus(&worker.read(cx).focus_handle(cx), cx));
+        draw(cx);
+        // Everything about the view a person would notice changing.
+        let seen = |cx: &mut gpui::VisualTestContext| {
+            draw(cx);
+            cx.update(|w, cx| {
+                let v = worker.read(cx);
+                let draft = v.doc_notes(cx).ok().map(|n| {
+                    let n: serde_json::Value = serde_json::from_str(&n).unwrap();
+                    n["draft_text"].as_str().map(str::to_string)
+                });
+                (
+                    ws.read(cx).active,
+                    ws.read(cx).focus_read.is_some(),
+                    v.has_doc_face(),
+                    v.fixture_square(),
+                    v.reading_view(cx).is_some(),
+                    draft,
+                    v.focus_handle(cx).is_focused(w),
+                )
+            })
+        };
+        let look = reader::Look {
+            at_ms: prompt::now_ms(),
+            held: HashMap::from([(pid, held(CONV))]),
+        };
+        for (n, state) in ["glow", "half-written", "frame", "face"].iter().enumerate() {
+            let floats = *state != "face";
+            worker.update(cx, |v, cx| {
+                if floats {
+                    v.open_float(target.clone(), None, cx).unwrap();
+                    v.set_float_to_read(false, cx);
+                } else {
+                    v.show_document(target.clone(), None, cx);
+                }
+            });
+            draw(cx);
+            if *state == "half-written" {
+                cx.simulate_keystrokes("tab enter");
+                draw(cx);
+                cx.simulate_keystrokes("k e e p");
+            }
+            if *state == "frame" {
+                cx.update(|w, cx| {
+                    worker.update(cx, |v, cx| v.set_float_to_read(true, cx));
+                    ws.update(cx, |ws, cx| ws.open_focus_read(worker.clone(), w, cx));
+                });
+                draw(cx);
+            }
+            let before = seen(cx);
+            assert_eq!(before.1, *state == "frame", "{state}");
+            assert_eq!(before.2, !floats, "{state}");
+            assert_eq!(before.4, floats, "{state}: the page is being read");
+            let draft = (*state == "half-written").then(|| "keep".to_string());
+            assert_eq!(before.5, Some(draft.clone()), "{state}");
+
+            // The notes arrive, once, and nothing the person sees has moved.
+            assert_eq!(send(&ws, cx, &delivery(state), &[(pid, CONV)]).0, "waiting");
+            let id = only(&ws, cx);
+            let stage = prompt_ticks_until(&ws, cx, id, 45, |s| !s.is_open());
+            assert!(matches!(stage, PromptStage::Finished { .. }), "{stage:?}");
+            let got = std::fs::read_to_string(&log).unwrap();
+            assert_eq!(got.matches("\x1b[200~").count(), n + 1, "{state}: {got:?}");
+            assert!(!got.contains("keep"), "{state}: the note went to the agent");
+            assert_eq!(seen(cx), before, "{state}: the delivery changed the view");
+
+            // Going there: the terminal face, its prompt's rows clear, the
+            // document and the words in it still there.
+            ws.update(cx, |ws, cx| ws.reader_bring(Some(CONV), &look, cx))
+                .unwrap();
+            let after = seen(cx);
+            assert!(!after.1 && !after.2, "{state}: the prompt is covered");
+            assert!(after.6, "{state}: the keyboard is elsewhere");
+            assert_eq!(after.3.is_some(), floats, "{state}: the document closed");
+            if let Some((top, bottom, screen)) = after.3 {
+                assert!(bottom - top > 50.0, "{state}: nothing left of it");
+                assert!(bottom <= screen * 0.75, "{state}: {bottom} of {screen}");
+                assert!(!after.4, "{state}: the page still takes what is typed");
+                assert_eq!(after.5, Some(draft.clone()), "{state}: the note");
+                // The rest of the sentence goes where the caret is.
+                if draft.is_some() {
+                    cx.simulate_keystrokes("s");
+                    assert_eq!(seen(cx).5, Some(Some("keeps".into())), "{state}");
+                }
+                // Put away for the next one, unsaved words and all.
+                worker.update(cx, |v, cx| v.close_float(cx));
+            } else {
+                // Filling the pane, it waits behind alt+k.
+                worker.update(cx, |v, cx| v.toggle_face(cx));
+                assert!(seen(cx).2, "{state}: the document was not kept");
+            }
+        }
     }
 
     /// An agent nobody seated is given a seat, which is what waiting notes

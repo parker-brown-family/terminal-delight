@@ -34,7 +34,8 @@ reaches 1.0. Until then, `0.x` minor bumps may include breaking changes.
   Claude Code or Codex. They wait until it is at rest and you are not typing
   there. Off until you switch on **Notes from Hotiron** in CONFIG › Sharing &
   access, and only Hotiron itself is let in. Going to the agent from Hotiron
-  brings its window, tab and pane to the front.
+  brings its window, tab and pane to the front, with any document open there
+  moved off the prompt and kept.
 - **The allowance cards lead with when each window refills.** There is one card
   per subscription, with the weekly reset as the large clock and the five-hour
   window under it.

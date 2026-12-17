@@ -533,6 +533,13 @@ pub(crate) struct FloatingDoc {
     /// changes size ([`crate::docopen::glow_home`]). Moving or resizing it by
     /// hand ends that, and it stays where it was put.
     seated: bool,
+    /// A person went to the agent under this square, so it is drawn clear of
+    /// the prompt ([`crate::docopen::clear_of_prompt`]) until a hand moves it.
+    lifted: bool,
+    /// And the keyboard is the agent's: the page's reading keys wait until a
+    /// press on the square asks for them back. A note being written keeps its
+    /// caret all the while.
+    keys_to_agent: bool,
 }
 
 impl FloatingDoc {
@@ -558,6 +565,8 @@ impl FloatingDoc {
             below: None,
             to_read: false,
             in_glow: false,
+            lifted: false,
+            keys_to_agent: false,
             untouched: false,
             seated: false,
         }
@@ -571,6 +580,8 @@ impl FloatingDoc {
             rect: self.rect,
             note: self.note,
             in_glow: self.in_glow,
+            lifted: self.lifted,
+            keys_to_agent: self.keys_to_agent,
             untouched: self.untouched,
             seated: self.seated,
             below: self.below.as_ref().map(|b| Box::new(b.carry())),
@@ -3017,6 +3028,8 @@ pub(crate) struct FloatCarry {
     in_glow: bool,
     untouched: bool,
     seated: bool,
+    lifted: bool,
+    keys_to_agent: bool,
     /// The square a clip covers, carried with it.
     below: Option<Box<FloatCarry>>,
 }
@@ -4720,7 +4733,7 @@ impl TerminalView {
             Some(page) if top.view.read(cx).target().kind.plays() => page,
             _ => top,
         };
-        doc.in_glow.then(|| doc.view.clone())
+        (doc.in_glow && !doc.keys_to_agent).then(|| doc.view.clone())
     }
 
     /// The document [`crate::docopen::read_from`] names for this pane now,
