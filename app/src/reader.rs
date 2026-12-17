@@ -29,7 +29,7 @@
 use std::collections::HashMap;
 use std::path::Path;
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use crate::prompt::{PromptStage, Sent, KEY_MAX_CHARS};
@@ -117,6 +117,148 @@ pub fn parse_show(payload: &str) -> Result<Show, String> {
 /// brought the window forward too; `false` is "it did not say so".
 pub fn shown(raised: bool) -> String {
     json!({ "state": "shown", "raised": raised }).to_string()
+}
+
+/// One `agent-state` line: Hotiron asking what the agent that made a page is
+/// doing now, for that page's card. It reads, and changes nothing.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+pub struct StateAsk {
+    /// `TD_SESSION` from the agent's environment: the window it lives in.
+    pub window: String,
+    /// The agent's conversation id.
+    pub agent: String,
+    /// `TD_PANE_ID` from the agent's environment, when the page kept it. It
+    /// tells an agent whose conversation cannot be told from one that is gone.
+    #[serde(default)]
+    pub pane: Option<u64>,
+}
+
+/// Read an `agent-state` payload.
+pub fn parse_state(payload: &str) -> Result<StateAsk, String> {
+    let s: StateAsk = serde_json::from_str(payload).map_err(|e| e.to_string())?;
+    if !crate::benchstore::safe_segment(&s.agent) {
+        return Err("agent must be a conversation id".into());
+    }
+    Ok(s)
+}
+
+/// What the window can say about one agent. A field it could not read is
+/// null, never a zero or a guess: an agent whose model nobody measured has no
+/// model here, not a default one.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct Seen {
+    /// `working`, `blocked` (waiting on its person), `error`, `done`, `idle`,
+    /// `resting`, `asleep`, `unknown` (its screen or its conversation could not
+    /// be read), or `gone` (no pane in this window holds it).
+    pub state: &'static str,
+    /// When that state began, in Unix milliseconds. Known for `asleep` (the
+    /// sleep record), `resting` (this window froze it) and `working` (the
+    /// agent's own turn timer); null otherwise.
+    pub since_ms: Option<u64>,
+    /// When the conversation began: its transcript's first timestamp.
+    pub started_ms: Option<u64>,
+    /// When it last called its model: the transcript's newest call.
+    pub last_call_ms: Option<u64>,
+    /// `CLAUDE` or `CODEX`.
+    pub program: Option<String>,
+    /// The model as the transcript names it, short (`OPUS 5.5`), or the one
+    /// its launch line named when only that is known.
+    pub model: Option<String>,
+    /// The effort the transcript names (`HIGH`, `MAX`).
+    pub effort: Option<String>,
+    /// The tokens its context holds now.
+    pub tokens: Option<u64>,
+    /// The tool in flight, only while it is working.
+    pub tool: Option<String>,
+}
+
+/// What [`state_of`] is made from: plain facts the window read off one pane.
+#[derive(Default)]
+pub struct Facts<'a> {
+    pub now_ms: u64,
+    pub status: Option<crate::hud::AgentState>,
+    /// The agent's own turn timer as its screen shows it (`13m 18s`).
+    pub turn: Option<&'a str>,
+    /// How long ago this window froze it, when it is resting.
+    pub resting_for_ms: Option<u64>,
+    /// When it fell asleep, when it is asleep.
+    pub asleep_since_ms: Option<u64>,
+    pub program: Option<String>,
+    /// The model its launch line named, kept by the sleep record.
+    pub launch_model: Option<String>,
+    pub tool: Option<String>,
+    pub vitals: Option<&'a crate::vitals::Vitals>,
+}
+
+/// An agent's state from what the window holds about its pane.
+pub fn state_of(f: Facts) -> Seen {
+    use crate::hud::AgentState;
+    let Some(status) = f.status else {
+        return Seen {
+            state: "unknown",
+            ..Default::default()
+        };
+    };
+    let since_ms = match status {
+        AgentState::Asleep => f.asleep_since_ms.filter(|t| *t > 0),
+        AgentState::Resting => f.resting_for_ms.map(|d| f.now_ms.saturating_sub(d)),
+        AgentState::Working => f
+            .turn
+            .and_then(turn_secs)
+            .map(|s| f.now_ms.saturating_sub(s.saturating_mul(1000))),
+        _ => None,
+    };
+    let mut seen = Seen {
+        state: status.label(),
+        since_ms,
+        program: f.program,
+        model: f.launch_model,
+        tool: f.tool.filter(|_| status == AgentState::Working),
+        ..Default::default()
+    };
+    if let Some(v) = f.vitals {
+        measured(&mut seen, v);
+    }
+    seen
+}
+
+/// Fill in what a transcript measured. The transcript's model wins over the
+/// launch line's: it is the one that answered.
+pub fn measured(seen: &mut Seen, v: &crate::vitals::Vitals) {
+    seen.started_ms = v
+        .started_ms
+        .and_then(|t| u64::try_from(t).ok())
+        .filter(|t| *t > 0);
+    seen.last_call_ms = v.cache.last().map(|c| c.at_ms).filter(|t| *t > 0);
+    seen.tokens = v.tokens;
+    seen.effort = v.effort.clone();
+    if v.model.is_some() {
+        seen.model = v.model.clone();
+    }
+}
+
+/// The seconds an agent's turn timer shows: `1h 2m 3s`, `13m 18s`, `45s`. A
+/// timer in any other shape is not read, so nothing is made up from it.
+pub fn turn_secs(timer: &str) -> Option<u64> {
+    let mut total = 0u64;
+    let mut any = false;
+    for part in timer.split_whitespace() {
+        let unit = part.chars().last()?;
+        let n: u64 = part[..part.len() - unit.len_utf8()].parse().ok()?;
+        total += n * match unit {
+            'h' => 3600,
+            'm' => 60,
+            's' => 1,
+            _ => return None,
+        };
+        any = true;
+    }
+    any.then_some(total)
+}
+
+/// The answer to `agent-state`: one line, the agent's state under `agent`.
+pub fn seen_line(seen: &Seen) -> String {
+    json!({ "state": "read", "agent": seen }).to_string()
 }
 
 /// Whether a person's notes may go to this worker, as things stand now. Asked
@@ -280,6 +422,16 @@ pub fn standing(sent: Option<&Sent>) -> String {
     }
 }
 
+/// Two model calls as Claude Code writes them, for the tests here and in
+/// [`crate::reader_view`].
+#[cfg(test)]
+pub(crate) const TWO_CALLS: &str = concat!(
+    r#"{"type":"assistant","timestamp":"2026-12-04T10:00:00.000Z","message":{"model":"claude-opus-5-5","usage":{"input_tokens":2,"cache_creation_input_tokens":90000,"cache_read_input_tokens":10000,"output_tokens":40},"content":[{"type":"text","text":"a"}]}}"#,
+    "\n",
+    r#"{"type":"assistant","timestamp":"2026-12-04T10:20:00.000Z","message":{"model":"claude-opus-5-5","usage":{"input_tokens":2,"cache_creation_input_tokens":0,"cache_read_input_tokens":100500,"output_tokens":4},"content":[{"type":"text","text":"b"}]}}"#,
+    "\n",
+);
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -312,6 +464,163 @@ mod tests {
         ] {
             assert!(parse(bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn a_state_question_names_a_window_and_one_conversation() {
+        let s = parse_state(r#"{"window":"1","agent":"f79b4a77-cfae","pane":4}"#).unwrap();
+        assert_eq!(
+            (s.window.as_str(), s.agent.as_str(), s.pane),
+            ("1", "f79b4a77-cfae", Some(4))
+        );
+        assert_eq!(
+            parse_state(r#"{"window":"1","agent":"a","more":1}"#)
+                .unwrap()
+                .pane,
+            None
+        );
+        for bad in [
+            "",
+            r#"{"agent":"a"}"#,
+            r#"{"window":"1"}"#,
+            r#"{"window":"1","agent":""}"#,
+            r#"{"window":"1","agent":"../x"}"#,
+        ] {
+            assert!(parse_state(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_turn_timer_is_read_in_its_own_shape_or_not_at_all() {
+        assert_eq!(turn_secs("45s"), Some(45));
+        assert_eq!(turn_secs("13m 18s"), Some(13 * 60 + 18));
+        assert_eq!(turn_secs("1h 2m 3s"), Some(3723));
+        for bad in ["", " ", "3", "3 min", "m", "1h2m", "-1s", "1d"] {
+            assert_eq!(turn_secs(bad), None, "{bad:?}");
+        }
+    }
+
+    /// Each state says when it began only where the window knows: a sleep
+    /// record, its own freeze, or the agent's turn timer. The tool rides only a
+    /// working agent. What the transcript measured comes from the transcript.
+    ///
+    /// Mutation-tested: reporting the tool in every state, or dating `idle`
+    /// from the last call, fails this.
+    #[test]
+    fn an_agent_state_says_since_when_only_where_the_window_knows() {
+        use crate::hud::AgentState;
+        let now = 1_796_400_000_000;
+        let at = |status, f: Facts| {
+            state_of(Facts {
+                now_ms: now,
+                status: Some(status),
+                tool: Some("Bash".into()),
+                ..f
+            })
+        };
+        let working = at(
+            AgentState::Working,
+            Facts {
+                turn: Some("3m 0s"),
+                ..Default::default()
+            },
+        );
+        assert_eq!(
+            (working.state, working.since_ms, working.tool.as_deref()),
+            ("working", Some(now - 180_000), Some("Bash"))
+        );
+        let resting = at(
+            AgentState::Resting,
+            Facts {
+                resting_for_ms: Some(60_000),
+                ..Default::default()
+            },
+        );
+        assert_eq!(
+            (resting.state, resting.since_ms, resting.tool),
+            ("resting", Some(now - 60_000), None)
+        );
+        let asleep = at(
+            AgentState::Asleep,
+            Facts {
+                asleep_since_ms: Some(5),
+                launch_model: Some("opus".into()),
+                ..Default::default()
+            },
+        );
+        assert_eq!(
+            (asleep.state, asleep.since_ms, asleep.model.as_deref()),
+            ("asleep", Some(5), Some("opus"))
+        );
+        // An idle agent's last call is when it last called its model, which is
+        // not when it came to rest: it stays the last call, not the since.
+        let v = crate::vitals::from_body(super::TWO_CALLS, (0, 0)).unwrap();
+        for (status, word) in [
+            (AgentState::Idle, "idle"),
+            (AgentState::Finished, "done"),
+            (AgentState::Blocked, "blocked"),
+            (AgentState::Unknown, "unknown"),
+        ] {
+            let s = at(
+                status,
+                Facts {
+                    vitals: Some(&v),
+                    ..Default::default()
+                },
+            );
+            assert_eq!((s.state, s.since_ms, s.tool), (word, None, None));
+            assert_eq!(s.last_call_ms, Some(1_796_379_600_000));
+        }
+        // A working agent whose timer is not on screen has no since.
+        assert_eq!(at(AgentState::Working, Facts::default()).since_ms, None);
+        assert_eq!(state_of(Facts::default()).state, "unknown");
+
+        let s = at(
+            AgentState::Asleep,
+            Facts {
+                launch_model: Some("opus".into()),
+                vitals: Some(&v),
+                ..Default::default()
+            },
+        );
+        // 2026-12-04T10:00:00Z and 10:20:00Z.
+        assert_eq!(
+            (s.started_ms, s.last_call_ms),
+            (Some(1_796_378_400_000), Some(1_796_379_600_000))
+        );
+        assert_eq!(s.tokens, v.tokens);
+        assert!(s.tokens.is_some_and(|t| t > 100_000), "{s:?}");
+        assert_eq!(s.model, v.model, "the transcript's model wins");
+    }
+
+    /// Unknown stays unknown on the wire: every field is there, as null, and
+    /// none is a zero.
+    #[test]
+    fn what_was_not_measured_is_null_on_the_wire() {
+        let line = seen_line(&Seen {
+            state: "gone",
+            ..Default::default()
+        });
+        let v: serde_json::Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(v["state"], "read");
+        assert_eq!(v["agent"]["state"], "gone");
+        for k in [
+            "since_ms",
+            "started_ms",
+            "last_call_ms",
+            "program",
+            "model",
+            "effort",
+            "tokens",
+            "tool",
+        ] {
+            assert!(
+                v["agent"].get(k).is_some_and(serde_json::Value::is_null),
+                "{k}: {line}"
+            );
+        }
+        assert!(!line.contains(":0"), "{line}");
+        assert_eq!(line.lines().count(), 1);
     }
 
     #[test]

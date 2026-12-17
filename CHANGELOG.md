@@ -36,6 +36,10 @@ reaches 1.0. Until then, `0.x` minor bumps may include breaking changes.
   access, and only Hotiron itself is let in. Going to the agent from Hotiron
   brings its window, tab and pane to the front, with any document open there
   moved off the prompt and kept.
+- **Hotiron's cards say what their agent is up to.** Behind the same switch,
+  Hotiron can ask the window about the agent that made a page: working and on
+  which tool, resting, asleep or gone, since when, how long the conversation has
+  run, its model and how full its context is. It only reads.
 - **The allowance cards lead with when each window refills.** There is one card
   per subscription, with the weekly reset as the large clock and the five-hour
   window under it.

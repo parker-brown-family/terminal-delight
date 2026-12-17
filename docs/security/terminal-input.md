@@ -127,7 +127,7 @@ Either could also answer the question on screen, or run a command without asking
 Hotiron.** It is no way round the fence: a caller that is not Hotiron is turned away before
 its words are read, on a scripted window too, and what gets through goes to the prompt book and is
 typed at row #10. Its companion `show-agent`, behind the same proofs, brings a pane to the front and
-types nothing. See *A person's notes from Hotiron*.
+types nothing, and `agent-state` (since 2026-12-17 as well) only reads. See *A person's notes from Hotiron*.
 
 **Corrected 2026-10-15: the socket also reaches an agent that is already running — through its
 bench.** `ctl bench say`, `ctl bench choose`, `ctl bench submit` and `ctl bench click` are the
@@ -390,6 +390,23 @@ window forward, as a click on a notification does. It writes nothing to a termin
 document open on that pane stays open, moved off the prompt and shortened if it must be. It
 does move the keyboard: what the person types next goes to that agent, unless they were half way
 through a note in that document, which keeps its caret. That is why it asks for the same two proofs.
+
+**`agent-state` is the same door again, and it only reads.** Hotiron asks it every few seconds for each
+card on its screen, naming the window, the conversation and the pane the page kept. The answer is that
+agent's state in a word (`working`, `blocked`, `done`, `idle`, `resting`, `asleep`, `unknown` or `gone`),
+when that state began where the window knows (its own freeze, the sleep record, the agent's turn timer),
+when the conversation began and last called its model, its program, model and effort, the tokens its
+context holds, and its tool while it works. A value nothing measured is `null`, never a zero. It is
+reached through `reader_view.rs` (`reader_agent_state`) and writes to no terminal, starts nothing and
+wakes nothing: an asleep agent is read from its transcript on disk, once, and the reading is kept until
+that file changes.
+
+It still asks for both proofs and the switch, though it types nothing, because what it tells is about
+other agents: which conversations this window holds and what each is doing. A caller that is not Hotiron
+learns nothing, as with `deliver`. A pane marked read-only or off-limits is still answered for: those marks
+say who may type into a pane and which agents may see it, and Hotiron is the person's own reader, asking
+after the agent that handed them the page. The walk-back is to take the `agent-state` line out of
+`ctl.rs`; Hotiron then shows nothing new on its cards.
 
 A delivery by itself changes nothing on the screen but the agent's own lines. It goes to the terminal's
 process and not through the keyboard, so a document that holds the keyboard neither swallows it nor loses it.
