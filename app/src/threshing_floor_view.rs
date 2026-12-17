@@ -6396,8 +6396,12 @@ impl Workspace {
             // Keep warm's pings come from the window itself, which never
             // closes under them; a switched-off keep warm is checked below.
             .filter(|p| !crate::keepwarm::is_sender(*p))
+            // Artifactory has no pane either. Its window may be shut: the
+            // person has already said send.
+            .filter(|p| !crate::reader::is_sender(*p))
             .filter(|p| self.leaf_by_pane_id(*p, cx).is_none())
             .collect();
+        self.reader_look_again(cx);
         let mut book = std::mem::take(&mut self.prompts);
         let mut ended = Vec::new();
         for pane in senders_gone {
@@ -6460,6 +6464,8 @@ impl Workspace {
                     Err(threshing_floor::Refusal::Gone)
                 }
             }
+            // A person's notes: no seat and no line. Decided below.
+            None if crate::reader::is_sender(sent.sender_pane) => Ok(()),
             Some(c) => threshing_floor::decide_prompt(
                 &self.mcp,
                 &self.chart,
@@ -6481,6 +6487,11 @@ impl Workspace {
                 v.agent_status().state.label_in(lang::Lang::En).to_string(),
             )
         };
+        let (allowed, unsure) = if crate::reader::is_sender(sent.sender_pane) {
+            self.reader_allowed(sent.id, v.shell_pid(), &party)
+        } else {
+            (allowed, None)
+        };
         crate::prompt::Worker {
             seen,
             label,
@@ -6490,6 +6501,7 @@ impl Workspace {
             turn_began_ms: v.turn_began_ms(),
             rows: v.recent_lines(crate::prompt::LOOK_ROWS),
             allowed,
+            unsure,
             pid: v.shell_pid(),
         }
     }
@@ -6628,6 +6640,8 @@ impl Workspace {
             to: s.to,
             via: if crate::keepwarm::is_sender(s.sender_pane) {
                 "keep-warm".into()
+            } else if crate::reader::is_sender(s.sender_pane) {
+                "reader".into()
             } else {
                 "prompt".into()
             },
@@ -7658,7 +7672,9 @@ fn model_line(program: &str, model: Option<&str>, effort: Option<&str>, unknown:
 /// this file's tests by `#[cfg(test)]` and `mod tests`, and a `pub(crate)`
 /// before `mod` hid the module from them.
 #[cfg(test)]
-pub(crate) use tests::fixture as floor_test_fixture;
+pub(crate) use tests::{
+    fixture as floor_test_fixture, prompt_scratch, prompt_ticks_until, prompt_worker,
+};
 
 #[cfg(test)]
 mod tests {
@@ -12505,7 +12521,7 @@ mod tests {
     /// `log`, and for a line carrying GO shows a working turn for a second and
     /// comes back to rest. `first` is what it draws instead of the footer, to
     /// stand in for a screen that must not be typed into.
-    fn prompt_worker(
+    pub(crate) fn prompt_worker(
         ws: &Entity<Workspace>,
         cx: &mut gpui::VisualTestContext,
         log: &std::path::Path,
@@ -12557,14 +12573,14 @@ mod tests {
     }
 
     /// A fresh, empty directory for one prompt test's log.
-    fn prompt_scratch(name: &str) -> std::path::PathBuf {
+    pub(crate) fn prompt_scratch(name: &str) -> std::path::PathBuf {
         let dir = std::env::temp_dir().join(format!("td-prompt-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
     }
 
-    fn prompt_ticks_until(
+    pub(crate) fn prompt_ticks_until(
         ws: &Entity<Workspace>,
         cx: &mut gpui::VisualTestContext,
         id: threshing_floor::AskId,

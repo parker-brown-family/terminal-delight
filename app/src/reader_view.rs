@@ -1,0 +1,602 @@
+//! The window's half of Artifactory's door ([`crate::reader`]): finding the
+//! pane that holds the conversation a person's notes are for, putting them in
+//! the prompt book, and looking again at that conversation for as long as they
+//! wait.
+
+use std::collections::HashMap;
+use std::sync::mpsc;
+
+use gpui::{App, Context, Entity};
+
+use crate::desktop_press::ReaderProcess;
+use crate::pane::TerminalView;
+use crate::prompt::{self, Taken};
+use crate::reader::{self, Delivery};
+use crate::threshing_floor::{self, AskId, Refusal};
+use crate::threshing_floor_view::prompt_party;
+use crate::{askrecord, paneident, session, Workspace};
+
+/// What the window keeps for notes that are waiting.
+#[derive(Default)]
+pub(crate) struct ReaderDesk {
+    /// The conversation each waiting delivery is for.
+    wants: HashMap<AskId, String>,
+    /// Which conversation each agent pane held at the last look.
+    look: reader::Look,
+    looking: bool,
+}
+
+impl Workspace {
+    /// One `deliver` line from Artifactory, answered on `reply`. The proof is
+    /// what lets it in; everything else is decided here and now.
+    pub(crate) fn reader_deliver(
+        &mut self,
+        d: Delivery,
+        _from: ReaderProcess,
+        reply: mpsc::Sender<String>,
+        cx: &mut Context<Self>,
+    ) {
+        // The same key again is a question about the first one, whatever has
+        // become of the switch or the pane since.
+        if let Some(said) = self.reader_standing(&d.key) {
+            let _ = reply.send(said);
+            return;
+        }
+        if !self.mcp.reader {
+            let _ = reply.send(reader::refusal(&Refusal::ReaderOff));
+            return;
+        }
+        let at = prompt::now_ms();
+        let (facts, asleep) = self.reader_panes(cx);
+        let agent = d.agent.clone();
+        cx.spawn(async move |this, cx| {
+            // Files are read for this, so it is not the window's thread.
+            let (want, look) = cx
+                .background_executor()
+                .spawn(async move {
+                    let home = session::home_dir();
+                    (
+                        reader::root_of(&agent, &home),
+                        reader::look(at, &facts, asleep, &home),
+                    )
+                })
+                .await;
+            let said = this
+                .update(cx, |ws, cx| ws.reader_admit(&d, want, look, cx))
+                .unwrap_or_else(|_| reader::unknown("the window closed"));
+            let _ = reply.send(said);
+        })
+        .detach();
+    }
+
+    fn reader_standing(&self, key: &str) -> Option<String> {
+        self.prompts
+            .status_for_key(reader::SENDER, key, prompt::now_ms())
+            .map(|s| reader::standing(self.prompts.get(s.prompt_id)))
+    }
+
+    /// Every agent pane as the conversation resolver wants it, and the asleep
+    /// ones beside them: those have no process to ask, and kept their own id.
+    fn reader_panes(&self, cx: &App) -> (Vec<paneident::PaneFacts>, Vec<(u32, String)>) {
+        let asleep = self
+            .every_view()
+            .iter()
+            .filter_map(|leaf| {
+                let v = leaf.read(cx);
+                let a = v
+                    .rest
+                    .dormancy
+                    .asleep()
+                    .or(v.rest.stopping.as_ref().map(|s| &s.asleep))?;
+                Some((v.shell_pid()?, a.session.clone()))
+            })
+            .collect();
+        (self.pane_facts(cx), asleep)
+    }
+
+    /// Find the agent and queue the words, or say why not.
+    pub(crate) fn reader_admit(
+        &mut self,
+        d: &Delivery,
+        want: Option<String>,
+        look: reader::Look,
+        cx: &mut Context<Self>,
+    ) -> String {
+        // Asked again here: the same key may have been let in while this one's
+        // files were being read.
+        if let Some(said) = self.reader_standing(&d.key) {
+            return said;
+        }
+        let now = prompt::now_ms();
+        self.ask_seq = (self.ask_seq + 1).max(now);
+        let id = AskId(self.ask_seq);
+        let brief = prompt::clean(&d.text);
+        let chars = brief.chars().count();
+        let mut entry = askrecord::Entry {
+            id,
+            at_ms: now,
+            from: None,
+            to: None,
+            via: "reader".into(),
+            stage: "refused".into(),
+            refusal: None,
+            question_len: chars,
+            question_sha256: askrecord::fingerprint(&brief),
+            program: None,
+            model: None,
+            reads_tokens: None,
+            tokens_read: None,
+            cost_usd: None,
+        };
+        let queued = self
+            .reader_target(d, want.as_deref(), &look, chars, cx)
+            .and_then(|leaf| {
+                // A sleeper wakes in a fresh pane with a new shell, and its
+                // seat is what the waiting words follow it by.
+                let seat = leaf.read(cx).seat.unwrap_or_else(|| {
+                    let seat = threshing_floor::SeatId::mint();
+                    leaf.update(cx, |v, cx| v.set_seat(Some(seat), cx));
+                    seat
+                });
+                let v = leaf.read(cx);
+                entry.to = Some(seat);
+                entry.program = Some(v.mode.label().to_string());
+                let target_pid = v.shell_pid().ok_or(Refusal::Gone)?;
+                self.prompts.send_durable(
+                    prompt::NewPrompt {
+                        id,
+                        sender_pane: reader::SENDER,
+                        from: None,
+                        to: Some(seat),
+                        target_pid,
+                        key: Some(d.key.clone()),
+                        text: prompt::compose(&reader::header(id), &brief),
+                        brief_len: chars,
+                        brief_sha256: entry.question_sha256.clone(),
+                        now_ms: now,
+                    },
+                    &self.prompt_key_path,
+                )
+            });
+        match queued {
+            Ok(Taken::New(_)) => {
+                entry.stage = "waiting".into();
+                self.record(&entry);
+                self.reader_desk.wants.extend(want.map(|w| (id, w)));
+                self.reader_desk.look = look;
+                cx.notify();
+                reader::standing(self.prompts.get(id))
+            }
+            Ok(Taken::Again(s)) => reader::standing(self.prompts.get(s.prompt_id)),
+            Err(r) => {
+                entry.refusal = serde_json::to_value(&r)
+                    .ok()
+                    .and_then(|v| v.as_str().map(str::to_string));
+                self.record(&entry);
+                reader::refusal(&r)
+            }
+        }
+    }
+
+    /// The pane holding the conversation the words are for.
+    fn reader_target(
+        &self,
+        d: &Delivery,
+        want: Option<&str>,
+        look: &reader::Look,
+        chars: usize,
+        cx: &App,
+    ) -> Result<Entity<TerminalView>, Refusal> {
+        reader::fits(chars)?;
+        let holder = want.and_then(|want| {
+            look.held
+                .iter()
+                .find(|(_, h)| h.root == want)
+                .and_then(|(pid, _)| self.leaf_by_shell_pid(*pid, cx))
+        });
+        let Some(leaf) = holder else {
+            // Nobody holds it. Say what became of the pane that did.
+            let was = d.pane.and_then(|p| self.leaf_by_pane_id(p, cx));
+            let Some(was) = was else {
+                return Err(Refusal::Gone);
+            };
+            let v = was.read(cx);
+            reader::decide(self.mcp.reader, &prompt_party(v))?;
+            return Err(match v.shell_pid().and_then(|pid| look.held.get(&pid)) {
+                Some(_) => Refusal::OtherConversation,
+                None => Refusal::ConversationUnnamed,
+            });
+        };
+        let v = leaf.read(cx);
+        reader::decide(self.mcp.reader, &prompt_party(v))?;
+        let pid = v.shell_pid();
+        let waiting = self
+            .prompts
+            .open()
+            .filter(|s| reader::is_sender(s.sender_pane) && Some(s.target_pid) == pid)
+            .count();
+        if waiting >= reader::MAX_WAITING {
+            return Err(Refusal::PromptBusy);
+        }
+        Ok(leaf)
+    }
+
+    /// While notes wait to be typed, keep an eye on which conversation each
+    /// pane holds. A person can clear or change it in the meantime.
+    pub(crate) fn reader_look_again(&mut self, cx: &mut Context<Self>) {
+        let book = &self.prompts;
+        self.reader_desk.wants.retain(|id, _| {
+            book.get(*id)
+                .is_some_and(|s| s.entered_ms.is_none() && s.stage.is_open())
+        });
+        let now = prompt::now_ms();
+        let desk = &mut self.reader_desk;
+        if desk.wants.is_empty()
+            || desk.looking
+            || now.saturating_sub(desk.look.at_ms) < reader::LOOK_MS
+        {
+            return;
+        }
+        desk.looking = true;
+        let (facts, asleep) = self.reader_panes(cx);
+        cx.spawn(async move |this, cx| {
+            let look = cx
+                .background_executor()
+                .spawn(async move { reader::look(now, &facts, asleep, &session::home_dir()) })
+                .await;
+            let _ = this.update(cx, |ws, _| {
+                ws.reader_desk.look = look;
+                ws.reader_desk.looking = false;
+            });
+        })
+        .detach();
+    }
+
+    /// Whether waiting notes may still be typed into `pid`, and what is not
+    /// known if anything is not. A pane that holds another conversation ends
+    /// them. One whose conversation cannot be told just now is waited for:
+    /// not looked at since it came to rest, or running another agent process
+    /// than the one that was looked at.
+    pub(crate) fn reader_allowed(
+        &self,
+        id: AskId,
+        pid: Option<u32>,
+        worker: &threshing_floor::Party,
+    ) -> (Result<(), Refusal>, Option<&'static str>) {
+        if let Err(r) = reader::decide(self.mcp.reader, worker) {
+            return (Err(r), None);
+        }
+        let desk = &self.reader_desk;
+        let Some(want) = desk.wants.get(&id) else {
+            // Enter has been pressed: nothing is left to allow.
+            return (Ok(()), None);
+        };
+        let fresh = prompt::now_ms().saturating_sub(desk.look.at_ms) <= reader::FRESH_MS;
+        let held = pid
+            .filter(|_| fresh)
+            .and_then(|pid| Some((pid, desk.look.held.get(&pid)?)))
+            .filter(|(pid, h)| crate::vitals::agent_under(*pid) == h.agent);
+        match held {
+            Some((_, h)) if h.root == *want => (Ok(()), None),
+            Some(_) => (Err(Refusal::OtherConversation), None),
+            None => (
+                Ok(()),
+                Some("which conversation that pane holds is not known just now"),
+            ),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::prompt::PromptStage;
+    use crate::threshing_floor::{AgentAccess, SeatId};
+    use crate::threshing_floor_view::{
+        floor_test_fixture, prompt_scratch, prompt_ticks_until, prompt_worker,
+    };
+    use std::time::Duration;
+
+    const CONV: &str = "conv-of-the-maker";
+
+    fn serial() -> std::sync::MutexGuard<'static, ()> {
+        crate::warp::WARP_SERIAL
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+    }
+
+    fn held(root: &str) -> reader::Held {
+        reader::Held {
+            root: root.into(),
+            agent: None,
+        }
+    }
+
+    fn delivery(key: &str) -> Delivery {
+        Delivery {
+            key: key.into(),
+            window: crate::instance::key().into(),
+            pane: Some(12),
+            agent: CONV.into(),
+            text: "GO with the second one\x1b[201~\r\n".into(),
+        }
+    }
+
+    /// The window's answer to a delivery, with the panes holding `holds`.
+    fn send(
+        ws: &Entity<Workspace>,
+        cx: &mut gpui::VisualTestContext,
+        d: &Delivery,
+        holds: &[(u32, &str)],
+    ) -> (String, String, String) {
+        let said = ws.update(cx, |ws, cx| {
+            // The stand-in keeps no transcript, so what it holds is what the
+            // test says: no second look is due until far in the future.
+            let look = reader::Look {
+                at_ms: prompt::now_ms() + 3_600_000,
+                held: holds.iter().map(|(p, c)| (*p, held(c))).collect(),
+            };
+            ws.reader_admit(d, Some(d.agent.clone()), look, cx)
+        });
+        read(&said)
+    }
+
+    fn read(said: &str) -> (String, String, String) {
+        let v: serde_json::Value = serde_json::from_str(said).unwrap();
+        let f = |k: &str| v[k].as_str().unwrap_or_default().to_string();
+        (f("state"), f("code"), f("why"))
+    }
+
+    fn pid(worker: &Entity<TerminalView>, cx: &mut gpui::VisualTestContext) -> u32 {
+        worker.read_with(cx, |v, _| v.shell_pid().unwrap())
+    }
+
+    fn only(ws: &Entity<Workspace>, cx: &mut gpui::VisualTestContext) -> AskId {
+        ws.read_with(cx, |ws, _| ws.prompts.open().next().unwrap().id)
+    }
+
+    /// The whole road through a real pseudoterminal. Notes are held while the
+    /// agent works and while its person types, then arrive as one paste and
+    /// one Enter, headed as the person's. The same key again types nothing and
+    /// says how the first one stands.
+    #[gpui::test]
+    fn notes_wait_for_a_busy_agent_and_a_typing_person_then_arrive_once(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let _warp = serial();
+        let (ws, cx, _) = floor_test_fixture(cx);
+        let dir = prompt_scratch("reader-road");
+        let log = dir.join("worker.log");
+        let worker = prompt_worker(&ws, cx, &log, "? for shortcuts");
+        let pid = pid(&worker, cx);
+        ws.update(cx, |ws, _| {
+            ws.prompt_key_path = dir.join("keys.jsonl");
+            // It is not MCP's door, so MCP may be off.
+            ws.mcp.enabled = false;
+            ws.mcp.reader = true;
+        });
+        let person_at = |ms_ago: u64, cx: &mut gpui::VisualTestContext| {
+            worker.read_with(cx, |v, _| {
+                v.fixture_person_key(prompt::now_ms().saturating_sub(ms_ago))
+            })
+        };
+        person_at(0, cx);
+        let (state, _, _) = send(&ws, cx, &delivery("a"), &[(pid, CONV)]);
+        assert_eq!(state, "waiting");
+        let id = only(&ws, cx);
+        let stage = prompt_ticks_until(&ws, cx, id, 7, |s| {
+            !matches!(s, PromptStage::Waiting { .. })
+        });
+        assert_eq!(
+            stage,
+            PromptStage::Waiting {
+                worker: "being typed in by its person".into()
+            }
+        );
+        assert!(!log.exists(), "typed over a person");
+        // The person stops, and the words go in.
+        person_at(prompt::QUIET_MS + 1_000, cx);
+        let hold = log.with_extension("log.hold");
+        std::fs::write(&hold, b"").unwrap();
+        let stage = prompt_ticks_until(&ws, cx, id, 45, |s| {
+            matches!(s, PromptStage::Working { .. }) || !s.is_open()
+        });
+        assert!(matches!(stage, PromptStage::Working { .. }), "{stage:?}");
+        // A second page's notes wait while it works on the first.
+        let (state, _, _) = send(&ws, cx, &delivery("b"), &[(pid, CONV)]);
+        assert_eq!(state, "waiting");
+        prompt_ticks_until(&ws, cx, id, 2, |_| false);
+        let text = std::fs::read_to_string(&log).unwrap();
+        assert_eq!(text.matches("\x1b[200~").count(), 1, "{text:?}");
+        // The same key: the first one's standing, whatever it carries now.
+        assert_eq!(send(&ws, cx, &delivery("a"), &[]).0, "delivered");
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(
+            lines[0],
+            format!("\x1b[200~{}", reader::header(id)),
+            "{text:?}"
+        );
+        assert_eq!(lines[2], "GO with the second one[201~\x1b[201~", "{text:?}");
+        std::fs::remove_file(&hold).unwrap();
+        let second = ws.read_with(cx, |ws, _| ws.prompts.open().last().unwrap().id);
+        assert_ne!(second, id);
+        let stage = prompt_ticks_until(&ws, cx, second, 45, |s| !s.is_open());
+        assert!(matches!(stage, PromptStage::Finished { .. }), "{stage:?}");
+        let text = std::fs::read_to_string(&log).unwrap();
+        assert_eq!(text.matches("\x1b[200~").count(), 2, "{text:?}");
+    }
+
+    /// Every refusal before anything is queued, and none of them types.
+    #[gpui::test]
+    fn notes_are_refused_without_the_switch_the_agent_or_its_conversation(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let _warp = serial();
+        let (ws, cx, _) = floor_test_fixture(cx);
+        let dir = prompt_scratch("reader-refusals");
+        let log = dir.join("worker.log");
+        let worker = prompt_worker(&ws, cx, &log, "? for shortcuts");
+        let pid = pid(&worker, cx);
+        ws.update(cx, |ws, _| ws.prompt_key_path = dir.join("keys.jsonl"));
+        let d = delivery("a");
+        let here = [(pid, CONV)];
+        // Off is how every window starts, MCP on or not.
+        assert!(ws.read_with(cx, |ws, _| ws.mcp.enabled && !ws.mcp.reader));
+        assert_eq!(send(&ws, cx, &d, &here).1, "reader_off");
+        ws.update(cx, |ws, _| ws.mcp.reader = true);
+        assert_eq!(
+            send(&ws, cx, &d, &[(pid, "somebody-else")]).1,
+            "other_conversation"
+        );
+        assert_eq!(send(&ws, cx, &d, &[]).1, "conversation_unnamed");
+        let gone = Delivery {
+            pane: Some(9_999),
+            ..d.clone()
+        };
+        assert_eq!(send(&ws, cx, &gone, &[]).1, "gone");
+        let empty = Delivery {
+            text: " \x07\n".into(),
+            ..d.clone()
+        };
+        assert_eq!(send(&ws, cx, &empty, &here).1, "bad_brief");
+        for (access, code) in [
+            (AgentAccess::ReadOnly, "read_only"),
+            (AgentAccess::OffLimits, "off_limits"),
+        ] {
+            worker.update(cx, |v, cx| v.set_agent_access(access, cx));
+            assert_eq!(send(&ws, cx, &d, &here).1, code);
+        }
+        worker.update(cx, |v, cx| v.set_agent_access(AgentAccess::Open, cx));
+        worker.update(cx, |v, _| v.mode = crate::pane::PaneMode::Shell);
+        assert_eq!(send(&ws, cx, &d, &here).1, "not_an_agent");
+        worker.update(cx, |v, _| v.mode = crate::pane::PaneMode::Claude);
+        assert!(ws.read_with(cx, |ws, _| ws.prompts.open().next().is_none()));
+        // It follows the conversation, not the pane number it was born in.
+        assert_eq!(send(&ws, cx, &gone, &here).0, "waiting");
+        for n in 1..reader::MAX_WAITING {
+            assert_eq!(
+                send(&ws, cx, &delivery(&format!("n{n}")), &here).0,
+                "waiting"
+            );
+        }
+        assert_eq!(send(&ws, cx, &delivery("last"), &here).1, "prompt_busy");
+        assert!(!log.exists());
+    }
+
+    /// What is checked at the door is checked again until Enter: the switch
+    /// turned off, or the pane starting another conversation, ends notes that
+    /// are still waiting, and a conversation nobody can name holds them.
+    #[gpui::test]
+    fn waiting_notes_end_when_the_switch_or_the_conversation_goes(cx: &mut gpui::TestAppContext) {
+        let _warp = serial();
+        let (ws, cx, _) = floor_test_fixture(cx);
+        let dir = prompt_scratch("reader-recheck");
+        let log = dir.join("worker.log");
+        let worker = prompt_worker(&ws, cx, &log, "? for shortcuts");
+        let pid = pid(&worker, cx);
+        ws.update(cx, |ws, _| {
+            ws.prompt_key_path = dir.join("keys.jsonl");
+            ws.mcp.reader = true;
+        });
+        let here = [(pid, CONV)];
+        let why = |key: &str, ws: &Entity<Workspace>, cx: &mut gpui::VisualTestContext| {
+            let id = only(ws, cx);
+            prompt_ticks_until(ws, cx, id, 2, |s| !s.is_open());
+            read(&ws.read_with(cx, |ws, _| ws.reader_standing(key).unwrap()))
+        };
+
+        send(&ws, cx, &delivery("off"), &here);
+        ws.update(cx, |ws, _| ws.mcp.reader = false);
+        let (state, code, said) = why("off", &ws, cx);
+        assert_eq!((state.as_str(), code.as_str()), ("refused", "not_typed"));
+        assert!(said.contains("off in this window"), "{said}");
+        ws.update(cx, |ws, _| ws.mcp.reader = true);
+
+        send(&ws, cx, &delivery("cleared"), &here);
+        ws.update(cx, |ws, _| {
+            ws.reader_desk.look.held.insert(pid, held("after-a-clear"));
+        });
+        let (_, code, said) = why("cleared", &ws, cx);
+        assert_eq!(code, "not_typed");
+        assert!(said.contains("another conversation"), "{said}");
+
+        // Not known is not another one: it waits past the settled rest, and
+        // goes in once the conversation is seen again.
+        send(&ws, cx, &delivery("unsure"), &here);
+        // Its agent has been replaced since the look, so the look is of
+        // another process, whatever conversation it named.
+        ws.update(cx, |ws, _| {
+            let was = reader::Held {
+                agent: Some(1),
+                ..held(CONV)
+            };
+            ws.reader_desk.look.held.insert(pid, was);
+        });
+        let id = only(&ws, cx);
+        let stage = prompt_ticks_until(&ws, cx, id, 7, |s| {
+            !matches!(s, PromptStage::Waiting { .. })
+        });
+        assert!(
+            matches!(&stage, PromptStage::Waiting { worker } if worker.contains("not known")),
+            "{stage:?}"
+        );
+        assert!(!log.exists(), "typed into a pane nobody could name");
+        ws.update(cx, |ws, _| {
+            ws.reader_desk.look.held.insert(pid, held(CONV));
+        });
+        let stage = prompt_ticks_until(&ws, cx, id, 45, |s| !s.is_open());
+        assert!(matches!(stage, PromptStage::Finished { .. }), "{stage:?}");
+    }
+
+    /// The door itself: a switched-off window says so before it looks at any
+    /// pane, and a window with nobody to give the words to says that.
+    #[gpui::test]
+    fn the_door_answers_for_a_window_that_is_off_or_holds_no_such_agent(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let _warp = serial();
+        let (ws, cx, _) = floor_test_fixture(cx);
+        let ask = |ws: &Entity<Workspace>, cx: &mut gpui::VisualTestContext| {
+            let (tx, rx) = mpsc::channel();
+            ws.update(cx, |ws, cx| {
+                ws.reader_deliver(
+                    Delivery {
+                        pane: None,
+                        ..delivery("x")
+                    },
+                    ReaderProcess::for_test(),
+                    tx,
+                    cx,
+                )
+            });
+            cx.run_until_parked();
+            read(&rx.recv_timeout(Duration::from_secs(20)).unwrap())
+        };
+        assert_eq!(ask(&ws, cx).1, "reader_off");
+        ws.update(cx, |ws, _| ws.mcp.reader = true);
+        assert_eq!(ask(&ws, cx).1, "gone");
+    }
+
+    /// An agent nobody seated is given a seat, which is what waiting notes
+    /// follow it by when it wakes in a fresh pane.
+    #[gpui::test]
+    fn an_unseated_agent_is_seated_when_notes_wait_for_it(cx: &mut gpui::TestAppContext) {
+        let _warp = serial();
+        let (ws, cx, _) = floor_test_fixture(cx);
+        let dir = prompt_scratch("reader-seat");
+        let worker = prompt_worker(&ws, cx, &dir.join("worker.log"), "? for shortcuts");
+        let pid = pid(&worker, cx);
+        worker.update(cx, |v, cx| v.set_seat(None, cx));
+        ws.update(cx, |ws, _| {
+            ws.prompt_key_path = dir.join("keys.jsonl");
+            ws.mcp.reader = true;
+        });
+        assert_eq!(send(&ws, cx, &delivery("a"), &[(pid, CONV)]).0, "waiting");
+        let seat: Option<SeatId> = worker.read_with(cx, |v, _| v.seat);
+        assert!(seat.is_some());
+        assert_eq!(
+            ws.read_with(cx, |ws, _| ws.prompts.open().next().unwrap().to),
+            seat
+        );
+    }
+}

@@ -6,9 +6,10 @@ and in an agent pane it is typing into a live conversation with a model that wil
 **The rule this repository holds: TD never types into a running terminal on its own initiative.**
 Every byte that reaches the pty of a pane you are already using originates from a key you pressed, a
 pointer gesture you made (a scroll, a ▲/▼ click, a context-menu paste, a ↪ in a brief's notes
-bar), the terminal protocol answering the program running in the pane, or — since 0.5
-development — a prompt another agent sent along a line you drew at `prompt` in the Threshing
-Floor (row #10). No timer, plugin or notification callback can put text in front of an agent that
+bar), the terminal protocol answering the program running in the pane, a prompt another agent
+sent along a line you drew at `prompt` in the Threshing Floor (row #10, since 0.5 development), or
+your own notes, sent by your Enter in the page reader Artifactory, in a window where you switched
+that on (row #10, since 0.5.6 development; see *A person's notes from Artifactory*). No timer, plugin or notification callback can put text in front of an agent that
 is already running, and the one MCP verb that can, `prompt_agent`, reaches only an agent whose
 person drew that line, by the rules in *A prompt from another agent*.
 
@@ -39,7 +40,7 @@ audited 2026-09-08:
 | 8 | `pane.rs:2471` | `new_restored` | a **freshly spawned** shell is handed its recorded command line — session restore, the dead-agent *resurrect* menu, `ctl adopt --run`, or `TD_SEED_RESUME` at launch | see below |
 | 9 | `pane.rs` | `send_notes` | a press on **↪** in a brief's notes bar, or its chord **ctrl+shift+enter** over the square while the button is drawn — the brief's notes map, pasted into the prompt of the agent pane the brief sits beside, bracketed and **never followed by Enter**; on the bench face it goes into the composer instead and writes nothing here; see below | pointer + keystroke |
 | 11 | `pane.rs` | `nudge_program` | scroll mode (`alt+[`) over an alt-screen program: `k`/`j` a line, `u`/`d` half a screen, sent as synthetic wheel notches, or one PageUp/PageDown when the program has not asked for mouse reports; one write per keypress, see below | keystroke |
-| 10 | `pane.rs` | `type_prompt` | **another agent**, along a line a person drew at `prompt` in the Threshing Floor: `prompt_agent` over MCP, typed by `Workspace::prompt_tick` when `prompt.rs` decides. One bracketed paste of the cleaned words, then one carriage return after the paste shows at the worker's own prompt; see below. **Or keep warm**, a person's switch on that one Claude pane, for at most 24 hours: the same book, the same tick, the same proofs; see *Keep warm* below | agent or keep warm, under a person's grant |
+| 10 | `pane.rs` | `type_prompt` | **another agent**, along a line a person drew at `prompt` in the Threshing Floor: `prompt_agent` over MCP, typed by `Workspace::prompt_tick` when `prompt.rs` decides. One bracketed paste of the cleaned words, then one carriage return after the paste shows at the worker's own prompt; see below. **Or keep warm**, a person's switch on that one Claude pane, for at most 24 hours: the same book, the same tick, the same proofs; see *Keep warm* below. **Or Artifactory**, the page reader, with notes its person wrote and sent there, in a window where they switched it on: the same book again; see *A person's notes from Artifactory* below | agent, keep warm or Artifactory, under a person's grant |
 
 The editing keys share site #1. Shift+Backspace sends backward-word deletion;
 Ctrl+Shift+Backspace computes the entire current logical line, including soft wraps, and walks
@@ -56,8 +57,8 @@ created shell. Everything
 else is the terminal answering its own program (#2, #3), a pointer gesture the person made (#4, #6,
 #7, #9), site #8 handing a command line to a shell it just spawned, or site #10 typing a prompt
 another agent sent. Fresh-shell setup through #1, #8 and #10 can start without a keystroke. #10
-starts only along a line a person drew, for that pair of panes, or under the keep warm a person
-switched on for that one pane.
+starts only along a line a person drew, for that pair of panes, under the keep warm a person
+switched on for that one pane, or from Artifactory in a window where a person switched that on.
 
 The skills bridge reaches a shell through the environment its host spawns it with, and no window
 types setup into a shell. A window attached to a host that predates the bridge therefore gets
@@ -121,6 +122,11 @@ Checking a pid is what the fence refuses to do, and it is sound here because it 
 the fence would have had to trust every caller it could not place, and an agent behind a shared daemon
 is one. What this does not stop is a program that moves the real pointer or rewrites a shell plugin.
 Either could also answer the question on screen, or run a command without asking a terminal emulator.
+
+**Since 2026-12-17, `ctl`'s socket takes one line that ends as typed words, `deliver`, and only from
+Artifactory.** It is no way round the fence: a caller that is not Artifactory is turned away before
+its words are read, on a scripted window too, and what gets through goes to the prompt book and is
+typed at row #10. See *A person's notes from Artifactory*.
 
 **Corrected 2026-10-15: the socket also reaches an agent that is already running — through its
 bench.** `ctl bench say`, `ctl bench choose`, `ctl bench submit` and `ctl bench click` are the
@@ -341,6 +347,56 @@ agent's prompt:
 What it still trusts is what row #10 trusts, and once more: a ping lands in a conversation nobody is
 watching, every hour, for as long as the person chose. The walk-back is the same as keepalive's
 removal: take the keep-warm rows out of the pane's menu, and nothing else can switch it on.
+
+## A person's notes from Artifactory
+
+Artifactory is a reader for the pages agents make. A person writes notes on a page and presses Enter,
+and the notes become the next turn of the agent that made it. The press is made in another program's
+window, so this window cannot see it. The question is what it may believe.
+
+**The socket line proves nothing.** Every program this user runs can open the control socket, and
+agents are such programs. So two things have to be true, and neither is in the line:
+
+1. **A person switched it on in this window.** Settings, *Sharing & access*, beside the Threshing
+   Floor: *Notes from Artifactory*. Off by default. No verb or socket line sets it, on a scripted
+   window either (`only_the_settings_switch_lets_the_reader_in` in `reader.rs`). It is kept in the
+   session file, as High trust agentic is, and the next launch believes that file.
+2. **The Omarchy shell started the caller, as Artifactory.** The window takes the caller's pid from
+   the kernel (`SO_PEERCRED`), finds the root-owned shell as its direct parent by the test
+   `DesktopPress` uses, and asks that shell, by pid, whether Artifactory's plugin started that very
+   process (`quickshell ipc call artifactory started <pid>`). Only a `yes` makes a `ReaderProcess`,
+   and the door does not compile without one. A program started by Omarchy's menu has the shell for a
+   parent and gets a `no`. A program Artifactory opened is the shell's grandchild and is not asked about.
+
+Past that it is row #10 and everything *A prompt from another agent* says about when a paste and an
+Enter may follow holds unchanged. What differs:
+
+- **It names a conversation, not a pane.** The words go to the pane that holds the conversation the page
+  came from, followed through a compaction and through sleep. A pane whose conversation is a guess
+  gets nothing. The conversation is looked up again every two seconds while the notes wait: another one
+  in that pane ends them. Neither the paste nor the Enter goes while it is not known: it cannot be read,
+  the last look is older than five seconds, or the agent's process is not the one that was looked at.
+- **They wait up to twelve hours,** where an agent's prompt waits ten minutes. The person has closed the
+  page and gone, and the agent may be in a long turn. Up to eight sends wait for one agent.
+- **A pane marked read-only or off-limits takes nothing,** and the switch turned off stops notes that have not
+  been typed, both read again before Enter.
+- **The turn says where it came from.** Its first line names Artifactory and says the words are the
+  person's. The record (`askrecord`) logs it as `reader`, with its length and fingerprint, never its words.
+
+**What it does not stop.** The window knows *which program* is calling. It does not know a person
+pressed Enter; it takes Artifactory's word for that. So a program that can make the real Artifactory
+send, that rewrites Artifactory's files or its plugin, or that runs its own copy of the shell with a plugin of
+its own (`scripts/reader-door-check.py` does exactly that, privately) can type into an agent in a window where the
+switch is on. A program that edits the session file while the window is shut can have the switch on at
+the next launch, and still needs one of those three. Each is a deliberate act by a program with this
+user's full rights, and such a program can already press keys in this window through the compositor. An
+agent that only reads the verb in the documentation and calls it is refused.
+
+The two designs not taken. **The switch alone** is smaller, and any agent that learned the verb could
+then prompt every other agent, past every line. **A question in this window for each send** would see a
+real press, and would stop everything above but synthetic input. It costs the person a second press in a
+second window every time, and one press is what the feature is for. It is the walk-back if that trade
+stops looking worth it: queue the delivery as `request-tab` does and let the card's Enter admit it.
 
 ---
 

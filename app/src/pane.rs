@@ -4920,6 +4920,12 @@ impl TerminalView {
         self.pane_id
     }
 
+    /// A key its person pressed here at `at_ms`.
+    #[cfg(test)]
+    pub(crate) fn fixture_person_key(&self, at_ms: u64) {
+        self.person_key_ms.set(Some(at_ms));
+    }
+
     #[cfg(test)]
     pub(crate) fn fixture_set_pane_id(&mut self, id: u64) {
         self.pane_id = Some(id);

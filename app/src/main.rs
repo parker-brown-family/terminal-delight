@@ -117,6 +117,8 @@ mod picturewire;
 mod plugins;
 mod prompt;
 mod ptyscan;
+mod reader;
+mod reader_view;
 mod readrows;
 mod recover;
 mod relate_view;
@@ -5610,6 +5612,8 @@ struct Workspace {
     /// their agents, what each machine last said about who is there, and the
     /// prompts sent across (see [`far_floor_view`]).
     far_floor: far_floor_view::FarFloor,
+    /// Notes Artifactory handed over that are waiting to be typed.
+    reader_desk: reader_view::ReaderDesk,
     /// Teams that agents here have started, and those allowed and waiting
     /// for a pass with a window (see [`team_view`]).
     team: team_view::TeamState,
@@ -7300,6 +7304,7 @@ impl Workspace {
             attach,
             reclaim_lock: None,
             far_lost: Default::default(),
+            reader_desk: reader_view::ReaderDesk::default(),
             far_floor: far_floor_view::FarFloor {
                 lines: farfloor::FarLines::from_saved(saved.far_lines.clone()),
                 ..Default::default()

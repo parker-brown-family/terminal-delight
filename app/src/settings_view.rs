@@ -865,6 +865,12 @@ fn settings_items_in(l: lang::Lang) -> Vec<Item> {
         (Page::Access, s.s_access, s.r_writes, s.r_writes_sub),
         (Page::Access, s.s_access, s.r_images, s.r_images_sub),
         (Page::Access, s.s_team, t.team.st_title, t.team.st_sub),
+        (
+            Page::Access,
+            s.s_team,
+            t.team.reader_title,
+            t.team.reader_sub,
+        ),
         (Page::Access, s.s_team, s.r_floor, s.r_floor_sub),
         (Page::Maintenance, s.s_usage, s.r_savings, s.r_savings_sub),
         (Page::Maintenance, s.s_usage, s.r_bug, s.r_bug_sub),
@@ -2507,6 +2513,23 @@ impl Workspace {
                                 self.mcp.team,
                                 |ws, cx| {
                                     ws.mcp.team = !ws.mcp.team;
+                                    ws.save(cx);
+                                },
+                                cx,
+                            ),
+                        ),
+                        // Beside the Floor because it answers the same
+                        // question, who may type into an agent.
+                        row(
+                            t.team.reader_title,
+                            t.team.reader_sub,
+                            self.st_switch(
+                                th,
+                                sk1,
+                                "st-reader",
+                                self.mcp.reader,
+                                |ws, cx| {
+                                    ws.mcp.reader = !ws.mcp.reader;
                                     ws.save(cx);
                                 },
                                 cx,
