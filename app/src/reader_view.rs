@@ -11,7 +11,7 @@ use gpui::{App, Context, Entity};
 use crate::desktop_press::ReaderProcess;
 use crate::pane::TerminalView;
 use crate::prompt::{self, Taken};
-use crate::reader::{self, Delivery, Show};
+use crate::reader::{self, Delivery, Show, StateAsk};
 use crate::threshing_floor::{self, AskId, Refusal};
 use crate::threshing_floor_view::prompt_party;
 use crate::{askrecord, paneident, session, Workspace};
@@ -24,7 +24,17 @@ pub(crate) struct ReaderDesk {
     /// Which conversation each agent pane held at the last look.
     look: reader::Look,
     looking: bool,
+    /// Each conversation id Hotiron asked about, and the first id of the
+    /// conversation it belongs to. Read from a file once, and never different.
+    roots: HashMap<String, String>,
+    /// What an asleep agent's transcript measured, by the id it slept with,
+    /// with the transcript's size and age when it was read. An asleep agent's
+    /// transcript stands still, so a card asking every few seconds reads it once.
+    slept: HashMap<String, ((u64, u64), Box<crate::vitals::Vitals>)>,
 }
+
+/// How many asleep agents' measurements are kept at once.
+const SLEPT_KEPT: usize = 64;
 
 impl Workspace {
     /// One `deliver` line from Hotiron, answered on `reply`. The proof is
@@ -263,6 +273,149 @@ impl Workspace {
         Ok(())
     }
 
+    /// One `agent-state` line from Hotiron: what the agent that made a page is
+    /// doing now. It reads what the window already holds about that pane, and
+    /// an asleep agent's transcript, and changes nothing.
+    pub(crate) fn reader_agent_state(
+        &mut self,
+        ask: StateAsk,
+        _from: ReaderProcess,
+        reply: mpsc::Sender<String>,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.mcp.reader {
+            let _ = reply.send(reader::refusal(&Refusal::ReaderOff));
+            return;
+        }
+        let now = prompt::now_ms();
+        let root = self.reader_desk.roots.get(&ask.agent).cloned();
+        // A look a moment old is as good as a new one, and cards on screen
+        // ask every few seconds each.
+        let desk = &self.reader_desk;
+        let fresh =
+            (now.saturating_sub(desk.look.at_ms) < reader::LOOK_MS).then(|| desk.look.clone());
+        let panes = fresh.is_none().then(|| self.reader_panes(cx));
+        cx.spawn(async move |this, cx| {
+            let agent = ask.agent.clone();
+            let (want, look) = cx
+                .background_executor()
+                .spawn(async move {
+                    let home = session::home_dir();
+                    let want = root.or_else(|| reader::root_of(&agent, &home));
+                    let look = match (fresh, panes) {
+                        (Some(look), _) => look,
+                        (None, Some((facts, asleep))) => reader::look(now, &facts, asleep, &home),
+                        (None, None) => reader::Look::default(),
+                    };
+                    (want, look)
+                })
+                .await;
+            let found = this.update(cx, |ws, cx| {
+                if let Some(w) = &want {
+                    ws.reader_desk.roots.insert(ask.agent.clone(), w.clone());
+                }
+                if look.at_ms > ws.reader_desk.look.at_ms {
+                    ws.reader_desk.look = look.clone();
+                }
+                ws.reader_seen(&ask, want.as_deref(), &look, cx)
+            });
+            let said = match found {
+                Ok(Ok((seen, None))) => reader::seen_line(&seen),
+                // Asleep, with nothing measured in this window: its transcript.
+                Ok(Ok((mut seen, Some(session)))) => {
+                    let kept = this
+                        .update(cx, |ws, _| ws.reader_desk.slept.get(&session).cloned())
+                        .ok()
+                        .flatten();
+                    let id = session.clone();
+                    let read = cx
+                        .background_executor()
+                        .spawn(async move { slept_vitals(&id, kept, &session::home_dir()) })
+                        .await;
+                    if let Some((stamp, v)) = read {
+                        reader::measured(&mut seen, &v);
+                        let _ = this.update(cx, |ws, _| {
+                            let slept = &mut ws.reader_desk.slept;
+                            if slept.len() >= SLEPT_KEPT && !slept.contains_key(&session) {
+                                slept.clear();
+                            }
+                            slept.insert(session, (stamp, v));
+                        });
+                    }
+                    reader::seen_line(&seen)
+                }
+                Ok(Err(r)) => reader::refusal(&r),
+                Err(_) => reader::unknown("the window closed"),
+            };
+            let _ = reply.send(said);
+        })
+        .detach();
+    }
+
+    /// What this window holds about the pane that holds `want`, and the id an
+    /// asleep one slept with when nothing here has measured it.
+    fn reader_seen(
+        &self,
+        ask: &StateAsk,
+        want: Option<&str>,
+        look: &reader::Look,
+        cx: &App,
+    ) -> Result<(reader::Seen, Option<String>), Refusal> {
+        if !self.mcp.reader {
+            return Err(Refusal::ReaderOff);
+        }
+        let Some(leaf) = self.reader_holder(want, look, cx) else {
+            // Nobody holds it for certain. The pane the page named still running
+            // an agent whose conversation cannot be told is not a gone agent.
+            let unsure = ask
+                .pane
+                .and_then(|p| self.leaf_by_pane_id(p, cx))
+                .is_some_and(|leaf| {
+                    let v = leaf.read(cx);
+                    v.counts_as_agent()
+                        && v.shell_pid()
+                            .is_some_and(|pid| !look.held.contains_key(&pid))
+                });
+            let state = if unsure { "unknown" } else { "gone" };
+            return Ok((
+                reader::Seen {
+                    state,
+                    ..Default::default()
+                },
+                None,
+            ));
+        };
+        let v = leaf.read(cx);
+        let vitals = v.shell_pid().and_then(|pid| self.agent_vitals.get(&pid));
+        let asleep = v.rest.dormancy.asleep();
+        let status = v.agent_status();
+        let resting_for_ms = match &v.rest.dormancy {
+            crate::agentrest::Dormancy::Resting { since } => {
+                Some(u64::try_from(since.elapsed().as_millis()).unwrap_or(u64::MAX))
+            }
+            _ => None,
+        };
+        let seen = reader::state_of(reader::Facts {
+            now_ms: prompt::now_ms(),
+            status: Some(status.state),
+            turn: status.elapsed.as_deref(),
+            resting_for_ms,
+            asleep_since_ms: asleep.map(|a| a.since_ms),
+            program: match asleep {
+                Some(a) => a.program.clone(),
+                None => v.mode.is_agent().then(|| v.mode.label().to_string()),
+            },
+            launch_model: asleep.and_then(|a| a.model.clone()),
+            tool: v.tool_face.as_ref().map(|f| f.tool.clone()),
+            vitals,
+        });
+        let read = vitals
+            .is_none()
+            .then(|| asleep.map(|a| a.session.clone()))
+            .flatten();
+        Ok((seen, read))
+    }
+
     /// The pane holding the conversation the words are for.
     fn reader_target(
         &self,
@@ -364,6 +517,38 @@ impl Workspace {
             ),
         }
     }
+}
+
+/// An asleep Claude agent's transcript, measured: the one named for the id it
+/// slept with, in whichever project folder holds it. `kept` is the last
+/// reading, used again while the file has neither grown nor been touched.
+fn slept_vitals(
+    session: &str,
+    kept: Option<((u64, u64), Box<crate::vitals::Vitals>)>,
+    home: &std::path::Path,
+) -> Option<((u64, u64), Box<crate::vitals::Vitals>)> {
+    if !crate::benchstore::safe_segment(session) {
+        return None;
+    }
+    let file = format!("{session}.jsonl");
+    let path = std::fs::read_dir(home.join(".claude/projects"))
+        .ok()?
+        .flatten()
+        .map(|d| d.path().join(&file))
+        .find(|p| p.is_file())?;
+    let md = std::fs::metadata(&path).ok()?;
+    let stamp = (
+        md.len(),
+        md.modified()
+            .ok()?
+            .duration_since(std::time::UNIX_EPOCH)
+            .ok()?
+            .as_secs(),
+    );
+    if let Some((was, v)) = kept.filter(|(was, _)| *was == stamp) {
+        return Some((was, v));
+    }
+    Some((stamp, Box::new(crate::vitals::read(&path)?)))
 }
 
 #[cfg(test)]
@@ -655,6 +840,129 @@ mod tests {
         assert_eq!(ask(&ws, cx).1, "reader_off");
         ws.update(cx, |ws, _| ws.mcp.reader = true);
         assert_eq!(ask(&ws, cx).1, "gone");
+    }
+
+    /// Hotiron asking after the agent that made a page. Through the door, a
+    /// switched-off window says so, and a conversation nobody here holds is
+    /// gone, unless the pane the page named still runs an agent whose
+    /// conversation cannot be told. The pane that holds it answers with what
+    /// the window knows, and with the id an asleep one slept with when nothing
+    /// here measured it. Nothing is typed.
+    ///
+    /// Mutation-tested: answering without asking the switch (at the door and
+    /// again once the files are read), and calling the named pane gone, each
+    /// fail this.
+    #[gpui::test]
+    fn the_state_of_the_agent_that_made_a_page_is_read_and_nothing_typed(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::agentrest::{Asleep, Dormancy};
+        let _warp = serial();
+        let (ws, cx, _) = floor_test_fixture(cx);
+        let dir = prompt_scratch("reader-state");
+        let log = dir.join("worker.log");
+        let worker = prompt_worker(&ws, cx, &log, "? for shortcuts");
+        let shell = pid(&worker, cx);
+        let ask = |pane| StateAsk {
+            window: crate::instance::key().into(),
+            agent: CONV.into(),
+            pane,
+        };
+        let door = |ask: StateAsk, cx: &mut gpui::VisualTestContext| {
+            let (tx, rx) = mpsc::channel();
+            ws.update(cx, |ws, cx| {
+                ws.reader_agent_state(ask, ReaderProcess::for_test(), tx, cx)
+            });
+            cx.run_until_parked();
+            let said = rx.recv_timeout(Duration::from_secs(20)).unwrap();
+            serde_json::from_str::<serde_json::Value>(&said).unwrap()
+        };
+        assert_eq!(door(ask(None), cx)["code"], "reader_off");
+        ws.update(cx, |ws, _| ws.mcp.reader = true);
+        assert_eq!(door(ask(None), cx)["agent"]["state"], "gone");
+        assert_eq!(door(ask(Some(12)), cx)["agent"]["state"], "unknown");
+
+        let look = reader::Look {
+            at_ms: prompt::now_ms(),
+            held: HashMap::from([(shell, held(CONV))]),
+        };
+        let seen = |cx: &mut gpui::VisualTestContext| {
+            ws.read_with(cx, |ws, cx| {
+                ws.reader_seen(&ask(None), Some(CONV), &look, cx)
+            })
+            .unwrap()
+        };
+        let (awake, read) = seen(cx);
+        assert_eq!(
+            (awake.state, awake.program.as_deref(), read),
+            ("idle", Some("CLAUDE"), None)
+        );
+        assert_eq!(
+            (awake.model, awake.tokens, awake.started_ms),
+            (None, None, None)
+        );
+
+        let v = crate::vitals::from_body(reader::TWO_CALLS, (0, 0)).unwrap();
+        ws.update(cx, |ws, _| ws.agent_vitals.insert(shell, v.clone()));
+        let (measured, _) = seen(cx);
+        assert_eq!(
+            (measured.tokens, measured.model.clone()),
+            (v.tokens, v.model.clone())
+        );
+        assert_eq!(measured.started_ms, Some(1_796_378_400_000));
+
+        let froze = std::time::Instant::now()
+            .checked_sub(Duration::from_secs(60))
+            .unwrap();
+        worker.update(cx, |v, _| {
+            v.rest.dormancy = Dormancy::Resting { since: froze }
+        });
+        let (resting, _) = seen(cx);
+        let ago = prompt::now_ms() - resting.since_ms.unwrap();
+        assert_eq!(resting.state, "resting");
+        assert!((60_000..65_000).contains(&ago), "{ago}");
+
+        ws.update(cx, |ws, _| ws.agent_vitals.remove(&shell));
+        worker.update(cx, |v, _| {
+            v.rest.dormancy = Dormancy::Asleep(Asleep {
+                since_ms: 7,
+                session: "slept-as".into(),
+                wake_file: dir.join("wake"),
+                model: Some("opus".into()),
+                program: Some("CLAUDE".into()),
+            })
+        });
+        let (asleep, read) = seen(cx);
+        assert_eq!(
+            (asleep.state, asleep.since_ms, asleep.model.as_deref()),
+            ("asleep", Some(7), Some("opus"))
+        );
+        assert_eq!(read.as_deref(), Some("slept-as"));
+        assert!(!log.exists(), "asking after an agent typed into it");
+    }
+
+    /// An asleep agent's transcript is found by the id it slept with, in any
+    /// project folder, and read again only once it has changed.
+    #[test]
+    fn an_asleep_agents_transcript_is_found_by_its_id_and_read_once() {
+        let home = std::env::temp_dir().join(format!("td-slept-{}", std::process::id()));
+        let folder = home.join(".claude/projects/-some-project");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("slept-as.jsonl"), reader::TWO_CALLS).unwrap();
+        let (stamp, v) = slept_vitals("slept-as", None, &home).unwrap();
+        assert_eq!(stamp.0, reader::TWO_CALLS.len() as u64);
+        assert!(v.tokens.is_some());
+        let mut kept = v.clone();
+        kept.tokens = Some(1);
+        let again = slept_vitals("slept-as", Some((stamp, kept)), &home).unwrap();
+        assert_eq!(
+            again.1.tokens,
+            Some(1),
+            "an unchanged file is not read again"
+        );
+        assert!(slept_vitals("nobody", None, &home).is_none());
+        assert!(slept_vitals("../-some-project/slept-as", None, &home).is_none());
+        let _ = std::fs::remove_dir_all(&home);
     }
 
     /// Going to an agent from Hotiron: its tab and pane come to the front and

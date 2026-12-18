@@ -139,6 +139,8 @@ pub(crate) enum Req {
     Deliver(crate::reader::Delivery, ReaderProcess, mpsc::Sender<String>),
     /// Hotiron's press to go to an agent: its pane and this window in front.
     ShowAgent(crate::reader::Show, ReaderProcess, mpsc::Sender<String>),
+    /// Hotiron asking what one agent is doing, for a page's card. It reads.
+    AgentState(crate::reader::StateAsk, ReaderProcess, mpsc::Sender<String>),
     McpPolicy(McpPolicy),
     Tabs(Vec<TabOp>),
     /// Choose the chrome skin for this window: a builtin id, `custom` for the
@@ -443,6 +445,8 @@ enum Cmd {
     Deliver(String),
     /// The payload of a `show-agent` line, unread for the same reason.
     ShowAgent(String),
+    /// The payload of an `agent-state` line, unread for the same reason.
+    AgentState(String),
     /// A whole JSON-RPC line for the MCP handler, verbatim, plus who is asking
     /// when they were able to work it out.
     McpRpc(Option<Caller>, String),
@@ -601,7 +605,7 @@ const USAGE: &str = "ping | whoami | paint on|off|toggle|status | \
      mcp rpc <json> | mcp from <session> <pane|-> rpc <json> | \
      adopt {\"cwd\":\"/…\",\"run\":\"…\"} | \
      request-tab {\"cwd\":\"/…\",\"run\":\"…\",\"from\":\"…\"} | \
-     deliver <json> | show-agent <json> (Hotiron only) | \
+     deliver <json> | show-agent <json> | agent-state <json> (Hotiron only) | \
      tabs [{\"op\":\"name\",\"pane\":1234,\"name\":\"DEV\"}, …] | \
      tab name <text> | tab group <name> | tab ungroup";
 
@@ -619,6 +623,9 @@ fn parse_line(s: &str) -> Result<Cmd, String> {
     }
     if let Some(rest) = s.strip_prefix("show-agent ") {
         return Ok(Cmd::ShowAgent(rest.trim().to_string()));
+    }
+    if let Some(rest) = s.strip_prefix("agent-state ") {
+        return Ok(Cmd::AgentState(rest.trim().to_string()));
     }
     // `bench say` carries a whole sentence: take the remainder VERBATIM
     // rather than splitting it into words, or every prompt loses its spacing.
@@ -1072,7 +1079,7 @@ fn handle_conn(
         }
         // Placing the caller asks the desktop shell, and finding the agent
         // reads files, so this has a thread of its own as `mcp rpc` does.
-        Ok(cmd @ (Cmd::Deliver(_) | Cmd::ShowAgent(_))) => {
+        Ok(cmd @ (Cmd::Deliver(_) | Cmd::ShowAgent(_) | Cmd::AgentState(_))) => {
             let peer = crate::host::peer_pid(&stream);
             let tx = tx.clone();
             let spawned = thread::Builder::new()
@@ -1082,7 +1089,8 @@ fn handle_conn(
                     let said = match &cmd {
                         Cmd::ShowAgent(payload) => show_agent(payload, from, &tx),
                         Cmd::Deliver(payload) => deliver(payload, from, &tx),
-                        _ => unreachable!("only the two are matched above"),
+                        Cmd::AgentState(payload) => agent_state(payload, from, &tx),
+                        _ => unreachable!("only the three are matched above"),
                     };
                     let mut stream = stream;
                     let _ = writeln!(stream, "{said}");
@@ -1340,6 +1348,14 @@ fn show_agent(payload: &str, from: Option<ReaderProcess>, tx: &impl ControlQueue
     ask_for_reader(from, tx, read, Req::ShowAgent)
 }
 
+/// Answer an `agent-state` line, under the same proofs as `deliver`. It reads
+/// and changes nothing, and still says nothing about this window's agents to a
+/// caller that is not Hotiron.
+fn agent_state(payload: &str, from: Option<ReaderProcess>, tx: &impl ControlQueue) -> String {
+    let read = || crate::reader::parse_state(payload).map(|s| (s.window.clone(), s));
+    ask_for_reader(from, tx, read, Req::AgentState)
+}
+
 /// Ask the window something for Hotiron. Who sent it comes first: a caller
 /// that is not Hotiron learns that and nothing about this window's agents.
 fn ask_for_reader<T>(
@@ -1466,6 +1482,7 @@ pub fn start(cx: &mut Context<Workspace>) {
                     Req::RequestTab(r, Some(press)) => ws.queue_tab_press(r, press, cx),
                     Req::Deliver(d, from, reply) => ws.reader_deliver(d, from, reply, cx),
                     Req::ShowAgent(s, from, reply) => ws.reader_show(s, from, reply, cx),
+                    Req::AgentState(s, from, reply) => ws.reader_agent_state(s, from, reply, cx),
                     // Tab edits need no Window — the strip is workspace state.
                     Req::Tabs(ops) => ws.apply_tab_ops(ops, cx),
                     // The face is per-pane state, so this walks them. A
@@ -4051,6 +4068,8 @@ mod tests {
 
     const GO: &str = r#"show-agent {"window":"default","agent":"conv-1"}"#;
 
+    const STATE: &str = r#"agent-state {"window":"default","agent":"conv-1","pane":1}"#;
+
     /// An agent trying Hotiron's door: this test is one to the window, a
     /// program of the same user that the desktop shell did not start. It is
     /// turned away before its words are read, on a live window and on a
@@ -4064,7 +4083,8 @@ mod tests {
             ("deliver-live", PolicyControl::Refused),
             ("deliver-scripted", PolicyControl::Scripted),
         ] {
-            let (replies, queued) = serve_fence(tag, policy, &[NOTES, "deliver nonsense", GO]);
+            let (replies, queued) =
+                serve_fence(tag, policy, &[NOTES, "deliver nonsense", GO, STATE]);
             for r in &replies {
                 let v: serde_json::Value = serde_json::from_str(r).unwrap();
                 assert_eq!(
@@ -4096,6 +4116,10 @@ mod tests {
         let go = GO.strip_prefix("show-agent ").unwrap();
         assert!(show(&go.replace("default", "some-other-window")).contains("wrong_window"));
         assert!(show(r#"{"window":"default","agent":"../x"}"#).contains("bad_request"));
+        let state = |payload: &str| agent_state(payload, Some(ReaderProcess::for_test()), &tx);
+        let st = STATE.strip_prefix("agent-state ").unwrap();
+        assert!(state(&st.replace("default", "some-other-window")).contains("wrong_window"));
+        assert!(state(r#"{"window":"default"}"#).contains("bad_request"));
         assert!(rx.try_recv().is_err(), "neither reached the window");
         // The right window is asked, and its own words come back.
         let window = thread::spawn(move || match rx.recv().unwrap() {
@@ -4178,6 +4202,7 @@ mod tests {
             // Takes a proof of its own, which a scripted window does not waive.
             Cmd::Deliver("{}".into()),
             Cmd::ShowAgent("{}".into()),
+            Cmd::AgentState("{}".into()),
         ];
         for c in &open {
             assert!(!is_person_acting(c), "{c:?} must pass the fence");
