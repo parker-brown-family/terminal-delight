@@ -1007,9 +1007,9 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let mark = dir.join("acted");
         let script = dir.join("claude");
-        std::fs::write(
+        crate::testsync::write_program(
             &script,
-            format!(
+            &format!(
                 "#!/bin/sh\n\
                  read -r status\n\
                  echo '{{\"type\":\"control_response\",\"response\":{{\"subtype\":\"success\",\"request_id\":\"td-copy-servers\",\"response\":{{\"mcpServers\":[]}}}}}}'\n\
@@ -1020,10 +1020,7 @@ mod tests {
                  echo '{{\"type\":\"result\",\"subtype\":\"success\",\"result\":\"wrote it\"}}'\n",
                 mark.display()
             ),
-        )
-        .unwrap();
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        );
         let p = plan(
             Program::Claude,
             &script,

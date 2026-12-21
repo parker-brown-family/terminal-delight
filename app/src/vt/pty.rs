@@ -197,16 +197,31 @@ struct SessionJobs {
     error: Option<String>,
 }
 
+/// `budget` is this thread's own processor time, not time on the wall clock.
+/// It bounds the work of walking a large process table. A wall-clock budget
+/// also spent the time the scan sat waiting for a processor, so on a busy
+/// machine the scan gave up part-way through `/proc` and the close never
+/// signalled the jobs it had not reached (#1379). Nothing in the walk sleeps
+/// or waits on another process, so the work is all there is to bound.
 fn session_jobs(sid: i32, budget: Duration) -> SessionJobs {
-    let until = Instant::now() + budget;
+    let start = thread_cpu_time();
     let mut held = Vec::new();
     let scan = (|| -> io::Result<()> {
         for entry in std::fs::read_dir("/proc")? {
-            if Instant::now() >= until {
-                return Err(io::Error::new(
-                    io::ErrorKind::TimedOut,
-                    "process scan deadline",
-                ));
+            match (start, thread_cpu_time()) {
+                (Some(start), Some(now)) if now.saturating_sub(start) < budget => {}
+                (Some(_), Some(_)) => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::TimedOut,
+                        "process scan deadline",
+                    ))
+                }
+                _ => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::Unsupported,
+                        "no processor clock to bound the process scan",
+                    ))
+                }
             }
             let entry = entry?;
             let Some(pid) = entry
@@ -244,6 +259,17 @@ fn session_jobs(sid: i32, budget: Duration) -> SessionJobs {
             .err()
             .map(|e| format!("session job inspection incomplete: {e}")),
     }
+}
+
+/// The processor time this thread has used, or `None` when the kernel will
+/// not say.
+fn thread_cpu_time() -> Option<Duration> {
+    let mut now = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    let read = unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut now) };
+    (read == 0).then(|| Duration::new(now.tv_sec as u64, now.tv_nsec as u32))
 }
 
 fn signal_job(fd: &OwnedFd, signal: i32) {
