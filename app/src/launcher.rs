@@ -397,6 +397,12 @@ pub struct Recipe {
     /// What to say to the agent first, if anything. Optional on purpose: an
     /// agent launched with no instruction is a person who wants to type one.
     pub opener: Option<String>,
+    /// A saved Claude conversation to start from, as a fork of it
+    /// (`--resume <id> --fork-session`): the new agent has everything said
+    /// there, reads it from the cache that conversation already paid for, and
+    /// leaves it as it was. Claude only; the caller checks the id is a
+    /// session id (`team::session_id_ok`), because it lands on the line.
+    pub fork: Option<String>,
 }
 
 impl Recipe {
@@ -411,6 +417,11 @@ impl Recipe {
         let mut parts: Vec<String> = vec![self.harness.binary().to_string()];
         match self.harness {
             Harness::Claude => {
+                if let Some(id) = &self.fork {
+                    parts.push("--resume".into());
+                    parts.push(argument(id));
+                    parts.push("--fork-session".into());
+                }
                 if let Some(model) = &self.model {
                     parts.push("--model".into());
                     parts.push(argument(model));
@@ -784,7 +795,36 @@ mod tests {
             reach: Reach::Anywhere,
             cwd: PathBuf::from("/home/parker/Work/terminal-delight"),
             opener: None,
+            fork: None,
         }
+    }
+
+    /// A fork resumes the saved conversation as a new one, and the first
+    /// prompt still comes after `--`, as somebody's words and not a flag.
+    #[test]
+    fn a_fork_resumes_its_conversation_as_a_new_one_and_the_prompt_follows() {
+        let id = "583e18a1-2939-46ea-babd-8088c4ee6eb1";
+        let mut r = recipe(Harness::Claude, "high");
+        r.fork = Some(id.into());
+        r.opener = Some("--review this".into());
+        let line = r.command_line(None);
+        let fork = format!("--resume {id} --fork-session");
+        let at = line.find(&fork).expect(&line);
+        let words = line.find(" -- '--review this'").expect(&line);
+        assert!(at < words, "{line}");
+        assert!(line.starts_with("claude "), "{line}");
+        r.fork = None;
+        assert!(
+            !r.command_line(None).contains("--resume"),
+            "a cold start resumes nothing"
+        );
+        let mut codex = recipe(Harness::Codex, "high");
+        codex.fork = Some(id.into());
+        assert!(
+            !codex.command_line(None).contains(id),
+            "only Claude is told to fork: {}",
+            codex.command_line(None)
+        );
     }
 
     #[test]

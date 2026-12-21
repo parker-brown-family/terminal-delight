@@ -81,6 +81,20 @@ pub(crate) fn published(seat: Option<threshing_floor::SeatId>) -> (bool, bool) {
     })
 }
 
+/// The launcher's recipe for one member of `spec`, whose line the window
+/// types into that member's pane.
+fn member_recipe(spec: &team::Spec, m: &team::Member) -> launcher::Recipe {
+    launcher::Recipe {
+        harness: m.harness,
+        model: m.model.clone(),
+        effort: m.effort.clone(),
+        reach: m.permissions,
+        cwd: spec.project.clone(),
+        opener: m.prompt.clone(),
+        fork: m.fork.clone(),
+    }
+}
+
 fn said(text: String, data: serde_json::Value) -> mcp::AskReply {
     mcp::AskReply::Said(mcp::tool_ok(text, data))
 }
@@ -175,6 +189,14 @@ impl Workspace {
                 ),
             );
         }
+        // Claude's own folder, as the agent this starts will find it.
+        let claude_home = std::env::var_os("CLAUDE_CONFIG_DIR")
+            .filter(|d| !d.is_empty())
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| crate::session::home_dir().join(".claude"));
+        if let Err(why) = team::forks_saved(spec, &claude_home) {
+            return refused("fork_unavailable", &why);
+        }
         // Each member's launch line, made the way the launcher makes one.
         let Some(dir) = surfacefeed::session_dir() else {
             return refused(
@@ -185,14 +207,7 @@ impl Workspace {
         let kit = skills::briefing_root();
         let mut lines = Vec::with_capacity(spec.members.len());
         for m in &spec.members {
-            let recipe = launcher::Recipe {
-                harness: m.harness,
-                model: m.model.clone(),
-                effort: m.effort.clone(),
-                reach: m.permissions,
-                cwd: spec.project.clone(),
-                opener: m.prompt.clone(),
-            };
+            let recipe = member_recipe(spec, m);
             let line = (|| {
                 let briefing = recipe.prepare_briefing(&dir, kit.as_deref())?;
                 let adapter = if m.harness == launcher::Harness::Local {
@@ -225,6 +240,7 @@ impl Workspace {
                     "model": m.model,
                     "effort": m.effort,
                     "line": m.line,
+                    "fork": m.fork,
                 })
             })
             .collect();
@@ -571,6 +587,69 @@ mod tests {
             // A pane that is not in the window is answered, not panicked on.
             let (err, text) = said_text(&ws.team_request(999, &spec(&dir), cx));
             assert!(err && text.contains("not in this window"), "{text}");
+        });
+    }
+
+    /// A member asked to fork a conversation is started as that fork: the
+    /// field the coordinator sent reaches the line typed into its pane.
+    #[test]
+    fn a_member_asked_to_fork_is_started_as_the_fork() {
+        let id = "583e18a1-2939-46ea-babd-8088c4ee6eb1";
+        let spec = team::parse(
+            &serde_json::json!({
+                "name": "second opinions",
+                "project": "/work/td",
+                "agents": [
+                    { "role": "second", "harness": "claude", "model": "opus", "fork": id },
+                    { "role": "fresh", "harness": "claude" }
+                ]
+            }),
+            None,
+        )
+        .expect("a well-formed team");
+        let forked = member_recipe(&spec, &spec.members[0]).command_line(None);
+        assert!(
+            forked.contains(&format!("--resume {id} --fork-session")),
+            "{forked}"
+        );
+        let fresh = member_recipe(&spec, &spec.members[1]).command_line(None);
+        assert!(!fresh.contains("--resume"), "{fresh}");
+    }
+
+    /// A fork of a conversation that was never had in the team's folder is
+    /// refused before anything is queued, saying which agent and why, rather
+    /// than found out as a pane saying "No conversation found".
+    #[gpui::test]
+    fn a_fork_of_a_conversation_not_saved_here_is_refused_before_anything_starts(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let _warp = crate::warp::WARP_SERIAL
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let (ws, cx) = window(cx);
+        let dir = crate::testsync::Scratch::new("team-fork-missing");
+        let spec = team::parse(
+            &serde_json::json!({
+                "name": "second opinions",
+                "project": &*dir,
+                "agents": [{ "role": "second", "harness": "claude",
+                             "fork": "00000000-0000-4000-8000-000000000000" }]
+            }),
+            None,
+        )
+        .expect("a well-formed team");
+        ws.update(cx, |ws, cx| {
+            ws.mcp.enabled = true;
+            ws.mcp.team = true;
+            let lead = leaf_of(ws, SeatId(100), cx);
+            ws.team_promote(&lead, true, cx);
+            let (err, text) = said_text(&ws.team_request(10, &spec, cx));
+            assert!(
+                err && text.contains("agent 1 (second)")
+                    && text.contains("no saved Claude conversation"),
+                "{text}"
+            );
+            assert!(ws.team.pending.is_empty(), "nothing was queued");
         });
     }
 

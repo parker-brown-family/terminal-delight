@@ -477,6 +477,7 @@ pub fn recipe(
         reach,
         cwd,
         opener: (!opener.is_empty()).then(|| opener.to_string()),
+        fork: None,
     }
 }
 
