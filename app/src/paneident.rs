@@ -994,11 +994,14 @@ mod tests {
         let fake = dir.join("claude");
         // `comm` comes from the executable name, so a copy of `sleep` called
         // `claude` is indistinguishable from one to every reader here.
-        std::fs::copy("/usr/bin/sleep", &fake).unwrap();
-        let mut child = match std::process::Command::new(&fake).arg("30").spawn() {
-            Ok(c) => c,
-            Err(_) => return, // no /usr/bin/sleep: nothing to prove, nothing to fail
-        };
+        // Copied so this process never holds it open for writing: a copy a
+        // fork on another thread still held was refused as "Text file busy",
+        // and this test used to return quietly on that, proving nothing.
+        crate::testsync::copy_program(std::path::Path::new("/usr/bin/sleep"), &fake);
+        let mut child = std::process::Command::new(&fake)
+            .arg("30")
+            .spawn()
+            .expect("the copy of sleep runs");
         // The child's comm is set by exec, which has not necessarily happened
         // the instant spawn returns.
         let mut found = None;

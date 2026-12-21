@@ -60,6 +60,7 @@ place an agent's request seats a pane or draws a line), `start_team` in
 | 25 | **The loop engine is removed completely**, and calls 13 to 16 and 20 to 22 with it. Kept as `refs/attempts/high-trust/loop-engine` (1958bdb2), out of the review surface. | Parker, 2026-11-16: "we are NOT building a judgement engine"; Terminal Delight's angle is "tooling and observability", "the first pass of a surface to see and navigate to agents". The engine made the window decide when work was done (a done phrase, a check it ran, stall detection) and act as the harness. | Removed by a forward commit, not a revert: two commits mixed loop code with promotion and team fixes that stay. |
 | 26 | The team budget (call 23) and the routing page (call 17) are removed, and the advice in the briefing and in `start_team`'s description is cut to facts. | Parker concurred: they inject policy and opinion. The window should give access and show what happened, not tell agents how to spend. | Same commit. |
 | 27 | The limits of 4 agents a team and 8 at once stay as fixed numbers. | Parker: "if the person would like to modify - it is open source and they are free to." | n/a |
+| 28 | `close_team` (issue 1578, decided by the agent, 2026-12-21): the orchestrator that started a team may close its members, only along a line that would let it prompt them, only with the switch on and the promotion held, and only members at rest: idle at their prompt, asleep or resting, or a shell whose agent ended. A member working, waiting on its person, typed in within the last minute or still being prompted stays open, and the answer says why. Each closed pane goes to the trash like a person's close (a tab of nothing but closing members goes as one tab), so a person can bring it back. The count refusal names the panes that hold it. | Finished teams held the count until a person closed every pane by hand; the issue's other option, "an ended agent stops counting", would not have freed agents that finished their work and sat at their prompt, which is what held the count on 2026-12-14. | Remove `close_team` from `tool_defs`, `AskCall::CloseTeam` and `team_close`. |
 
 ## Checked
 
@@ -87,8 +88,9 @@ place an agent's request seats a pane or draws a line), `start_team` in
 
 - No real Claude or Codex was started: the rig's programs are stand-ins named
   `claude` and `codex`. The launch line is the launcher's own, unchanged.
-- No way yet to see or end a team as a team: its tab and org are ordinary, and
-  closing the tab ends its agents.
+- No way yet to see a team as a team: its tab and org are ordinary. Its
+  coordinator can end it with `close_team` (call 28); a person ends it by
+  closing its tab.
 - Teams across machines (call 10).
 - A member cannot yet be given a line back to its coordinator by the
   coordinator; a person draws it.

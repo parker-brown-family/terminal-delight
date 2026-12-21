@@ -841,13 +841,10 @@ mod tests {
         let config = dir.join("skills.json");
         std::fs::write(&config, r#"{"active":false}"#).unwrap();
         let fake = dir.join("provider.py");
-        std::fs::write(
+        crate::testsync::write_program(
             &fake,
             "#!/usr/bin/python3\nimport json,sys\nprint(json.dumps(sys.argv[1:]))\nsys.exit(27)\n",
-        )
-        .unwrap();
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+        );
         let mut env = HashMap::from([("PATH".into(), "/usr/bin:/bin".into())]);
         shell_environment(&mut env).unwrap();
         assert!(env["PATH"].ends_with(":/usr/bin:/bin"));
@@ -1169,7 +1166,6 @@ mod tests {
     /// it anyway, through the shell, carrying settings the shell could mangle.
     #[test]
     fn a_wake_goes_back_through_the_real_bridge_after_its_folder_is_pruned() {
-        use std::os::unix::fs::PermissionsExt;
         let root = install().unwrap();
         let shim = root.join("bin/claude");
         let dir = std::env::temp_dir().join(format!("td-wake-round-trip-{}", std::process::id()));
@@ -1188,14 +1184,12 @@ mod tests {
         // Stands in for Claude: records its words and the settings file they
         // name, which will not outlive it.
         let fake = dir.join("claude");
-        std::fs::write(
+        crate::testsync::write_program(
             &fake,
             "#!/usr/bin/env python3\nimport json,os,sys\nfrom pathlib import Path\na=sys.argv[1:]\n\
              s=Path(a[a.index('--settings')+1]).read_text()\n\
              Path(os.environ['ARGV_LOG']).write_text(json.dumps({'argv':a,'settings':json.loads(s)}))\n",
-        )
-        .unwrap();
-        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+        );
         let log = dir.join("argv.json");
         let launch = |mut command: std::process::Command| -> (Vec<String>, serde_json::Value) {
             let output = command

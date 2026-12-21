@@ -6269,6 +6269,9 @@ impl Workspace {
             },
             mcp::AskCall::Far(call) => self.far_bridge(call, cx),
             mcp::AskCall::Team { caller_pane, spec } => self.team_request(*caller_pane, spec, cx),
+            mcp::AskCall::CloseTeam { caller_pane, name } => {
+                self.team_close(*caller_pane, name.as_deref(), cx)
+            }
         }
     }
 
