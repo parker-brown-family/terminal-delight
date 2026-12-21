@@ -30,8 +30,10 @@ use serde_json::Value;
 pub struct Limit {
     /// The vendor's own words — "Session (5-hour)", "Weekly (7-day)".
     pub label: String,
-    /// Fraction used, 0.0..=1.0 as published (NOT a percentage).
-    pub percent: f32,
+    /// Fraction used, 0.0..=1.0 as published (NOT a percentage). `None` when
+    /// the collector named the window but sent no number for it: that is no
+    /// reading, and reading it as 0.0 would draw the window as untouched.
+    pub percent: Option<f32>,
     /// RFC3339 instant the window rolls over, or empty if the vendor didn't say.
     pub resets_at: String,
 }
@@ -40,11 +42,15 @@ pub struct Limit {
 /// resetting a window. `estimated` is the honest half: Fireworks' real ledger
 /// endpoint is permission-gated, so the number is usually funding-minus-spend
 /// rather than a figure the vendor stands behind.
+///
+/// Each figure is `None` when the collector did not send it. A balance with no
+/// `funded` has no ceiling to measure a drain against, and filling it with 0.0
+/// drew money that is still there as fully spent.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Balance {
-    pub remaining: f64,
-    pub funded: f64,
-    pub spent: f64,
+    pub remaining: Option<f64>,
+    pub funded: Option<f64>,
+    pub spent: Option<f64>,
     pub currency: String,
     pub estimated: bool,
 }
@@ -156,7 +162,7 @@ impl Record {
                             .to_string();
                         Some(Limit {
                             label,
-                            percent: x.get("percent").and_then(Value::as_f64).unwrap_or(0.0) as f32,
+                            percent: x.get("percent").and_then(Value::as_f64).map(|p| p as f32),
                             resets_at: x
                                 .get("resetsAt")
                                 .and_then(Value::as_str)
@@ -169,7 +175,7 @@ impl Record {
             .unwrap_or_default();
 
         let balance = v.get("balance").and_then(Value::as_object).map(|o| {
-            let f = |k: &str| o.get(k).and_then(Value::as_f64).unwrap_or(0.0);
+            let f = |k: &str| o.get(k).and_then(Value::as_f64);
             Balance {
                 remaining: f("remaining"),
                 funded: f("funded"),
@@ -280,11 +286,14 @@ impl Record {
     }
 
     /// The limit under the most pressure, which is the one worth showing when
-    /// there is only room for one number.
+    /// there is only room for one number. Only a limit with a reading can be
+    /// under pressure, so one without a number is never picked; `None` when no
+    /// limit carries a number.
     pub fn worst_limit(&self) -> Option<&Limit> {
         self.limits
             .iter()
-            .max_by(|a, b| a.percent.total_cmp(&b.percent))
+            .filter(|l| l.percent.is_some())
+            .max_by(|a, b| by_spent(a.percent, b.percent))
     }
 
     /// Does this record have anything to draw? `ready` is the collector's own
@@ -709,7 +718,20 @@ pub fn headline_reset(
     limits
         .iter()
         .filter_map(|x| until_in(&x.resets_at, now, l).map(|t| (x, t)))
-        .max_by(|a, b| a.0.percent.total_cmp(&b.0.percent))
+        .max_by(|a, b| by_spent(a.0.percent, b.0.percent))
+}
+
+/// Orders two spend readings, a known one above an unknown one: a window with
+/// no number cannot be the one closest to full, but its reset clock is still
+/// worth showing when it is the only clock there is.
+fn by_spent(a: Option<f32>, b: Option<f32>) -> std::cmp::Ordering {
+    use std::cmp::Ordering;
+    match (a, b) {
+        (Some(a), Some(b)) => a.total_cmp(&b),
+        (Some(_), None) => Ordering::Greater,
+        (None, Some(_)) => Ordering::Less,
+        (None, None) => Ordering::Equal,
+    }
 }
 
 /// A reset countdown at the precision a person plans with. Parker,
@@ -884,15 +906,16 @@ fn window_seconds(label: &str) -> Option<i64> {
     None
 }
 
-/// `None` when the window's length or reset instant cannot be read — a limit
-/// a collector published without a `resetsAt`, for instance — rather than a
-/// pace computed against a guess.
+/// `None` when the window's length, its reset instant or its spend cannot be
+/// read — a limit a collector published without a `resetsAt` or a `percent`,
+/// for instance — rather than a pace computed against a guess.
 pub fn pace(limit: &Limit, now: i64) -> Option<Pace> {
+    let spent = limit.percent?;
     let secs = window_seconds(&limit.label)?;
     let reset = parse_epoch(&limit.resets_at)?;
     let start = reset - secs;
     let elapsed = ((now - start) as f32 / secs as f32).clamp(0.0, 1.0);
-    let delta = limit.percent - elapsed;
+    let delta = spent - elapsed;
     Some(Pace {
         elapsed,
         delta,
@@ -1025,9 +1048,51 @@ mod tests {
     fn prepaid_balance_parses_and_defaults_to_estimated() {
         let r = parse(r#"{"id":"fireworks","balance":{"remaining":12.5,"funded":20,"spent":7.5}}"#);
         let b = r.balance.unwrap();
-        assert_eq!(b.remaining, 12.5);
+        assert_eq!(b.remaining, Some(12.5));
+        assert_eq!(b.funded, Some(20.0));
+        assert_eq!(b.spent, Some(7.5));
         assert_eq!(b.currency, "USD");
         assert!(b.estimated);
+    }
+
+    /// Issue 1571: a balance that sends only what is left has no funded figure
+    /// and no spend. Both stay unknown; neither becomes 0.00, which drew the
+    /// money still there as fully drained.
+    #[test]
+    fn a_balance_without_funded_or_spent_reads_them_as_unknown() {
+        let r = parse(r#"{"id":"fireworks","balance":{"remaining":4.5,"currency":"USD"}}"#);
+        let b = r.balance.unwrap();
+        assert_eq!(b.remaining, Some(4.5));
+        assert_eq!(b.funded, None);
+        assert_eq!(b.spent, None);
+    }
+
+    /// Issue 799: a limit that names its window and sends no `percent` is no
+    /// reading. It is not 0% spent, it is not the limit under the most
+    /// pressure, and no pace is computed from it.
+    #[test]
+    fn a_limit_without_a_percent_is_no_reading() {
+        let now = 1_800_000_000i64;
+        let reset = fmt_rfc3339(now + 86_400);
+        let r = parse(&format!(
+            r#"{{"id":"x","ready":true,"limits":[
+                {{"label":"Weekly (7-day)","resetsAt":"{reset}"}},
+                {{"label":"Session (5-hour)","percent":0.2}}]}}"#
+        ));
+        assert_eq!(r.limits[0].label, "Weekly (7-day)");
+        assert_eq!(r.limits[0].percent, None);
+        assert_eq!(pace(&r.limits[0], now), None, "no spend, no pace");
+        assert_eq!(
+            r.worst_limit().map(|l| l.label.as_str()),
+            Some("Session (5-hour)"),
+            "a window with no number is never the one under the most pressure"
+        );
+        // Its reset clock is still known, and is the only clock there is.
+        let (hl, _) = headline_reset(&r.limits, now, crate::lang::Lang::En).unwrap();
+        assert_eq!(hl.label, "Weekly (7-day)");
+
+        let none = parse(r#"{"id":"x","limits":[{"label":"Weekly (7-day)"}]}"#);
+        assert_eq!(none.worst_limit(), None, "no number anywhere, no worst");
     }
 
     #[test]
@@ -1159,7 +1224,7 @@ mod tests {
         let now = 1_800_000_000;
         let lim = |label: &str, percent: f32, resets_at: String| Limit {
             label: label.into(),
-            percent,
+            percent: Some(percent),
             resets_at,
         };
         let limits = vec![
@@ -1235,7 +1300,7 @@ mod tests {
         let reset = now + (7 * 86_400 - hours_into_week * 3600);
         Limit {
             label: "Weekly (7-day)".into(),
-            percent,
+            percent: Some(percent),
             resets_at: fmt_rfc3339(reset),
         }
     }
@@ -1272,7 +1337,7 @@ mod tests {
         let now = 1_800_000_000i64;
         let l = Limit {
             label: "Mystery".into(),
-            percent: 0.5,
+            percent: Some(0.5),
             resets_at: fmt_rfc3339(now + 3600),
         };
         assert_eq!(
@@ -1283,7 +1348,7 @@ mod tests {
 
         let l2 = Limit {
             label: "Weekly (7-day)".into(),
-            percent: 0.5,
+            percent: Some(0.5),
             resets_at: String::new(),
         };
         assert_eq!(pace(&l2, now), None, "no resetsAt to anchor the window to");
@@ -1319,7 +1384,7 @@ mod tests {
         let now = 1_800_000_000i64;
         let l = Limit {
             label: "Weekly (7-day)".into(),
-            percent: 0.3,
+            percent: Some(0.3),
             resets_at: fmt_rfc3339(now - 86_400), // reset already happened
         };
         let p = pace(&l, now).unwrap();
@@ -1457,8 +1522,8 @@ for line in sys.stdin:
             "the general bucket first, then the model's, each window once"
         );
         assert_eq!(r.tier_label, "plus");
-        assert!((r.limits[2].percent - 0.42).abs() < 1e-6);
-        assert!((r.limits[3].percent - 0.63).abs() < 1e-6);
+        assert!(r.limits[2].percent.is_some_and(|p| (p - 0.42).abs() < 1e-6));
+        assert!(r.limits[3].percent.is_some_and(|p| (p - 0.63).abs() < 1e-6));
         assert_eq!(r.limits[3].resets_at, "2026-12-27T15:33:40+00:00");
         // The scoped label carries its span, so its pace is read, not guessed.
         assert_eq!(window_seconds(&r.limits[2].label), Some(5 * 3600));
@@ -1485,7 +1550,7 @@ for line in sys.stdin:
         );
         let r = Record::from_json(&v).unwrap();
         assert_eq!(labels(&r), ["5h window", "Weekly (7-day)"]);
-        assert!((r.limits[1].percent - 0.07).abs() < 1e-6);
+        assert!(r.limits[1].percent.is_some_and(|p| (p - 0.07).abs() < 1e-6));
         assert_eq!(
             r.reset_credits,
             Some(ResetCredits {
