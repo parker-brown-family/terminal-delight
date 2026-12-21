@@ -142,6 +142,59 @@ it waits on him. Parker,
 2026-11-05: *"The judgements must only be verbose if they ABSOLUTELY MUST BE, but if that is the
 case, then should really just reference a secttion in the doc (link back click)"*.
 
+### A choice between options is cards, never a list
+
+When the answer is one of two or more named options, rather than yes to a recommendation, make
+the decision a **`.ask.choice`** and give each option a card of its own. Never write the options
+as bullets with the recommendation in italics. Parker, 2026-12-10, on a brief that did that:
+*"CHOICES section needs to act like the concur section... big cards with info, then some stats
+... recommended choices get a phosphor glow. SELECTING a choice adds selection to ANNOTATION!"*
+
+```html
+<div class="grill">
+  <div class="ask choice" id="q-line" data-brief-anchor="q-line">
+    <h3>1 · Which number takes the test calls?</h3>
+    <p>One line on what is at stake.</p>
+    <div class="options">
+      <div class="option" data-rec>
+        <h4>Move the toll-free</h4>
+        <p class="meta">no spend · undone with one setting</p>
+        <p>Two sentences on what happens if he picks this.</p>
+        <ul class="stats">
+          <li style="--v:1"><span>Cost</span><b>$0</b></li>
+          <li><span>Risk</span><b>unknown</b></li>
+        </ul>
+      </div>
+      <div class="option"> … </div>
+    </div>
+  </div>
+</div>
+```
+
+- **The option's name is its `h4`** (or `data-option`), and the pick is recorded by it, so names
+  must differ within a choice. `brief.py check` refuses a choice with fewer than two options, an
+  unnamed option, two options with one name, or an option over 60 words; the question card
+  above the options keeps its own 80.
+- **`data-rec` marks the recommendation.** It glows in the theme's accent and carries a
+  ★ recommended pill. Mark one per choice.
+- **Stats are bars, `--v` from 0 to 1, with the value written in `<b>`.** Leave `--v` off when
+  the number is not known: the bar draws hatched rather than empty, because unknown is not zero.
+  Use the same stat rows, in the same order, on every option of a choice so they compare.
+- **A pick is a note.** Clicking a card, or Enter on it, writes `Picked: <name>` (with
+  `(recommended)` when it was) into the notes on the decision, replacing any earlier pick;
+  clicking the picked card again takes it back. So the pick travels wherever notes travel (the
+  islands, the review server, Terminal Delight, the copied map), and a card lights from the
+  notes on load, so a pick typed by hand as a note lights it too. `brief.py orient` reads the
+  pick as the decision's answer.
+- **The recommended card breathes and a picked card glitches.** The recommended card's glow rises
+  and falls every three seconds. A picked card glitches like the CUDA tube when it is picked and
+  every 4 to 15 seconds after: a sync jitter, its words tearing sideways line by line, and a
+  degauss wave at half strength (`JELLY` in notes.js), all within about a second. Only that card
+  moves; a hidden tab and the reduce-motion setting stop it. Parker chose these from a workshop on
+  2026-12-10. Write nothing for it; notes.js does it.
+- **A choice takes no concur stamp.** The recommended card is the stamp: picking it is the
+  agreement.
+
 When the round comes back answered, the grill does not get filled with invented questions to
 keep it alive. Move the answers up into the settled record and say plainly that nothing is
 waiting on him — then name the *next* decision and what triggers it, so it is parked rather

@@ -1,20 +1,29 @@
 #!/usr/bin/env python3
-"""brief-wall — dress a brief in a random Omarchy wallpaper and the palette of the theme it came from.
+"""brief-wall — dress a brief in the next Omarchy wallpaper on the list and the palette of the theme it came from.
 
 Prints one <style id="brief-wall"> block. Paste it straight after base.css and the brief
 wears that theme: the wallpaper, blurred, sits under a scrim of the theme's own ground,
 every glass surface is tinted by it, and the ink is the theme's ink.
 
-    brief-wall                      a random theme, then a random wallpaper from it
-    brief-wall --theme tokyo-night  that theme, a random wallpaper from it
+    brief-wall                      the next wallpaper on the rolodex, which is then marked used
+    brief-wall --theme anwar        that theme, whichever of its wallpapers is next
     brief-wall --image PATH         that exact file (its theme is read from the path)
-    brief-wall --list               every theme and how many wallpapers it has
-    brief-wall --json               what was picked and measured, instead of the CSS
+    brief-wall --seed N             the same wallpaper every time, and nothing is marked used
+    brief-wall --list               the rolodex in order: what is next, and when each was used
+    brief-wall --json               what comes next and what it measures; nothing is marked used
+
+The rolodex is decision-brief/theme-rolodex.txt, one wallpaper to a line. A page takes the
+first line never used; when every line has been used, the one used longest ago. So every
+wallpaper is seen once before any is seen twice. The record is ~/.local/state/brief-wall/used.txt
+(BRIEF_WALL_STATE), and builds running at once take turns on it, so no two get the same line.
+
+A wallpaper is fetched once from its theme's git repository into ~/.cache/brief-wall, kept
+under 300 MB (BRIEF_WALL_CACHE_MB). A line that cannot be reached is passed over and stays
+unused, so it is tried again next time. Offline, the wallpapers already here are used. Without
+the rolodex file, an installed theme is picked at random.
 
 The pick is made once, at build time, and baked in as a data URI, so the brief stays one
-self-contained file and looks the same on every machine it is mailed to. The theme is
-chosen first and then the wallpaper, so a theme that ships fifteen wallpapers is no more
-likely than one that ships two.
+self-contained file and looks the same on every machine it is mailed to.
 
 Contrast is measured, not hoped for. Body text has to clear 7:1, and muted text and links
 4.5:1, over the brightest tenth of the blurred wallpaper; the ink is lightened and the
@@ -24,7 +33,9 @@ because the figures a brief draws are drawn for a dark page.
 
 Needs `vips` (libvips). Standard library otherwise.
 """
-import argparse, base64, json, os, random, re, subprocess, sys, tempfile
+import argparse, base64, contextlib, fcntl, json, os, random, re, subprocess, sys, tempfile
+from datetime import datetime, timezone
+from pathlib import Path
 
 THEME_ROOTS = [
     '/usr/share/omarchy/themes',
@@ -32,6 +43,18 @@ THEME_ROOTS = [
     os.path.expanduser('~/.config/omarchy/themes'),
 ]
 IMAGE_EXT = ('.jpg', '.jpeg', '.png', '.webp')
+
+# The rolodex is the list of wallpapers, in the order they are used. Without the file, an
+# installed theme is picked at random, as before it existed.
+ROLODEX = os.environ.get('BRIEF_WALL_ROLODEX') or os.path.join(
+    os.path.dirname(os.path.dirname(os.path.realpath(__file__))), 'theme-rolodex.txt')
+# Which lines have been used, the most recent last. It belongs to the machine, not the repository.
+STATE = os.environ.get('BRIEF_WALL_STATE') or os.path.join(
+    os.environ.get('XDG_STATE_HOME') or os.path.expanduser('~/.local/state'), 'brief-wall', 'used.txt')
+# Wallpapers are fetched here, one at a time.
+CACHE = os.environ.get('BRIEF_WALL_CACHE') or os.path.join(
+    os.environ.get('XDG_CACHE_HOME') or os.path.expanduser('~/.cache'), 'brief-wall')
+CACHE_MB = float(os.environ.get('BRIEF_WALL_CACHE_MB') or 300)
 
 # The role names the Terminal Delight kiosk family paints with (assets/kiosk-theme.js),
 # read straight out of an Omarchy colors.toml.
@@ -77,9 +100,9 @@ WHITE, BLACK = (255, 255, 255), (0, 0, 0)
 
 
 # ---------------------------------------------------------------- themes
-def themes():
+def themes(roots=None):
     found = {}
-    for root in THEME_ROOTS:
+    for root in roots or THEME_ROOTS:
         if not os.path.isdir(root):
             continue
         for name in sorted(os.listdir(root)):
@@ -136,6 +159,154 @@ def roles_for(vals):
         for k in ('red', 'grn', 'yel', 'blu', 'mag', 'cyn'):
             r[k] = r[k] or r['acc']
     return mode, r
+
+
+# ---------------------------------------------------------------- the rolodex
+class Unavailable(Exception):
+    """A rolodex wallpaper that could not be brought here."""
+    def __init__(self, msg, offline=False):
+        super().__init__(msg)
+        self.offline = offline  # the network, not this one repository, is what failed
+
+NETWORK_DOWN = ('could not resolve host', 'failed to connect', 'network is unreachable',
+                'connection timed out', 'timed out after')
+
+def rolodex(path=None):
+    """[{theme, url, path, key}] in the order they are used, or None when there is no file."""
+    path = path or ROLODEX
+    if not os.path.isfile(path):
+        return None
+    entries = []
+    with open(path, encoding='utf-8') as f:
+        lines = f.read().splitlines()
+    for n, line in enumerate(lines, 1):
+        parts = re.sub(r'(^|\s)#.*', '', line).split(None, 2)
+        if not parts:
+            continue
+        if len(parts) < 3:
+            sys.exit(f'brief-wall: {path} line {n} needs a theme, a source and a wallpaper: {line.strip()}')
+        theme, src, image = parts[0], parts[1], parts[2].strip()
+        if '://' not in src and not src.startswith('git@') and not os.path.isabs(src):
+            src = f'https://github.com/{src}.git'
+        entries.append({'theme': theme, 'url': src, 'path': image, 'key': f'{theme}/{os.path.basename(image)}'})
+    return entries
+
+@contextlib.contextmanager
+def used_record():
+    """{key: when it was last used}, oldest first. Changes are saved on leaving, and the lock is
+    held until then, so two builds at once never take the same line. None when the record cannot
+    be written here, as in a sandbox."""
+    try:
+        os.makedirs(os.path.dirname(STATE), exist_ok=True)
+        lock = open(STATE + '.lock', 'w')
+    except OSError as e:
+        print(f'brief-wall: cannot keep the record of used wallpapers ({e}); picking at random', file=sys.stderr)
+        yield None
+        return
+    with lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        used = read_used()
+        before = list(used.items())
+        yield used
+        if list(used.items()) != before:
+            write_atomic(STATE, ''.join(f'{when}  {key}\n' for key, when in used.items()))
+
+def read_used():
+    if not os.path.isfile(STATE):
+        return {}
+    lines = Path(STATE).read_text(encoding='utf-8').splitlines()
+    return {key: when for when, key in (line.split(None, 1) for line in lines if line.strip())}
+
+def mark(used, key):
+    used.pop(key, None)  # back in at the end: the record runs oldest to newest
+    used[key] = datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%MZ')
+
+def in_turn(entries, used):
+    """The order lines come up in: those never used, as listed, then the rest, oldest use first."""
+    age = {key: i for i, key in enumerate(used)}
+    return sorted(entries, key=lambda e: age.get(e['key'], -1))
+
+def page_of(url):
+    """The web page of a theme's repository, or '' when its source is not one a browser can open."""
+    return re.sub(r'\.git$', '', url) if url and url.startswith('https://') else ''
+
+def git(*args, cwd=None, text=True):
+    env = {**os.environ, 'GIT_TERMINAL_PROMPT': '0'}  # a private or vanished repo fails, never prompts
+    return subprocess.run(['git', *args], cwd=cwd, check=True, capture_output=True, text=text,
+                          timeout=90, env=env).stdout
+
+def write_atomic(path, data):
+    tmp = f'{path}.{os.getpid()}.part'  # two builds fetching at once never share a half-written file
+    with open(tmp, 'wb' if isinstance(data, bytes) else 'w') as f:
+        f.write(data)
+    os.replace(tmp, path)
+
+def cached_theme(name):
+    d = os.path.join(CACHE, name)
+    return themes([CACHE]).get(name) if os.path.isdir(d) else None
+
+def fetch(entry):
+    """The path of one rolodex wallpaper, from the cache or else from its repository.
+
+    Only colors.toml and the one wallpaper cross the network: the clone is bare, one commit
+    deep and carries no file contents until asked.
+    """
+    d = os.path.join(CACHE, entry['theme'])
+    target, colors = os.path.join(d, 'backgrounds', os.path.basename(entry['path'])), os.path.join(d, 'colors.toml')
+    if os.path.isfile(colors) and os.path.isfile(target):
+        return target
+    root = os.path.dirname(os.path.dirname(entry['path']))  # the theme's folder, which holds backgrounds/
+    try:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = os.path.join(tmp, 'r.git')
+            git('clone', '--bare', '--quiet', '--depth', '1', '--filter=blob:none', entry['url'], repo)
+            image = git('cat-file', 'blob', f"HEAD:{entry['path']}", cwd=repo, text=False)
+            palette = git('cat-file', 'blob', f"HEAD:{root + '/' if root else ''}colors.toml", cwd=repo)
+            os.makedirs(os.path.dirname(target), exist_ok=True)
+            write_atomic(colors, palette)
+            write_atomic(target, image)
+            return target
+    except (subprocess.CalledProcessError, subprocess.TimeoutExpired, FileNotFoundError) as e:
+        why = (getattr(e, 'stderr', None) or str(e))
+        why = why.decode(errors='replace') if isinstance(why, bytes) else why
+        last = why.strip().splitlines()[-1] if why.strip() else 'git failed'
+        raise Unavailable(f"{entry['key']}: could not fetch it from {entry['url']}: {last}",
+                          offline=any(m in why.lower() for m in NETWORK_DOWN))
+
+def prune(keep, cap_mb=None):
+    """Keep the cache under its cap by dropping the wallpapers used longest ago, never `keep`."""
+    cap = (CACHE_MB if cap_mb is None else cap_mb) * 1e6
+    files = []
+    for t in themes([CACHE]).values():
+        files += [(os.path.getmtime(p), os.path.getsize(p), p) for p in t['images']]
+    total = sum(f[1] for f in files)
+    for _, size, p in sorted(files):
+        if total <= cap:
+            break
+        if os.path.realpath(p) != os.path.realpath(keep):
+            os.remove(p)
+            total -= size
+    return total
+
+def draw(entries, warn=lambda m: print(m, file=sys.stderr)):
+    """(entry, theme, image): the first of these entries that can be had.
+
+    Once the network has failed, only wallpapers already on this machine are considered.
+    """
+    offline = False
+    for entry in entries:
+        if offline and not os.path.isfile(os.path.join(CACHE, entry['theme'], 'backgrounds', os.path.basename(entry['path']))):
+            continue
+        try:
+            image = fetch(entry)
+        except Unavailable as e:
+            warn(f'brief-wall: {e}; taking the next one')
+            offline = offline or e.offline
+            continue
+        os.utime(image)  # the cache drops what was used longest ago
+        prune(image)
+        return entry, cached_theme(entry['theme']), image
+    raise Unavailable('no wallpaper on the rolodex could be reached')
 
 
 # ---------------------------------------------------------------- the wallpaper
@@ -216,7 +387,22 @@ def css_block(pick, r, scrim, dim, wall_b64, measured, lifted):
             f'/* brief-wall — {note} */\n'
             f':root {{\n{roles}\n  --dim: {dim};\n  --scrim: {round(scrim * 100)}%;\n'
             f'  --wall-label: "wallpaper · {label}";\n'
+            f'  --wall-source: "{pick.get("source", "")}";\n'
             f'  --wall: url("data:image/webp;base64,{wall_b64}");\n}}\n</style>')
+
+def list_draw(installed, entries):
+    """Print the rolodex in order, with what is next and when each line was last used."""
+    if entries is None:
+        for t in installed.values():
+            print(f"{t['name']:<20} {len(t['images']):>2}  {read_colors(t['colors']).get('mode', 'dark'):<5}  {t['dir']}")
+        return
+    used = read_used()
+    upcoming = in_turn(entries, used)[0]['key'] if entries else None
+    for e in entries:
+        print(f"{'next >' if e['key'] == upcoming else '':<7}{used.get(e['key'], 'not used'):<19}{e['theme']:<28}{os.path.basename(e['path'])}")
+    fresh = sum(e['key'] not in used for e in entries)
+    print(f"\n{len(entries)} wallpapers from {len({e['theme'] for e in entries})} themes; {fresh} not used yet")
+    print(f'list:   {ROLODEX}\nrecord: {STATE}')
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split('\n\n')[0])
@@ -232,26 +418,46 @@ def main():
     ap.add_argument('--out')
     a = ap.parse_args()
 
-    all_themes = themes()
-    if not all_themes:
-        sys.exit('brief-wall: no Omarchy themes with backgrounds found under ' + ', '.join(THEME_ROOTS))
+    installed = themes()
+    entries = rolodex()
     if a.list:
-        for t in all_themes.values():
-            print(f"{t['name']:<20} {len(t['images']):>2}  {read_colors(t['colors']).get('mode', 'dark'):<5}  {t['dir']}")
-        return
+        return list_draw(installed, entries)
+    if not installed and not entries:
+        sys.exit('brief-wall: no Omarchy themes with backgrounds found under ' + ', '.join(THEME_ROOTS))
     rng = random.Random(a.seed)
 
+    entry = None
     if a.image:
         image = os.path.realpath(a.image)
-        owner = next((t for t in all_themes.values() if image.startswith(t['dir'] + os.sep)), None)
+        known = {**themes([CACHE]), **installed}
+        owner = next((t for t in known.values() if image.startswith(t['dir'] + os.sep)), None)
         if owner is None and not a.theme:
             sys.exit(f'brief-wall: {a.image} is not inside a theme; name the palette with --theme')
-        theme = all_themes[a.theme] if a.theme else owner
+        theme = (known.get(a.theme) or sys.exit(f"brief-wall: no theme '{a.theme}' here — try --list")) if a.theme else owner
+        entry = next((e for e in entries or [] if e['theme'] == theme['name']), None)  # for the link only
     else:
-        if a.theme and a.theme not in all_themes:
+        wanted = [e for e in entries or [] if a.theme in (None, e['theme'])]
+        if wanted:
+            try:
+                if a.seed is not None:
+                    entry, theme, image = draw(rng.sample(wanted, len(wanted)))
+                elif a.json:
+                    entry, theme, image = draw(in_turn(wanted, read_used()))
+                else:
+                    with used_record() as used:
+                        turn = rng.sample(wanted, len(wanted)) if used is None else in_turn(wanted, used)
+                        entry, theme, image = draw(turn)
+                        if used is not None:
+                            mark(used, entry['key'])
+            except Unavailable as e:
+                if a.theme or not installed:
+                    sys.exit(f'brief-wall: {e}')
+                print(f'brief-wall: {e}; using an installed theme', file=sys.stderr)
+        elif a.theme and a.theme not in installed:
             sys.exit(f"brief-wall: no theme '{a.theme}' — try --list")
-        theme = all_themes[a.theme] if a.theme else all_themes[rng.choice(sorted(all_themes))]
-        image = rng.choice(theme['images'])
+        if entry is None:  # no rolodex, nothing on it in reach, or a theme that is only installed
+            theme = installed[a.theme or rng.choice(sorted(installed))]
+            image = rng.choice(theme['images'])
 
     mode, r = roles_for(read_colors(theme['colors']))
     try:
@@ -262,7 +468,8 @@ def main():
     except subprocess.CalledProcessError as e:
         sys.exit(f'brief-wall: vips failed on {image}: {e.stderr.decode(errors="replace").strip()[-300:]}')
     scrim, measured, dim, lifted = settle(r, p90)
-    pick = {'theme': theme['name'], 'mode': mode, 'image': image}
+    pick = {'theme': theme['name'], 'mode': mode, 'image': image,
+            'source': page_of(entry and entry['url'])}
 
     if a.json:
         print(json.dumps({**pick, 'bytes': len(data), 'wall_p90': round(p90, 1), 'wall_mean': round(mean, 1),
