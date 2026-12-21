@@ -6,10 +6,11 @@
 //! it looks. A window that can only start a host cannot survive its own death;
 //! a window that can only find one cannot be the first to open.
 //!
-//! **Requests are synchronous and replies are matched by shape.** The host
-//! answers in order on the control connection, so a call writes a line and
-//! reads until it sees the reply it asked for, stepping over anything left
-//! behind by a verb nobody waited on. That is deliberately dull: a reader
+//! **Requests are synchronous and replies are matched by place.** The host
+//! answers every line on the control connection with one line, in order, so
+//! a call writes a line, steps over the answers still owed to earlier
+//! requests (a resize nobody waited on, a call that timed out), and reads the
+//! next one as its own. That is deliberately dull: a reader
 //! thread and a router buy nothing while the host has no unsolicited messages
 //! to send, and would have to be unpicked when it does.
 //!
@@ -357,12 +358,22 @@ fn peer_pid(stream: &UnixStream) -> std::io::Result<u32> {
     Ok(cred.pid as u32)
 }
 
-/// One control connection, and the rule that a reply is read by shape.
+/// One control connection, and the rule that a reply is read by its place.
 struct Conn {
     reader: BufReader<UnixStream>,
     writer: UnixStream,
-    /// Fire-and-forget resize replies expected on this stream (`announce_resize`).
-    pending_resizes: usize,
+    /// Answers the host still owes on this stream: one for every request
+    /// written and not yet answered. The host answers each control line with
+    /// exactly one line, in order (`host::control_loop`), so a reply's place in
+    /// the stream says which request it answers, and this count is how a call
+    /// finds its own place. It covers a resize nobody waits for
+    /// (`announce_resize`) and a call that gave up on a slow host alike: both
+    /// leave an answer in the stream that is not the next caller's.
+    owed: usize,
+    /// The start of a reply line a timeout cut short. Kept rather than dropped,
+    /// because the rest of that line is still coming, and a reader that started
+    /// afresh would take its tail for a whole reply.
+    partial: Vec<u8>,
 }
 
 impl Conn {
@@ -372,7 +383,8 @@ impl Conn {
         Ok(Self {
             reader: BufReader::new(stream.try_clone()?),
             writer: stream,
-            pending_resizes: 0,
+            owed: 0,
+            partial: Vec::new(),
         })
     }
 
@@ -380,31 +392,50 @@ impl Conn {
         let mut line = serde_json::to_string(request)
             .map_err(|e| std::io::Error::other(format!("could not encode a request: {e}")))?;
         line.push('\n');
-        self.writer.write_all(line.as_bytes())
+        self.writer.write_all(line.as_bytes())?;
+        self.owed = self.owed.saturating_add(1);
+        Ok(())
     }
 
-    /// Read replies until one satisfies `want`.
+    /// One whole line from the host, however many reads it takes.
     ///
-    /// Skipping is not laxity: a verb whose answer nobody waited for (a resize
-    /// during a window drag) leaves its reply in the stream, and a client that
-    /// insisted the next line be its own would read one answer behind for the
-    /// rest of the session.
+    /// A timeout returns the error and keeps what had arrived, so the next
+    /// call picks the line up where this one stopped.
+    fn read_reply_line(&mut self) -> std::io::Result<String> {
+        self.reader.read_until(b'\n', &mut self.partial)?;
+        if self.partial.last() != Some(&b'\n') {
+            // `read_until` stops short of a newline only at the end of the stream.
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::UnexpectedEof,
+                "the session host closed the connection",
+            ));
+        }
+        let bytes = std::mem::take(&mut self.partial);
+        String::from_utf8(bytes)
+            .map_err(|e| std::io::Error::other(format!("a reply that is not text: {e}")))
+    }
+
+    /// Read replies until this call's own answer arrives, and return it if it
+    /// satisfies `want`.
+    ///
+    /// Answers owed to earlier requests come first and are stepped over
+    /// whatever they say: an earlier call that timed out, or a resize nobody
+    /// waited for, left them there, and the same verb asked twice has answers
+    /// of the same shape, so only the count can tell them apart. Taking a late
+    /// answer for this call's own would leave every later call of that verb
+    /// reading one answer behind (issue #1582).
+    ///
+    /// A reply of the wrong shape in this call's place is stepped over too,
+    /// up to a bound: a host that says something nobody asked for must not
+    /// make the next answer look like a refusal.
     fn expect<T>(&mut self, want: impl Fn(Reply) -> Result<T, Reply>) -> std::io::Result<T> {
-        // Bounded for unexpected replies so a misbehaving host cannot hold a
-        // window here forever, while still draining every resize ack this
-        // client itself sent fire-and-forget.
         let mut unexpected = 0usize;
         loop {
-            let mut line = String::new();
-            match self.reader.read_line(&mut line) {
-                Ok(0) => {
-                    return Err(std::io::Error::new(
-                        std::io::ErrorKind::UnexpectedEof,
-                        "the session host closed the connection",
-                    ))
-                }
-                Ok(_) => {}
-                Err(e) => return Err(e),
+            let line = self.read_reply_line()?;
+            let earlier = self.owed > 1;
+            self.owed = self.owed.saturating_sub(1);
+            if earlier {
+                continue;
             }
             let reply: Reply = serde_json::from_str(line.trim())
                 .map_err(|e| std::io::Error::other(format!("unreadable reply: {e} ({line})")))?;
@@ -415,11 +446,7 @@ impl Conn {
             }
             match want(reply) {
                 Ok(value) => return Ok(value),
-                Err(Reply::Resized { .. }) if self.pending_resizes > 0 => {
-                    self.pending_resizes -= 1;
-                    continue;
-                }
-                Err(_stale) => {
+                Err(_stray) => {
                     unexpected += 1;
                     if unexpected >= 64 {
                         return Err(std::io::Error::other(
@@ -495,8 +522,9 @@ pub fn same_host(before: u32, now: u32) -> bool {
 
 /// Does this error mean the host is gone, rather than slow or saying no?
 ///
-/// A timeout's late answer is stepped over by shape on the next exchange
-/// (`Conn::expect`), so a busy host costs one failed call and nothing more.
+/// A timeout leaves its answer owed on the stream, and the next exchange
+/// steps over it by count (`Conn::expect`), so a busy host costs one failed
+/// call and nothing more, even when the next call is the same verb.
 fn host_is_gone(err: &std::io::Error) -> bool {
     use std::io::ErrorKind::*;
     matches!(
@@ -691,15 +719,15 @@ impl HostLink {
     /// Dragging a window edge produces one of these a frame. Waiting for each
     /// would put a socket round trip inside the resize path — on the terminal's
     /// own event-loop thread, where the resize originates — and the answer
-    /// would be discarded anyway. The reply is left for the next exchange to
-    /// step over.
+    /// would be discarded anyway. The reply is owed on the stream
+    /// (`Conn::owed`) and the next exchange steps over it by count.
     pub fn announce_resize(&self, pane: PaneId, geom: PaneGeom) {
         let mut conn = self
             .conn
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         match conn.send(&Request::Resize { pane, geom }) {
-            Ok(()) => conn.pending_resizes = conn.pending_resizes.saturating_add(1),
+            Ok(()) => {}
             Err(err) if host_is_gone(&err) => self.lost.store(true, Ordering::SeqCst),
             Err(_) => {}
         }
@@ -1041,7 +1069,7 @@ mod talking {
         // left strictly alone; a host that answers and refuses is one this
         // build may ask to stand down, and must, or the session behind it is
         // unreachable for as long as it runs.
-        let dir = tmp("skew");
+        let dir = tmp("refused-version");
         let path = dir.join("session-skew.sock");
         let listener = std::os::unix::net::UnixListener::bind(&path).expect("bind");
         let served = std::thread::spawn(move || {
@@ -1309,6 +1337,142 @@ mod talking {
         std::thread::sleep(Duration::from_millis(400));
         assert!(link.list_panes().is_ok(), "the host was there all along");
         assert!(!link.lost(), "and the window still knows it");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A fake host that greets, then answers each request with the next line
+    /// of `answers` after waiting the paired delay. The window's link has a
+    /// tenth of a second to hear each one.
+    fn slow_host(
+        name: &str,
+        answers: Vec<(Duration, Vec<&'static [u8]>)>,
+    ) -> (PathBuf, PathBuf, Arc<HostLink>) {
+        let dir = tmp(name);
+        let path = dir.join(format!("session-{name}.sock"));
+        let listener = std::os::unix::net::UnixListener::bind(&path).expect("bind");
+        let session = name.to_string();
+        std::thread::spawn(move || {
+            let (stream, _) = listener.accept().expect("accept");
+            let mut reader = BufReader::new(stream.try_clone().expect("clone"));
+            let mut writer = stream;
+            let mut line = String::new();
+            reader.read_line(&mut line).expect("hello");
+            let _ = writer.write_all(
+                format!(
+                    "{{\"reply\":\"hello\",\"proto\":1,\"session\":\"{session}\",\"panes\":0,\"attended\":false}}\n"
+                )
+                .as_bytes(),
+            );
+            for (wait, pieces) in answers {
+                line.clear();
+                if reader.read_line(&mut line).unwrap_or(0) == 0 {
+                    return;
+                }
+                std::thread::sleep(wait);
+                for (i, piece) in pieces.iter().enumerate() {
+                    if i > 0 {
+                        std::thread::sleep(Duration::from_millis(300));
+                    }
+                    let _ = writer.write_all(piece);
+                    let _ = writer.flush();
+                }
+            }
+            std::thread::sleep(Duration::from_millis(600));
+        });
+        let link = HostLink::attach_at(&path).expect("attach");
+        let _ = link
+            .conn
+            .lock()
+            .expect("conn")
+            .reader
+            .get_ref()
+            .set_read_timeout(Some(Duration::from_millis(100)));
+        (dir, path, link)
+    }
+
+    const ONE_PANE: &[u8] = b"{\"reply\":\"panes\",\"panes\":[{\"pane\":1,\"shell_pid\":1,\"attached\":false,\"ended\":false,\"geom\":{\"cols\":80,\"rows\":80,\"cell_width\":80,\"cell_height\":80}}]}\n";
+    const NO_PANES: &[u8] = b"{\"reply\":\"panes\",\"panes\":[]}\n";
+
+    #[test]
+    fn a_late_answer_is_not_the_next_answer() {
+        // The same verb twice: the first answer arrives after the caller gave
+        // up, carrying one pane. The second asking must get the second answer,
+        // which is empty. Matching by shape alone took the late one-pane list
+        // for the second answer, and every later list read one behind (#1582).
+        let slow = Duration::from_millis(400);
+        let (dir, _path, link) = slow_host(
+            "late",
+            vec![
+                (slow, vec![ONE_PANE]),
+                (Duration::ZERO, vec![NO_PANES]),
+                (Duration::ZERO, vec![ONE_PANE]),
+            ],
+        );
+        assert!(link.list_panes().is_err(), "the first answer came too late");
+        std::thread::sleep(Duration::from_millis(400));
+        let second = link.list_panes().expect("the second asking is answered");
+        assert_eq!(
+            second.len(),
+            0,
+            "the second asking got the first one's late answer"
+        );
+        let third = link.list_panes().expect("the third asking is answered");
+        assert_eq!(third.len(), 1, "the third asking read one answer behind");
+        assert!(!link.lost(), "a slow host is not a lost one");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_late_refusal_is_not_the_next_calls_refusal() {
+        // The late answer is an error this time. It belongs to the call that
+        // gave up, and the next call must not fail with it.
+        let (dir, _path, link) = slow_host(
+            "refusal",
+            vec![
+                (
+                    Duration::from_millis(400),
+                    vec![b"{\"reply\":\"error\",\"msg\":\"busy\"}\n"],
+                ),
+                (Duration::ZERO, vec![NO_PANES]),
+            ],
+        );
+        assert!(link.list_panes().is_err(), "the first answer came too late");
+        std::thread::sleep(Duration::from_millis(400));
+        let second = link.list_panes();
+        assert!(
+            second.is_ok(),
+            "the second asking failed with the first one's refusal: {:?}",
+            second.err()
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_answer_cut_by_a_timeout_is_finished_not_dropped() {
+        // Half a reply arrives inside the budget and the rest after it. The
+        // half that was read must not be thrown away, or the next read starts
+        // mid-line and takes the tail for a broken reply.
+        let (head, tail) = ONE_PANE.split_at(40);
+        let head: &'static [u8] = head;
+        let tail: &'static [u8] = tail;
+        let (dir, _path, link) = slow_host(
+            "cut",
+            vec![
+                (Duration::ZERO, vec![head, tail]),
+                (Duration::ZERO, vec![NO_PANES]),
+            ],
+        );
+        assert!(
+            link.list_panes().is_err(),
+            "the answer was cut by the timeout"
+        );
+        std::thread::sleep(Duration::from_millis(500));
+        let second = link.list_panes().expect("the second asking is answered");
+        assert_eq!(
+            second.len(),
+            0,
+            "the second asking got the first one's answer"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
