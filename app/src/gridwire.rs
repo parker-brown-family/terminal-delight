@@ -27,13 +27,31 @@
 //! screen has no scrollback of its own and the primary grid beneath it cannot
 //! be read without mutating the terminal, so attaching to a pane inside vim
 //! shows vim exactly and leaves the history behind it empty until vim exits,
-//! when the host re-snapshots. Scroll regions, tab stops, the saved cursor,
-//! window title and charset selection are not carried; every program that sets
-//! them redraws when the terminal tells it the size, and a pane that lost them
-//! is a pane that redraws, not one that lies. None of this loses anything
-//! host-side: the authoritative terminal keeps all of it.
+//! when the host re-snapshots. Scroll regions, tab stops, the saved cursor and
+//! charset selection are not carried; every program that sets them redraws
+//! when the terminal tells it the size, and a pane that lost them is a pane
+//! that redraws, not one that lies. None of this loses anything host-side: the
+//! authoritative terminal keeps all of it.
+//!
+//! **The window title is carried, but not from here.** The core keeps no title
+//! a `&Term` could read, and a program sets its title when something changes,
+//! not when a terminal is resized, so a title left out was never set again:
+//! an idle agent's pane read `shell` for hours after a window swap (#1117).
+//! The host records the last title as the core parses it and puts
+//! [`title_sequence`] in front of the snapshot (`host.rs`, `HostPane::snapshot`).
 
 use crate::vt::{Cell, Color, Column, Flags, Line, NamedColor, Point, Term, TermMode};
+
+/// The bytes that set a terminal's title to `title`: OSC 2, ended by BEL.
+///
+/// Control characters are dropped. The core that parsed the title out of a
+/// program's OSC never hands one back with a BEL or an ESC in it, but this is
+/// written into a window's stream, and a title that ended its own sequence
+/// early would turn the rest of it into output the window then draws.
+pub fn title_sequence(title: &str) -> String {
+    let clean: String = title.chars().filter(|c| !c.is_control()).collect();
+    format!("\x1b]2;{clean}\x07")
+}
 
 /// Attributes SGR can express, in the form a cell holds them.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -683,6 +701,39 @@ mod roundtrip {
     impl Listener for Silent {
         fn send_event(&self, event: TermEvent) {
             self.0.lock().unwrap().push(event);
+        }
+    }
+
+    /// The title sequence a window is sent sets exactly that title, and a
+    /// title carrying a BEL or an ESC cannot end the sequence early and spill
+    /// the rest into the window as output.
+    #[test]
+    fn a_title_sequence_sets_the_title_and_nothing_else() {
+        for (title, want) in [
+            ("my title", "my title"),
+            ("✳ Marketing outreach | 中日", "✳ Marketing outreach | 中日"),
+            ("a;b", "a;b"),
+            ("bell\x07then\x1b[31mred", "bellthen[31mred"),
+        ] {
+            let heard = Silent::default();
+            let size = GridSize { cols: 40, rows: 5 }.with_cell(8, 16);
+            let mut term = Term::new(size, Arc::new(heard.clone()));
+            feed(&mut term, super::title_sequence(title).as_bytes());
+            let titles: Vec<String> = heard
+                .0
+                .lock()
+                .unwrap()
+                .iter()
+                .filter_map(|e| match e {
+                    TermEvent::Title(t) => Some(t.clone()),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(titles, vec![want.to_string()], "{title:?}");
+            let row: String = (0..40)
+                .map(|c| term.cell(Point::new(Line(0), Column(c))).c)
+                .collect();
+            assert_eq!(row.trim(), "", "{title:?} drew on the screen: {row:?}");
         }
     }
 
