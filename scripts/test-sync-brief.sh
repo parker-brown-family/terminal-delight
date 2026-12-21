@@ -25,7 +25,7 @@ git_quiet "$up" init -q
 for f in briefing/SKILL.md briefing/LICENSE briefing/README.md briefing/assets/a.js \
     briefing/reference/r.md briefing/scripts/brief.py briefing/examples/e.html \
     briefing/tests/browser.mjs decision-brief/LICENSE decision-brief/assets/notes.js \
-    decision-brief/reference/layout.md decision-brief/scripts/brief-wall \
+    decision-brief/reference/layout.md decision-brief/scripts/brief-wall decision-brief/theme-rolodex.txt \
     fancy-pants-brief/LICENSE fancy-pants-brief/assets/sections.js \
     fancy-pants-brief/scripts/fancy-pants \
     decision-brief/fixtures/notes-format/README.md \

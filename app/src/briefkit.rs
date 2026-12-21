@@ -19,9 +19,9 @@
 //!
 //! Briefing builds its pages with two sibling skills and finds them beside its
 //! own directory, so the kit is three directories: `briefing/` whole, and only
-//! the parts of `decision-brief/` (the look, the notes engine, the wallpaper)
-//! and `fancy-pants-brief/` (the section rail, the glass gate) that briefing
-//! uses. Neither sibling's `SKILL.md` ships: an agent here follows briefing.
+//! the parts of `decision-brief/` (the look, the notes engine, the wallpaper
+//! and its rolodex) and `fancy-pants-brief/` (the section rail, the glass
+//! gate) that briefing uses. Neither sibling's `SKILL.md` ships: an agent here follows briefing.
 //! All of it is vendored byte for byte from agent-skills by
 //! `scripts/sync-brief-skill`, and `app/skills/SOURCE` names the commit. The
 //! launcher's briefing names the kit, and so does `terminal-delight briefing`,
@@ -97,6 +97,7 @@ pub const FILES: &[KitFile] = &[
     kit_file!("decision-brief/reference/notes-markup.html"),
     kit_file!("decision-brief/reference/pictures.md"),
     kit_file!("decision-brief/scripts/brief-wall", true),
+    kit_file!("decision-brief/theme-rolodex.txt"),
     kit_file!("fancy-pants-brief/LICENSE"),
     kit_file!("fancy-pants-brief/assets/sections.js"),
     kit_file!("fancy-pants-brief/scripts/fancy-pants", true),
