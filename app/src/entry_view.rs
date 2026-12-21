@@ -1385,8 +1385,15 @@ impl Workspace {
 
         let column = div()
             .id("composer-column")
-            .w_full()
-            .max_w(px(760. * s))
+            .debug_selector(|| "composer-column".into())
+            // A width of its own, held to the page. With `w_full` and only a
+            // ceiling, the card's height was worked out against a narrower
+            // guess at its width, so a sentence that wrapped there and not at
+            // 760 left a band of empty space under the key hint. The
+            // add-project dialog, which this card hands over to, is built the
+            // same way for the same reason.
+            .w(px(760. * s))
+            .max_w(gpui::relative(1.))
             .flex()
             .flex_col()
             .gap(px(12. * s))
@@ -1403,6 +1410,7 @@ impl Workspace {
             )
             .child(
                 div()
+                    .debug_selector(|| "composer-title".into())
                     .text_size(sk.text_px(22. * s))
                     .text_color(th.text)
                     .child(e.composer_title),
@@ -1460,6 +1468,7 @@ impl Workspace {
             .children(self.composer_waiting(th, &sk, s, cx))
             .child(
                 div()
+                    .debug_selector(|| "composer-hint".into())
                     .text_size(sk.text_px(9.5 * s))
                     .text_color(sk.ink.ink_faint)
                     // While a chip has the keyboard, its list's keys: Enter
