@@ -344,11 +344,63 @@ pub fn decide(asker: &Asker, asking: usize) -> Result<(), String> {
     }
     if asker.live + asking > asker.limit {
         return Err(format!(
-            "this window already has {} agents that agents started; the most at once is {}, and this asks for {asking} more. Close some first, or ask your person.",
+            "this window already has {} agents that agents started; the most at once is {}, and this asks for {asking} more. Close some first: close_team closes your own teams' agents that are at rest, and a person closes any other.",
             asker.live, asker.limit
         ));
     }
     Ok(())
+}
+
+/// Whether `why`, a refusal [`decide`] gave, is the count's: the same asker
+/// with no agents running would have been allowed. Only that refusal is
+/// followed by the names of the panes that hold the count.
+pub fn refused_for_room(asker: &Asker, asking: usize) -> bool {
+    decide(asker, asking).is_err() && decide(&Asker { live: 0, ..*asker }, asking).is_ok()
+}
+
+/// What the window saw of one member when the agent that started its team
+/// asked to close it (`close_team`, issue 1578).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MemberLook {
+    /// Its agent's state, read from its screen the way `prompt_agent` reads it.
+    pub seen: crate::prompt::Seen,
+    /// The pane is a shell at its own prompt: its agent has ended.
+    pub at_shell: bool,
+    /// A person pressed a key in it within [`crate::prompt::QUIET_MS`].
+    pub typed_in: bool,
+    /// A prompt to it, from anyone, has not ended yet.
+    pub prompted: bool,
+    /// Whether the coordinator's line still reaches it as far as prompt,
+    /// decided by the rules `prompt_agent` is held to.
+    pub line: Result<(), crate::threshing_floor::Refusal>,
+}
+
+/// Whether a member may be closed now, or the words that say why it stays.
+///
+/// Closing is further than prompting, so every rule a prompt is held to
+/// holds here, and then the member must be at rest: an agent idle at its
+/// own prompt, an agent asleep or resting, or a shell whose agent has ended.
+/// Anything the window cannot read stays open: unknown is not at rest.
+pub fn may_close(look: &MemberLook) -> Result<(), String> {
+    use crate::prompt::Seen;
+    if let Err(r) = &look.line {
+        return Err(r.why().to_string());
+    }
+    if look.typed_in {
+        return Err("its person typed in it within the last minute".into());
+    }
+    if look.prompted {
+        return Err("a prompt to it has not ended yet".into());
+    }
+    match look.seen {
+        Seen::Ready | Seen::Dormant => Ok(()),
+        Seen::Gone if look.at_shell => Ok(()),
+        Seen::Gone => Err("it is running a program that is not its agent".into()),
+        Seen::Working => Err("it is working".into()),
+        Seen::Blocked => Err("it is waiting on its person".into()),
+        Seen::Errored => Err("it is showing an error".into()),
+        Seen::Unreadable => Err("the window cannot read whether it is at rest".into()),
+    }
 }
 
 /// One team, as the window remembers it: saved with the session, because who
@@ -858,6 +910,102 @@ mod tests {
             forks_saved(&cold, &claude),
             Ok(()),
             "a cold start needs nothing"
+        );
+    }
+
+    /// The count's refusal is told apart from every other: only it is
+    /// followed by the names of the panes holding the count.
+    #[test]
+    fn only_the_counts_refusal_is_the_counts() {
+        let full = Asker {
+            live: MAX_LIVE,
+            ..asker()
+        };
+        assert!(refused_for_room(&full, 1));
+        assert!(
+            !refused_for_room(&full, 0),
+            "nothing asked, nothing refused"
+        );
+        let unpromoted = Asker {
+            promoted: false,
+            ..full
+        };
+        assert!(!refused_for_room(&unpromoted, 1), "the promotion's refusal");
+        assert!(!refused_for_room(&Asker { live: 0, ..full }, 1), "allowed");
+    }
+
+    /// A member closes only at rest, and only along a line a prompt could
+    /// travel; each reason to keep it is said in words (issue 1578).
+    #[test]
+    fn a_member_closes_only_at_rest_along_a_line() {
+        use crate::prompt::Seen;
+        use crate::threshing_floor::Refusal;
+        let rest = MemberLook {
+            seen: Seen::Ready,
+            at_shell: false,
+            typed_in: false,
+            prompted: false,
+            line: Ok(()),
+        };
+        assert_eq!(may_close(&rest), Ok(()));
+        assert_eq!(
+            may_close(&MemberLook {
+                seen: Seen::Dormant,
+                ..rest.clone()
+            }),
+            Ok(())
+        );
+        assert_eq!(
+            may_close(&MemberLook {
+                seen: Seen::Gone,
+                at_shell: true,
+                ..rest.clone()
+            }),
+            Ok(()),
+            "an agent that ended, back at its shell"
+        );
+        let kept = |look: MemberLook| may_close(&look).unwrap_err();
+        assert!(kept(MemberLook {
+            seen: Seen::Working,
+            ..rest.clone()
+        })
+        .contains("working"));
+        assert!(kept(MemberLook {
+            seen: Seen::Blocked,
+            ..rest.clone()
+        })
+        .contains("person"));
+        assert!(kept(MemberLook {
+            seen: Seen::Errored,
+            ..rest.clone()
+        })
+        .contains("error"));
+        assert!(kept(MemberLook {
+            seen: Seen::Unreadable,
+            ..rest.clone()
+        })
+        .contains("cannot read"));
+        assert!(kept(MemberLook {
+            seen: Seen::Gone,
+            ..rest.clone()
+        })
+        .contains("not its agent"));
+        assert!(kept(MemberLook {
+            typed_in: true,
+            ..rest.clone()
+        })
+        .contains("typed"));
+        assert!(kept(MemberLook {
+            prompted: true,
+            ..rest.clone()
+        })
+        .contains("prompt"));
+        assert_eq!(
+            kept(MemberLook {
+                line: Err(Refusal::OffLimits),
+                ..rest.clone()
+            }),
+            Refusal::OffLimits.why()
         );
     }
 }

@@ -870,6 +870,13 @@ pub struct Snapshot {
     /// read, so where it came from is not known. The far door opens only on
     /// `Some(true)`.
     pub peer_over_ssh: Option<bool>,
+    /// The peer process runs under Claude Code's background-session host
+    /// (`claude bg-pty-host`, started by claude-daemon) and the request named no
+    /// pane this window could verify. Such a session has no `TD_*` variable and
+    /// no pane shell among its parents, so nothing the kernel says ties it to a
+    /// pane (issue 1542). It changes only what a refusal says, never what is
+    /// allowed: set on the transport's word, never the request's.
+    pub peer_under_claude_daemon: bool,
     /// The window was launched to accept the far door from a local process
     /// (`TD_FAR_DOOR_LOCAL=1`), for a rig whose "other machine" is a second
     /// home on this one with a stand-in ssh. A property of the launch, like
@@ -1171,6 +1178,33 @@ impl Snapshot {
         }
     }
 
+    /// Why a caller that runs under claude-daemon has no pane, and what it can
+    /// do about it, or `None` for any other caller (issue 1542).
+    ///
+    /// Claude Code can move a session's work into `claude bg-pty-host`, a
+    /// process claude-daemon starts outside every terminal. Its tools, and the
+    /// relay it spawns, then have no `TD_*` variable and no pane shell among
+    /// their parents. There is no verified route back to the pane: the daemon
+    /// is a separate service tree, and a session id in a command line is a
+    /// claim any process of this user can make. So the window does not guess.
+    /// It says what happened, in words the caller can act on, where it used to
+    /// say only that the connection "did not say who is calling".
+    fn claude_daemon_why(&self, consequence: &str) -> Option<String> {
+        self.peer_under_claude_daemon.then(|| {
+            format!(
+                "this session runs under claude-daemon, not in a pane. The call comes \
+                 from a Claude Code session hosted in the background by `claude \
+                 bg-pty-host`, which carries no TD_* variables and has no pane's shell \
+                 among its parent processes, so Terminal Delight cannot prove which pane \
+                 it belongs to and will not guess. {consequence} To get pane-scoped verbs \
+                 back, run the session in the foreground of its pane, so that its claude \
+                 process and the terminal-delight MCP server it starts descend from that \
+                 pane's shell: for example, end the background session and `claude \
+                 --resume` it by typing in the pane."
+            )
+        })
+    }
+
     /// Which pane a pane-scoped verb should act on: the one the caller named,
     /// else the one the caller is sitting in.
     ///
@@ -1195,6 +1229,11 @@ impl Snapshot {
                 Some(why) => Err(why),
                 None => Ok(pid),
             };
+        }
+        if let Some(why) = self.claude_daemon_why(
+            "With no `pid` there is no pane to act on: pass a pid from list_panes.",
+        ) {
+            return Err(why);
         }
         let Some(caller) = &self.caller else {
             return Err("no `pid`, and this connection did not say who is calling \
@@ -1332,6 +1371,11 @@ impl Snapshot {
     /// not send the caller off to find a pid: a verb scoped to its caller takes
     /// none, so "pass a pid" would be advice it refuses.
     fn caller_pane(&self, verb: &str) -> Result<&PaneInfo, String> {
+        if let Some(why) = self.claude_daemon_why(&format!(
+            "{verb} answers only for the pane it is called from."
+        )) {
+            return Err(why);
+        }
         let Some(caller) = &self.caller else {
             return Err(format!(
                 "this connection did not say who is calling, and {verb} answers \
@@ -1380,6 +1424,7 @@ impl Snapshot {
             caller: None,
             peer_in_pane: false,
             peer_over_ssh: None,
+            peer_under_claude_daemon: false,
             far_door_local: false,
             engineering: vec![],
             coordination: None,
@@ -1544,6 +1589,12 @@ pub enum AskCall {
     Team {
         caller_pane: u64,
         spec: crate::team::Spec,
+    },
+    /// The agent that started a team closes its members that are at rest
+    /// (see `team::may_close`). `name` picks one of its teams; none means all.
+    CloseTeam {
+        caller_pane: u64,
+        name: Option<String>,
     },
 }
 
@@ -2492,6 +2543,7 @@ fn tool_defs() -> Value {
     // literal is already as deep as the macro that reads it will go.
     if let Some(list) = defs.as_array_mut() {
         list.push(start_team_def());
+        list.push(close_team_def());
         for tool in list {
             if let Some(description) = tool["description"].as_str() {
                 tool["description"] = json!(format!("{description} Refusals include a stable structuredContent.code and an English explanation."));
@@ -2505,7 +2557,7 @@ fn tool_defs() -> Value {
 fn start_team_def() -> Value {
     json!({
         "name": "start_team",
-        "description": "Start a team of your own: open a new tab and start up to four other agents in it, each a real terminal pane your person can watch, with the program, model, effort and first prompt you name. You are seated on the Threshing Floor if you were not, each agent you start is seated in a new org named after the team, and you get a line to each (prompt by default), so you can then use prompt_agent, ask_agent and prompt_status on them. ONLY when your person has switched on High trust agentic for this window (Settings, Sharing & access) AND promoted your pane to orchestrator on the Threshing Floor; otherwise this refuses and says which is missing, and you should ask your person. An agent started this way is not an orchestrator and cannot start a team unless a person promotes it. The team starts within a second or two of this answer; read list_panes for each agent's `agent` id before you prompt it.",
+        "description": "Start a team of your own: open a new tab and start up to four other agents in it, each a real terminal pane your person can watch, with the program, model, effort and first prompt you name. You are seated on the Threshing Floor if you were not, each agent you start is seated in a new org named after the team, and you get a line to each (prompt by default), so you can then use prompt_agent, ask_agent and prompt_status on them. ONLY when your person has switched on High trust agentic for this window (Settings, Sharing & access) AND promoted your pane to orchestrator on the Threshing Floor; otherwise this refuses and says which is missing, and you should ask your person. An agent started this way is not an orchestrator and cannot start a team unless a person promotes it. The team starts within a second or two of this answer; read list_panes for each agent's `agent` id before you prompt it. When the team's work is done, close_team closes its agents that are at rest and frees their places.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -2534,6 +2586,21 @@ fn start_team_def() -> Value {
                 }
             },
             "required": ["name", "agents"],
+            "additionalProperties": false
+        }
+    })
+}
+
+/// `close_team`'s definition (issue 1578).
+fn close_team_def() -> Value {
+    json!({
+        "name": "close_team",
+        "description": "Close the agents a team of yours started, once each is at rest: idle at its own prompt, asleep or resting, or back at its shell because its agent ended. Each closed pane goes to the trash, where your person can bring it back, and stops counting toward the window's limit on agents that agents started, so you can start another team. A member that is working, waiting on its person, typed in by its person in the last minute, or still being prompted stays open, and the answer says which and why; call again once they are at rest. Only the orchestrator that started a team may close it, along its lines, with High trust agentic on. Panes that are not your team's are never closed.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "name": { "type": "string", "description": "The team to close, by the name you gave start_team. Omit to close every team you started." }
+            },
             "additionalProperties": false
         }
     })
@@ -2594,6 +2661,7 @@ where
         "ask_answer" => ask_answer(&args, snap, ask),
         "prompt_agent" => prompt_agent(&args, snap, ask),
         "start_team" => start_team(&args, snap, ask),
+        "close_team" => close_team(&args, snap, ask),
         "prompt_status" => prompt_status(&args, snap, ask),
         "present_surface" => present_surface(&args, snap, apply),
         "surface_catalogue" => surface_catalogue(),
@@ -2661,6 +2729,9 @@ fn provenance(tool: &str) -> Option<Provenance> {
         "prompt_agent" => Own,
         // What was asked for, as the window took it: the caller's own words.
         "start_team" => Own,
+        // Names the window built from the left bar and the roles the team
+        // was given; no program's title.
+        "close_team" => Own,
         // Numbers and rungs the window computed. The org's name is the
         // person's, typed on the Floor; no program or agent writes one.
         "whoami" => Outside(&["name.place", "name.header", "name.said"]),
@@ -2970,6 +3041,11 @@ fn floor_position(snap: &Snapshot) -> Value {
         );
     }
     let Some(me) = snap.caller_info() else {
+        if let Some(why) = snap.claude_daemon_why(
+            "floor_position and whoami answer only for an agent running in a pane of this window.",
+        ) {
+            return tool_err("caller_unverified", &why);
+        }
         return tool_err(
             "caller_unverified",
             "Terminal Delight could not tell which of its panes you are, so it cannot say \
@@ -3159,6 +3235,11 @@ fn list_panes(snap: &Snapshot, args: &Value) -> Value {
         }
     };
     if filters.mine && snap.caller_info().is_none() {
+        if let Some(why) =
+            snap.claude_daemon_why("list_panes mine requires a verified caller pane.")
+        {
+            return tool_err("caller_unverified", &why);
+        }
         return tool_err(
             "caller_unverified",
             "list_panes mine requires a verified caller pane",
@@ -3675,6 +3756,46 @@ where
         Err(why) => return tool_err("team_unavailable", &why),
     };
     match ask(&AskCall::Team { caller_pane, spec }) {
+        AskReply::Said(value) => value,
+        AskReply::Refused(r) => floor_refusal(r),
+        _ => tool_err(
+            "window_unavailable",
+            "this window has no Threshing Floor to answer from",
+        ),
+    }
+}
+
+/// `close_team`: the agent that started a team closes its members that are
+/// at rest. The window decides (`Workspace::team_close`); this reads the
+/// request and says what the window said.
+fn close_team<A>(args: &Value, snap: &Snapshot, ask: &A) -> Value
+where
+    A: Fn(&AskCall) -> AskReply,
+{
+    if !snap.config.enabled {
+        return tool_err("mcp_disabled", "MCP exposure is disabled.");
+    }
+    let me = match snap.caller_pane("close_team") {
+        Ok(p) => p,
+        Err(why) => return tool_err("caller_unverified", &why),
+    };
+    let Some(caller_pane) = me.pane_id else {
+        return tool_err(
+            "caller_unseated",
+            "the pane you are calling from has no host pane id, so it has no seat",
+        );
+    };
+    let name = match args.get("name") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(s)) if !s.trim().is_empty() => Some(s.trim().to_string()),
+        Some(_) => {
+            return tool_err(
+                "invalid_arguments",
+                "`name` is the name of one of your teams, as a non-empty string; omit it to close them all.",
+            )
+        }
+    };
+    match ask(&AskCall::CloseTeam { caller_pane, name }) {
         AskReply::Said(value) => value,
         AskReply::Refused(r) => floor_refusal(r),
         _ => tool_err(
@@ -4976,6 +5097,7 @@ pub(crate) fn snapshot_for(line: &str) -> Option<SnapshotFor> {
             | "grep"
             | "surface_catalogue"
             | "start_team"
+            | "close_team"
             | "prompt_status"
             | "ask_answer",
         ) if args.get("agent").is_none() => SnapshotFor::Identity,
@@ -5826,6 +5948,7 @@ mod tests {
             // Tests of the far door's other rules reach them as a call from
             // over ssh would; its origin rule has a test of its own.
             peer_over_ssh: Some(true),
+            peer_under_claude_daemon: false,
             far_door_local: false,
             engineering: vec![],
             coordination: None,
@@ -6831,7 +6954,8 @@ mod tests {
                 AskCall::Prompt(_)
                 | AskCall::PromptStatus { .. }
                 | AskCall::Far(_)
-                | AskCall::Team { .. } => {
+                | AskCall::Team { .. }
+                | AskCall::CloseTeam { .. } => {
                     panic!("an ask, not a prompt: {call:?}")
                 }
             };
@@ -8286,6 +8410,66 @@ mod tests {
         });
         let e = text_of(&call(&stranger, "leave_note", json!({ "text": "x" })));
         assert!(e.contains("pane 77"), "{e}");
+    }
+
+    /// A Claude session claude-daemon moved out of its pane (issue 1542) is
+    /// told that, by every pane-scoped verb, in place of "did not say who is
+    /// calling". Both shapes the relay can send are covered: the bare form
+    /// (no caller at all, which is what a relay under `bg-pty-host` sends)
+    /// and a located caller with no pane. The refusal stays a refusal: the
+    /// mark changes the words, never what is allowed.
+    #[test]
+    fn a_session_under_claude_daemon_is_told_it_is_not_in_a_pane() {
+        let mut p = agent_pane(100, true);
+        p.pane_id = Some(9);
+        let under_daemon = |caller: Option<Caller>| {
+            let mut s = snap_writable(vec![p.clone()]);
+            s.caller = caller;
+            s.peer_under_claude_daemon = true;
+            s
+        };
+        for caller in [
+            None,
+            Some(Caller {
+                session: "tdclip".into(),
+                pane: None,
+            }),
+        ] {
+            let s = under_daemon(caller);
+            for (verb, args) in [
+                ("start_team", json!({ "name": "t", "agents": [] })),
+                ("whoami", json!({})),
+                ("floor_position", json!({})),
+                ("open_document", json!({ "path": "/tmp/x.md" })),
+                ("leave_note", json!({ "text": "x" })),
+                ("declare_deliverable", json!({ "path": "/tmp/x.md" })),
+                ("list_panes", json!({ "mine": true })),
+            ] {
+                let result = call(&s, verb, args);
+                assert_eq!(result["isError"], true, "{verb} was allowed: {result}");
+                let e = text_of(&result);
+                assert!(
+                    e.contains("this session runs under claude-daemon, not in a pane"),
+                    "{verb}: {e}"
+                );
+                assert!(e.contains("bg-pty-host"), "{verb}: {e}");
+                assert!(e.contains("foreground of its pane"), "{verb}: {e}");
+                assert!(!e.contains("did not say who is calling"), "{verb}: {e}");
+            }
+        }
+        // A verb that takes a pid still says it can take one.
+        let e = text_of(&call(
+            &under_daemon(None),
+            "leave_note",
+            json!({ "text": "x" }),
+        ));
+        assert!(e.contains("pass a pid from list_panes"), "{e}");
+
+        // Without the mark, the old sentences stand.
+        let anon = snap_writable(vec![p.clone()]);
+        let e = text_of(&call(&anon, "leave_note", json!({ "text": "x" })));
+        assert!(e.contains("did not say who is calling"), "{e}");
+        assert!(!e.contains("claude-daemon"), "{e}");
     }
 
     /// A pane with no host id reports `null` rather than dropping the key.
@@ -10010,13 +10194,14 @@ mod tests {
             "coordination_cluster",
             "coordination_changes",
         ];
-        const WRITES: [&str; 9] = [
+        const WRITES: [&str; 10] = [
             "set_pane_config",
             "leave_note",
             "declare_deliverable",
             "ask_agent",
             "prompt_agent",
             "start_team",
+            "close_team",
             "request_access",
             "present_surface",
             "open_document",
