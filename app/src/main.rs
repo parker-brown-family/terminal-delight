@@ -3481,6 +3481,117 @@ fn save_watch_step(unsaved: usize, strikes: u32) -> (SaveWatch, u32) {
     }
 }
 
+/// How many save-watch ticks a slow save waits for the session file to agree
+/// before the log says it was given up. About a minute and a half at
+/// [`SAVE_WATCH_SECS`]; the save watch goes on saving and warning after that.
+const SLOW_SAVE_TICKS: u32 = 3;
+
+/// A save the session host did not answer in time, kept until the session
+/// file says what became of it (issue 1579).
+///
+/// Not sent again on the spot. A timeout means the request went out and the
+/// answer was late: the host answers a connection's requests in order
+/// (`host::control_loop`), so it already has this layout queued and writes it
+/// when it gets there. Sending it again would queue the same layout twice
+/// and hold the window another exchange budget, in the very minute the host
+/// is too busy to answer. The retry, when one is needed, is the save watch's:
+/// it compares the file with the window every tick and saves again while they
+/// disagree. This records the episode so the log can say once how it ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct SlowSave {
+    /// When the first unanswered save was asked for.
+    asked: std::time::SystemTime,
+    /// Saves asked for since then, that one included.
+    saves: u32,
+    /// Save-watch ticks on which the file has disagreed since.
+    ticks: u32,
+}
+
+/// Whether a failed exchange was the host being slow rather than saying no or
+/// being gone: the answer did not come within the budget. A socket read
+/// timeout on Linux is EAGAIN (`os error 11`), which std calls `WouldBlock`.
+fn host_was_slow(err: &std::io::Error) -> bool {
+    matches!(
+        err.kind(),
+        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+    )
+}
+
+/// The slow-save episode after one save is asked for: a save during an episode
+/// counts toward it, and a slow answer outside one starts one.
+fn slow_save_asked(
+    slow: Option<SlowSave>,
+    was_slow: bool,
+    now: std::time::SystemTime,
+) -> Option<SlowSave> {
+    match slow {
+        Some(s) => Some(SlowSave {
+            saves: s.saves.saturating_add(1),
+            ..s
+        }),
+        None if was_slow => Some(SlowSave {
+            asked: now,
+            saves: 1,
+            ticks: 0,
+        }),
+        None => None,
+    }
+}
+
+/// The line for a save the host answered with an error. Said at once: unlike a
+/// slow answer, nothing more is coming.
+fn save_refused_line(err: &std::io::Error, now: std::time::SystemTime) -> String {
+    format!(
+        "terminal-delight: {} the session host would not save: {err}",
+        diag::log_time(now)
+    )
+}
+
+/// What one save-watch tick makes of a slow save: the episode carried on, or
+/// ended with the one line the log gets for it.
+///
+/// `unsaved` is how many of this window's panes the session file misses or
+/// misfiles; `blocked` is why this window will not save at all, if it will not.
+fn slow_save_tick(
+    slow: SlowSave,
+    unsaved: usize,
+    blocked: Option<&str>,
+    now: std::time::SystemTime,
+) -> Result<SlowSave, String> {
+    let at = diag::log_time(now);
+    let asked = diag::log_time(slow.asked);
+    let saves = format!(
+        "{} save{}",
+        slow.saves,
+        if slow.saves == 1 { "" } else { "s" }
+    );
+    if unsaved == 0 {
+        return Err(format!(
+            "terminal-delight: {at} slow save went through: the session host did not answer \
+             a save asked at {asked} in time, and the session file now holds every pane \
+             where this window has it, after {saves} in all"
+        ));
+    }
+    if let Some(reason) = blocked {
+        return Err(format!(
+            "terminal-delight: {at} slow save given up: the session host did not answer \
+             a save asked at {asked} in time, and {reason}; the session file misses \
+             {unsaved} pane{} after {saves}",
+            if unsaved == 1 { "" } else { "s" }
+        ));
+    }
+    let ticks = slow.ticks.saturating_add(1);
+    if ticks >= SLOW_SAVE_TICKS {
+        return Err(format!(
+            "terminal-delight: {at} slow save given up: the session host did not answer \
+             a save asked at {asked} in time, and the session file still misses {unsaved} \
+             pane{} after {saves} and {ticks} checks; the save watch keeps saving",
+            if unsaved == 1 { "" } else { "s" }
+        ));
+    }
+    Ok(SlowSave { ticks, ..slow })
+}
+
 fn is_catastrophic_shrink(
     old_leaves: usize,
     old_tabs: usize,
@@ -5639,6 +5750,9 @@ struct Workspace {
     /// resurrect them via the 🪦 dead-agents tool). Cleared by any real user
     /// save (which supersedes the staleness with intent).
     degraded: std::cell::Cell<bool>,
+    /// A save the session host has not answered in time, until the session
+    /// file says what became of it (`SlowSave`, issue 1579).
+    slow_save: std::cell::Cell<Option<SlowSave>>,
 }
 
 fn make_pane(window: &mut Window, cx: &mut Context<Workspace>) -> Entity<TerminalView> {
@@ -7319,6 +7433,7 @@ impl Workspace {
             next_ghost_id: 0,
             permit_shrink: std::cell::Cell::new(false),
             degraded: std::cell::Cell::new(false),
+            slow_save: std::cell::Cell::new(None),
         };
         // The collectors' cached JSON, off disk, before the first frame. Small
         // files that are already written; the numbers in them may be old, which
@@ -8075,6 +8190,16 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let why = self.save_blocked();
+        // Before this tick's own save, so a resave counts toward the episode.
+        if let Some(slow) = self.slow_save.get() {
+            match slow_save_tick(slow, unsaved.len(), why, std::time::SystemTime::now()) {
+                Ok(next) => self.slow_save.set(Some(next)),
+                Err(line) => {
+                    eprintln!("{line}");
+                    self.slow_save.set(None);
+                }
+            }
+        }
         match step {
             SaveWatch::Fine => {}
             SaveWatch::Resave => {
@@ -9610,27 +9735,35 @@ impl Workspace {
             // turns overwriting each other. Measured before it was believed: a
             // window and a host both writing left the window's tab rename gone
             // thirty seconds later.
-            Some(ctx) => match ctx.link.save(LAYOUT_SCHEMA, body, allow_shrink) {
-                Ok(hostproto::Persisted::RefusedShrink {
-                    had_leaves,
-                    had_tabs,
-                    offered_leaves,
-                    offered_tabs,
-                }) => {
-                    // Said out loud in the same words the local guard uses,
-                    // because it means the same thing: what you just did to
-                    // this session did not stick.
-                    eprintln!(
-                        "terminal-delight: REFUSED a session shrink \
+            Some(ctx) => {
+                let answer = ctx.link.save(LAYOUT_SCHEMA, body, allow_shrink);
+                let now = std::time::SystemTime::now();
+                let was_slow = answer.as_ref().is_err_and(host_was_slow);
+                self.slow_save
+                    .set(slow_save_asked(self.slow_save.get(), was_slow, now));
+                match answer {
+                    Ok(hostproto::Persisted::RefusedShrink {
+                        had_leaves,
+                        had_tabs,
+                        offered_leaves,
+                        offered_tabs,
+                    }) => {
+                        // Said out loud in the same words the local guard uses,
+                        // because it means the same thing: what you just did to
+                        // this session did not stick.
+                        eprintln!(
+                            "terminal-delight: REFUSED a session shrink \
                          ({had_leaves}->{offered_leaves} panes, {had_tabs}->{offered_tabs} tabs) \
                          — the session host kept what was on disk"
-                    );
+                        );
+                    }
+                    Ok(hostproto::Persisted::Written { .. }) => {}
+                    // Slow, not refused: the host has the layout queued, and the
+                    // save watch says once what became of it (`slow_save_tick`).
+                    Err(_) if was_slow => {}
+                    Err(err) => eprintln!("{}", save_refused_line(&err, now)),
                 }
-                Ok(hostproto::Persisted::Written { .. }) => {}
-                Err(err) => {
-                    eprintln!("terminal-delight: the session host would not save: {err}");
-                }
-            },
+            }
             None => {
                 persist_primary_state(&body, self.pane_count(), self.tabs.len(), allow_shrink);
             }
@@ -53065,6 +53198,156 @@ cwd = "/z"
         // Drift that one resave repairs never reaches the person.
         let (first, n) = save_watch_step(3, 0);
         assert_eq!((first, save_watch_step(0, n).0), (Resave, Fine));
+    }
+
+    /// What `save` does with one answer from the host, as far as the log and
+    /// the slow-save episode go: the same two calls, in the same order.
+    fn answer_a_save(
+        slow: &mut Option<SlowSave>,
+        log: &mut Vec<String>,
+        answer: Result<(), std::io::Error>,
+        now: std::time::SystemTime,
+    ) {
+        let was_slow = answer.as_ref().is_err_and(host_was_slow);
+        *slow = slow_save_asked(*slow, was_slow, now);
+        if let Err(err) = answer {
+            if !was_slow {
+                log.push(save_refused_line(&err, now));
+            }
+        }
+    }
+
+    /// A real timed-out read on a Unix socket, the way the window's link to
+    /// the host fails when the host is too busy to answer in time.
+    fn a_real_timeout() -> std::io::Error {
+        use std::io::BufRead;
+        let (window, _host) = std::os::unix::net::UnixStream::pair().expect("socket pair");
+        window
+            .set_read_timeout(Some(Duration::from_millis(20)))
+            .expect("timeout");
+        let mut line = String::new();
+        std::io::BufReader::new(window)
+            .read_line(&mut line)
+            .expect_err("nobody answered, so the read must time out")
+    }
+
+    #[test]
+    fn a_slow_save_is_logged_once_with_its_times_and_that_it_went_through() {
+        // Issue 1579: 153 lines of "the session host would not save:
+        // Resource temporarily unavailable (os error 11)" in one day, with no
+        // time and nothing to say whether the layout ever reached the file.
+        let timeout = a_real_timeout();
+        assert!(
+            host_was_slow(&timeout),
+            "the error the busy host produces ({timeout}) must read as slow, not as a refusal"
+        );
+        let asked = std::time::UNIX_EPOCH + Duration::from_secs(1_765_746_207);
+        let checked = asked + Duration::from_secs(23);
+        let (mut slow, mut log) = (None, vec![]);
+
+        // The host does not answer in time. Nothing is logged yet, and nothing
+        // is sent again: the host has this layout queued.
+        answer_a_save(&mut slow, &mut log, Err(timeout), asked);
+        assert!(log.is_empty(), "a slow answer is not an outcome: {log:?}");
+        assert_eq!(slow.map(|s| s.saves), Some(1), "one save, not resent");
+
+        // The next save-watch tick finds the file holding every pane.
+        match slow_save_tick(slow.unwrap(), 0, None, checked) {
+            Err(line) => log.push(line),
+            Ok(s) => panic!("the file agrees, so the episode must end: {s:?}"),
+        }
+        assert_eq!(log.len(), 1, "one line per episode: {log:?}");
+        let line = &log[0];
+        assert!(line.contains("slow save went through"), "{line}");
+        assert!(
+            line.starts_with(&format!("terminal-delight: {} ", diag::log_time(checked))),
+            "the line carries when it was written: {line}"
+        );
+        assert!(
+            line.contains(&format!("asked at {}", diag::log_time(asked))),
+            "and when the slow save was asked for: {line}"
+        );
+        assert!(line.contains("after 1 save in all"), "{line}");
+    }
+
+    #[test]
+    fn a_slow_save_the_file_never_agrees_with_is_given_up_once() {
+        let asked = std::time::UNIX_EPOCH + Duration::from_secs(1_765_746_207);
+        let tick = |n: u64| asked + Duration::from_secs(30 * n);
+        let (mut slow, mut log) = (None, vec![]);
+        answer_a_save(&mut slow, &mut log, Err(a_real_timeout()), asked);
+        // Each tick the file still misses two panes, and the save watch's
+        // resave is slow too.
+        for n in 1..=SLOW_SAVE_TICKS as u64 {
+            match slow_save_tick(slow.unwrap(), 2, None, tick(n)) {
+                Ok(next) => slow = Some(next),
+                Err(line) => {
+                    log.push(line);
+                    slow = None;
+                    break;
+                }
+            }
+            answer_a_save(&mut slow, &mut log, Err(a_real_timeout()), tick(n));
+        }
+        assert_eq!(log.len(), 1, "{log:?}");
+        assert!(slow.is_none(), "the episode is over once it is logged");
+        let line = &log[0];
+        assert!(line.contains("slow save given up"), "{line}");
+        assert!(
+            line.contains("misses 2 panes after 3 saves and 3 checks"),
+            "the line says what was retried: {line}"
+        );
+
+        // A window that has lost its host gives up at once, and says why.
+        let lost = slow_save_tick(
+            slow_save_asked(None, true, asked).unwrap(),
+            1,
+            Some("this window has lost its session host"),
+            tick(1),
+        );
+        let line = lost.expect_err("nothing more can land");
+        assert!(line.contains("slow save given up"), "{line}");
+        assert!(
+            line.contains("this window has lost its session host"),
+            "{line}"
+        );
+    }
+
+    #[test]
+    fn a_refused_save_is_logged_at_once_with_its_time() {
+        let now = std::time::UNIX_EPOCH + Duration::from_secs(1_765_746_207);
+        let (mut slow, mut log) = (None, vec![]);
+        let refused = std::io::Error::other("session host refused: schema 99");
+        answer_a_save(&mut slow, &mut log, Err(refused), now);
+        assert_eq!(slow, None, "a refusal is an answer, not a slow one");
+        assert_eq!(
+            log,
+            vec![format!(
+                "terminal-delight: {} the session host would not save: \
+                 session host refused: schema 99",
+                diag::log_time(now)
+            )]
+        );
+        // And a save that lands quietly ends nothing and starts nothing.
+        answer_a_save(&mut slow, &mut log, Ok(()), now);
+        assert_eq!((slow, log.len()), (None, 1));
+    }
+
+    #[test]
+    fn the_window_saves_and_watches_through_the_slow_save_episode() {
+        let save = live_fn("fn save(");
+        assert!(
+            save.contains("slow_save_asked(") && save.contains("save_refused_line("),
+            "save must record a slow answer and time a refusal"
+        );
+        assert!(
+            !save.contains("eprintln!(\"terminal-delight: the session host would not save"),
+            "the untimed line is back"
+        );
+        assert!(
+            live_fn("fn act_on_save_watch(").contains("slow_save_tick("),
+            "without the watch, a slow save's outcome is never logged"
+        );
     }
 
     #[test]
