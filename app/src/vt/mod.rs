@@ -26,6 +26,10 @@ use std::time::Instant;
 mod types;
 pub use types::*;
 
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "slice 2 of issue 388 is the first caller")
+)]
 pub mod handover;
 pub mod pty;
 pub mod pump;

@@ -64,7 +64,7 @@ pub enum Msg {
     /// Stop reading and give the terminal back without ending its program:
     /// the first step of handing it to another reader, in this process or
     /// another (issue 388). The reply is `None` for a source that cannot be
-    /// handed over, which is then closed as on [`Msg::Close`].
+    /// handed over, which the loop goes on reading.
     Release(Sender<Option<Released>>),
 }
 
@@ -132,8 +132,15 @@ impl Notifier {
     /// to lose the terminal: a loop that answered after the caller stopped
     /// listening would hand the terminal to nobody. The loop answers on its
     /// next turn, and a loop that has ended drops the request, which ends the
-    /// wait. `None` when the loop has ended, or its source could not be handed
+    /// wait. So never call this holding the terminal's lock, which the loop
+    /// may need to finish its turn, nor twice for one loop: a second request
+    /// waits in [`Released::later`] until whoever has the terminal drops it.
+    /// `None` when the loop has ended, or its source could not be handed
     /// over, in which case the loop goes on reading as if never asked.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "slice 2 of issue 388 is the first caller")
+    )]
     pub fn release(&self) -> Option<Released> {
         let (tx, rx) = mpsc::channel();
         if !self.send(Msg::Release(tx)) {
@@ -180,12 +187,18 @@ pub trait Source: Send {
         None
     }
 
-    /// Give up the terminal without ending its program, leaving this source
-    /// empty so that dropping it does nothing to the program. `None` for a
-    /// source with no terminal of its own to give, such as a replica.
-    fn hand_over(&mut self) -> Option<Handover> {
+    /// Copies of what another reader needs to take this terminal, with this
+    /// source left whole: it still owns the terminal until [`Source::let_go`].
+    /// `None` for a source with no terminal of its own to give, such as a
+    /// replica, or when a copy could not be made.
+    fn hand_over(&self) -> Option<Handover> {
         None
     }
+
+    /// Another reader has what [`Source::hand_over`] gave: give up the
+    /// terminal, so that dropping this source does nothing to the program. A
+    /// source whose drop ends its program must override this.
+    fn let_go(&mut self) {}
 }
 
 /// Start a terminal's loop on its own thread.
@@ -313,21 +326,24 @@ impl Pump {
                         closing = Some(reply);
                         break 'turn;
                     }
-                    Ok(Msg::Release(reply)) => match self.release() {
-                        Some(released) => match reply.send(Some(released)) {
-                            Ok(()) => return,
-                            // Nobody took it. The terminal is still this
-                            // loop's to read rather than nobody's to close.
-                            Err(mpsc::SendError(back)) => {
-                                if let Some(back) = back {
-                                    self.take_back(back);
-                                }
+                    Ok(Msg::Release(reply)) => {
+                        let offer = self.offer();
+                        let offered = offer.is_some();
+                        match reply.send(offer) {
+                            Ok(()) if offered => {
+                                // Out of the poller before the descriptors
+                                // close: the terminal stays open elsewhere, so
+                                // closing them would not take them out.
+                                self.unwatch();
+                                self.source.let_go();
+                                return;
                             }
-                        },
-                        None => {
-                            let _ = reply.send(None);
+                            // Nobody took it. The copies close with the offer
+                            // and the terminal is still this loop's to read.
+                            Err(mpsc::SendError(Some(back))) => self.rx = back.later,
+                            Ok(()) | Err(mpsc::SendError(None)) => {}
                         }
-                    },
+                    }
                     Err(TryRecvError::Empty) | Err(TryRecvError::Disconnected) => break,
                 }
             }
@@ -381,89 +397,44 @@ impl Pump {
             self.write();
             self.update_interest();
         }
-        let _ = self.poller.delete(self.source.fd());
-        if let Some(child) = self.source.child_fd() {
-            let _ = self.poller.delete(child);
-        }
+        self.unwatch();
         let report = self.source.close();
         if let Some(reply) = closing {
             let _ = reply.send(report);
         }
     }
 
-    /// Let the terminal go at this turn boundary, or keep it exactly as it was
-    /// when it cannot be handed over.
-    ///
-    /// The source leaves the poller first, so nothing is read after this.
-    /// Input queued for the program goes with the terminal, and so does this
-    /// loop's channel: anything a notifier sends from now on lands there for
-    /// whoever took the terminal, rather than being dropped with the loop.
-    fn release(&mut self) -> Option<Released> {
+    /// Take the source, and its child if it has one, out of the poller.
+    fn unwatch(&self) {
         let _ = self.poller.delete(self.source.fd());
         if let Some(child) = self.source.child_fd() {
             let _ = self.poller.delete(child);
         }
-        let Some(handover) = self.source.hand_over() else {
-            self.register();
-            return None;
-        };
-        let pending_input: Vec<u8> = self
+    }
+
+    /// What a release hands over: copies of the terminal's descriptors, the
+    /// input not yet written, and this loop's channel. `None` when the source
+    /// cannot be handed over.
+    ///
+    /// Nothing here changes what the loop holds but the channel. The source
+    /// stays whole and watched until somebody has the offer, so an offer that
+    /// is refused or never received needs nothing rebuilt.
+    fn offer(&mut self) -> Option<Released> {
+        let handover = self.source.hand_over()?;
+        let pending_input = self
             .queue
-            .drain(..)
-            .flat_map(|w| w.bytes[w.written..].to_vec())
+            .iter()
+            .flat_map(|w| &w.bytes[w.written..])
+            .copied()
             .collect();
+        // Anything a notifier sends from now on lands with whoever takes the
+        // terminal, rather than being dropped with the loop.
         let later = std::mem::replace(&mut self.rx, mpsc::channel().1);
         Some(Released {
             handover,
             pending_input,
             later,
         })
-    }
-
-    /// A release nobody received: read the terminal again, as an adopted one,
-    /// with this loop's own core and channel, and the input it was holding.
-    fn take_back(&mut self, back: Released) {
-        let Released {
-            handover,
-            pending_input,
-            later,
-        } = back;
-        self.rx = later;
-        match super::pty::AdoptedPty::adopt(handover) {
-            Ok(source) => {
-                self.source = Box::new(source);
-                if !pending_input.is_empty() {
-                    self.queue.push_back(Writing {
-                        bytes: pending_input.into(),
-                        written: 0,
-                    });
-                }
-                self.reading = true;
-                self.wants_write = false;
-                self.register();
-            }
-            Err(err) => eprintln!("td: a released terminal nobody took could not be read again: {err}"),
-        }
-    }
-
-    /// Watch the source, and its child if it has one, again.
-    fn register(&mut self) {
-        // Safety: as in `spawn`, the pump owns both descriptors and deletes
-        // them from the poller before it drops them.
-        unsafe {
-            let _ = self.poller.add_with_mode(
-                self.source.fd().as_raw_fd(),
-                Interest::readable(SOURCE),
-                PollMode::Level,
-            );
-            if let Some(child) = self.source.child_fd() {
-                let _ = self.poller.add_with_mode(
-                    child.as_raw_fd(),
-                    Interest::readable(CHILD),
-                    PollMode::Level,
-                );
-            }
-        }
     }
 
     /// Read and parse until the source would block, closes, or `budget`

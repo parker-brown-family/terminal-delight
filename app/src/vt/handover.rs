@@ -12,11 +12,12 @@
 //! is told to release its terminal. The pane table, the grid and the process
 //! that takes over are later slices.
 
-use std::io::{self, IoSlice, IoSliceMut, Read, Write};
+use std::io::{self, IoSlice, IoSliceMut, Read};
 use std::mem::MaybeUninit;
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::os::unix::net::UnixStream;
 
+use rustix::io::retry_on_intr;
 use rustix::net::{
     recvmsg, sendmsg, RecvAncillaryBuffer, RecvAncillaryMessage, RecvFlags, ReturnFlags,
     SendAncillaryBuffer, SendAncillaryMessage, SendFlags,
@@ -67,6 +68,10 @@ pub const MAX_FDS: usize = 253;
 
 /// Send `payload` with `fds` attached, as one message: a four-byte length,
 /// then the payload. The descriptors travel with the first byte.
+///
+/// The caller keeps its own copies whatever happens here, so a receiver that
+/// dies halfway costs an error and no terminal. This waits for a receiver that
+/// has stopped reading unless `stream` has a write timeout.
 pub fn send(stream: &UnixStream, payload: &[u8], fds: &[BorrowedFd<'_>]) -> io::Result<()> {
     if payload.len() > MAX_MESSAGE {
         return Err(io::Error::new(
@@ -88,20 +93,28 @@ pub fn send(stream: &UnixStream, payload: &[u8], fds: &[BorrowedFd<'_>]) -> io::
             "the descriptors did not fit their control buffer",
         ));
     }
-    let sent = sendmsg(
-        stream.as_fd(),
-        &[IoSlice::new(&len), IoSlice::new(payload)],
-        &mut control,
-        SendFlags::NOSIGNAL,
-    )?;
+    let mut sent = retry_on_intr(|| {
+        sendmsg(
+            stream.as_fd(),
+            &[IoSlice::new(&len), IoSlice::new(payload)],
+            &mut control,
+            SendFlags::NOSIGNAL,
+        )
+    })?;
     if sent == 0 {
         return Err(io::ErrorKind::WriteZero.into());
     }
     // The descriptors went with the first byte. Anything the kernel did not
-    // take in that call follows as plain bytes.
+    // take in that call follows as plain bytes, still without the signal that
+    // would end a process whose receiver has gone.
     let whole: Vec<u8> = len.iter().chain(payload).copied().collect();
-    let mut stream = stream;
-    stream.write_all(&whole[sent..])
+    while sent < whole.len() {
+        match retry_on_intr(|| rustix::net::send(stream, &whole[sent..], SendFlags::NOSIGNAL))? {
+            0 => return Err(io::ErrorKind::WriteZero.into()),
+            n => sent += n,
+        }
+    }
+    Ok(())
 }
 
 /// Receive one message sent by [`send`]: its payload and every descriptor that
@@ -119,12 +132,14 @@ pub fn recv(stream: &UnixStream) -> io::Result<(Vec<u8>, Vec<OwnedFd>)> {
     let mut first = [0u8; 4];
     let mut space = vec![MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(MAX_FDS))];
     let mut control = RecvAncillaryBuffer::new(&mut space);
-    let got = recvmsg(
-        stream.as_fd(),
-        &mut [IoSliceMut::new(&mut first)],
-        &mut control,
-        RecvFlags::CMSG_CLOEXEC,
-    )?;
+    let got = retry_on_intr(|| {
+        recvmsg(
+            stream.as_fd(),
+            &mut [IoSliceMut::new(&mut first)],
+            &mut control,
+            RecvFlags::CMSG_CLOEXEC,
+        )
+    })?;
     let mut fds = Vec::new();
     for message in control.drain() {
         if let RecvAncillaryMessage::ScmRights(received) = message {
@@ -158,6 +173,7 @@ pub fn recv(stream: &UnixStream) -> io::Result<(Vec<u8>, Vec<OwnedFd>)> {
 mod tests {
     use super::*;
     use std::os::fd::AsRawFd;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
     use std::sync::{Arc, Mutex};
     use std::time::{Duration, Instant};
 
@@ -203,31 +219,34 @@ mod tests {
 
     /// A reader on its own thread, as a host runs one per pane.
     fn read(source: Box<dyn Source>) -> (pump::Notifier, std::thread::JoinHandle<()>, Heard) {
+        read_telling(source, Arc::new(Silent))
+    }
+
+    fn read_telling(
+        source: Box<dyn Source>,
+        listener: Arc<dyn Listener>,
+    ) -> (pump::Notifier, std::thread::JoinHandle<()>, Heard) {
         let heard = Heard::default();
         let term = vt::shared(vt::Term::new(
             TermSize::new(80, 24, 8, 16),
             Arc::new(Silent),
         ));
-        let (notifier, thread) =
-            pump::spawn(term, Arc::new(Silent), source, Some(Box::new(heard.clone())))
-                .expect("start a reader");
+        let (notifier, thread) = pump::spawn(term, listener, source, Some(Box::new(heard.clone())))
+            .expect("start a reader");
         (notifier, thread, heard)
     }
 
     /// A program that answers every line it is given, and says which process
     /// it is first, so a test can tell the same program from a new one.
     fn echoing_program() -> pty::PtySource {
+        program("printf 'pid:%s\\n' $$; while read l; do printf 'got:%s\\n' \"$l\"; done")
+    }
+
+    fn program(script: &str) -> pty::PtySource {
         let _fork = crate::testsync::forks_and_locks();
         pty::spawn(
             &Options {
-                shell: Some((
-                    "/bin/sh".into(),
-                    vec![
-                        "-c".into(),
-                        "printf 'pid:%s\\n' $$; while read l; do printf 'got:%s\\n' \"$l\"; done"
-                            .into(),
-                    ],
-                )),
+                shell: Some(("/bin/bash".into(), vec!["-c".into(), script.into()])),
                 ..Options::default()
             },
             SIZE,
@@ -319,24 +338,30 @@ mod tests {
 
     /// A program that never stops printing numbered lines, and answers any
     /// line it is given, so a test can see every byte across the move.
+    ///
+    /// Echo is off, because the terminal may put what it echoes in the middle
+    /// of a line being printed. The program asks whether a line is waiting
+    /// rather than reading with a timeout, because bash can lose the first
+    /// letter of a line that arrives as the timeout does.
     fn counting_program() -> pty::PtySource {
-        let _fork = crate::testsync::forks_and_locks();
-        pty::spawn(
-            &Options {
-                shell: Some((
-                    "/bin/bash".into(),
-                    vec![
-                        "-c".into(),
-                        "printf 'pid:%s\n' $$; i=0; while :; do i=$((i+1)); printf 'n%d\n' $i; \
-                         if read -t 0.001 l; then printf 'got:%s\n' \"$l\"; fi; done"
-                            .into(),
-                    ],
-                )),
-                ..Options::default()
-            },
-            SIZE,
+        program(
+            "stty -echo; printf 'pid:%s\\n' $$; i=0; while :; do i=$((i+1)); printf 'n%d\\n' $i; \
+             if read -t 0; then read l; printf 'got:%s\\n' \"$l\"; fi; done",
         )
-        .expect("start the program")
+    }
+
+    /// Everything a counting program said but its numbers, for a failure to
+    /// show.
+    fn besides_numbers(bytes: &[u8]) -> Vec<String> {
+        String::from_utf8_lossy(bytes)
+            .lines()
+            .filter(|line| {
+                !line
+                    .strip_prefix('n')
+                    .is_some_and(|n| n.parse::<u64>().is_ok())
+            })
+            .map(String::from)
+            .collect()
     }
 
     /// Every numbered line in `bytes`, in order.
@@ -346,6 +371,19 @@ mod tests {
             .map(|line| line.trim_end_matches('\r'))
             .filter_map(|line| line.strip_prefix('n')?.parse().ok())
             .collect()
+    }
+
+    /// Every line from the first is there once, in order.
+    fn assert_unbroken(bytes: &[u8]) {
+        let seen = numbers(bytes);
+        let broken = seen.iter().zip(1..).find(|(got, due)| **got != *due);
+        assert!(
+            broken.is_none(),
+            "a line was lost or repeated: got n{} where n{} was due, beside {:?}",
+            broken.unwrap().0,
+            broken.unwrap().1,
+            besides_numbers(bytes)
+        );
     }
 
     fn count(bytes: &[u8], needle: &str) -> usize {
@@ -364,7 +402,10 @@ mod tests {
         let program = counting_program();
         let pid = program.child().id();
         let (old, old_thread, old_heard) = read(Box::new(program));
-        assert!(old_heard.wait_for(&format!("pid:{pid}")), "the program never started");
+        assert!(
+            old_heard.wait_for(&format!("pid:{pid}")),
+            "the program never started"
+        );
         assert!(old_heard.wait_for("n50\r"), "the program is not printing");
 
         // Input on its way as the release is asked for: it either reaches the
@@ -415,27 +456,28 @@ mod tests {
         let carried_on = new_heard.wait_for(&format!("n{}\r", last_old + 200));
         let report = new.close();
         new_thread.join().expect("the new reader ends");
+        let ended = gone(pid);
         reap(pid);
 
         assert!(moved, "the program did not answer through its new reader");
         assert!(carried_on, "the program stopped printing after the move");
         let mut both = old_bytes;
         both.extend_from_slice(&new_heard.0.lock().unwrap());
-        let seen = numbers(&both);
-        let expected: Vec<u64> = (1..=seen.len() as u64).collect();
-        assert!(
-            seen == expected,
-            "a line was lost or repeated across the move (first break near n{})",
-            seen.iter()
-                .zip(&expected)
-                .find(|(a, b)| a != b)
-                .map_or(0, |(a, _)| *a)
+        assert_unbroken(&both);
+        assert_eq!(
+            count(&both, "got:one"),
+            1,
+            "the input sent at the move: {:?}",
+            besides_numbers(&both)
         );
-        assert_eq!(count(&both, "got:one"), 1, "the input sent at the move");
-        assert_eq!(count(&both, "pid:"), 1, "the program started again rather than moving");
+        assert_eq!(
+            count(&both, "pid:"),
+            1,
+            "the program started again rather than moving"
+        );
         let report = report.expect("closing the adopted terminal is acknowledged");
         assert!(report.hangup_sent, "{report:?}");
-        assert!(report.exit_observed, "{report:?}");
+        assert!(ended, "the program outlived the close: {report:?}");
     }
 
     /// A release nobody receives must not hand the terminal to nobody: the
@@ -455,7 +497,10 @@ mod tests {
         old_thread.join().unwrap();
         reap(pid);
         assert!(answered, "the terminal went nowhere when nobody took it");
-        assert!(report.is_some_and(|r| r.hangup_sent), "the reader no longer owned it");
+        assert!(
+            report.is_some_and(|r| r.hangup_sent),
+            "the reader no longer owned it"
+        );
     }
 
     /// A handover staged and then abandoned drops its adopted terminal unused.
@@ -468,9 +513,20 @@ mod tests {
         assert!(old_heard.wait_for(&format!("pid:{pid}")));
         let released = old.release().expect("released");
         old_thread.join().unwrap();
-        let Handover { master, pid: led, pidfd } = released.handover;
+        let Handover {
+            master,
+            pid: led,
+            pidfd,
+        } = released.handover;
         let kept = master.try_clone().expect("the old host keeps its copy");
-        drop(AdoptedPty::adopt(Handover { master, pid: led, pidfd }).expect("staged"));
+        drop(
+            AdoptedPty::adopt(Handover {
+                master,
+                pid: led,
+                pidfd,
+            })
+            .expect("staged"),
+        );
         std::thread::sleep(Duration::from_millis(100));
         let still_alive = alive(pid);
         drop(kept);
@@ -486,7 +542,10 @@ mod tests {
         let program = echoing_program();
         let pid = program.child().id();
         let (old, old_thread, old_heard) = read(Box::new(program));
-        assert!(old_heard.wait_for(&format!("pid:{pid}")), "the program never started");
+        assert!(
+            old_heard.wait_for(&format!("pid:{pid}")),
+            "the program never started"
+        );
         let report = old.close().expect("closing is acknowledged");
         old_thread.join().unwrap();
         assert!(report.exit_observed, "{report:?}");
@@ -511,7 +570,350 @@ mod tests {
             pid: std::process::id(),
             pidfd: None,
         });
-        assert!(wrong.is_err(), "fd {master_fd} was adopted for the wrong process");
+        assert!(
+            wrong.is_err(),
+            "fd {master_fd} was adopted for the wrong process"
+        );
         reap(pid);
+    }
+
+    /// Wait for a process to stop running, without reaping it.
+    fn gone(pid: u32) -> bool {
+        crate::testsync::soon(|| !alive(pid))
+    }
+
+    /// The receiver is a separate process and can die with the message half
+    /// read. The sender learns of it as an error, still holds the terminal,
+    /// and reads on from the byte where it stopped.
+    #[test]
+    fn a_receiver_that_dies_halfway_costs_the_program_nothing() {
+        let program = counting_program();
+        let pid = program.child().id();
+        let (old, old_thread, old_heard) = read(Box::new(program));
+        assert!(old_heard.wait_for("n50\r"), "the program is not printing");
+        let released = old.release().expect("released");
+        old_thread.join().unwrap();
+
+        let (to_new, from_old) = UnixStream::pair().unwrap();
+        let receiver = std::thread::spawn(move || {
+            let mut from_old = from_old;
+            from_old.read_exact(&mut [0u8; 4]).unwrap();
+        });
+        // More than a socket holds, so the sender is still sending when the
+        // receiver goes.
+        let manifest = vec![b'm'; MAX_MESSAGE];
+        let sent = send(&to_new, &manifest, &[released.handover.master.as_fd()]);
+        receiver.join().unwrap();
+
+        let resumed = AdoptedPty::adopt(released.handover).expect("still ours to read");
+        let (new, new_thread, new_heard) = read(Box::new(resumed));
+        new.notify(&b"on\n"[..]);
+        let answered = new_heard.wait_for("got:on");
+        new.close();
+        new_thread.join().unwrap();
+        reap(pid);
+        assert!(
+            sent.is_err(),
+            "a message nobody finished reading was reported sent"
+        );
+        let mut both = old_heard.0.lock().unwrap().clone();
+        both.extend_from_slice(&new_heard.0.lock().unwrap());
+        assert!(
+            answered,
+            "the program did not answer after its receiver died: {:?}",
+            besides_numbers(&both)
+        );
+        assert_unbroken(&both);
+    }
+
+    /// The sender can die halfway too. What it had sent by then is closed, not
+    /// kept: a copy nobody knows about would hold a terminal open for ever.
+    #[test]
+    fn a_message_cut_short_leaves_no_descriptor_behind() {
+        let (a, b) = UnixStream::pair().unwrap();
+        let (r, w) = std::io::pipe().unwrap();
+        let fds = [w.as_fd()];
+        let mut space = vec![MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(1))];
+        let mut control = SendAncillaryBuffer::new(&mut space);
+        assert!(control.push(SendAncillaryMessage::ScmRights(&fds)));
+        let promised = 100u32.to_le_bytes();
+        sendmsg(
+            &a,
+            &[IoSlice::new(&promised), IoSlice::new(b"cut")],
+            &mut control,
+            SendFlags::NOSIGNAL,
+        )
+        .unwrap();
+        drop(a);
+        assert_eq!(recv(&b).unwrap_err().kind(), io::ErrorKind::UnexpectedEof);
+        drop(w);
+        // The pipe reports a hangup only once every copy of its far end has
+        // closed. Waited for, because another test's fork may hold one briefly.
+        let closed = crate::testsync::soon(|| {
+            let mut poll = libc::pollfd {
+                fd: r.as_raw_fd(),
+                events: 0,
+                revents: 0,
+            };
+            unsafe { libc::poll(&mut poll, 1, 0) };
+            poll.revents & libc::POLLHUP != 0
+        });
+        assert!(closed, "the received descriptor was leaked");
+    }
+
+    /// A pseudoterminal that counts what the program's side accepted, says
+    /// when it would take no more, and can refuse to be handed over.
+    struct Watched {
+        pty: pty::PtySource,
+        refuses: bool,
+        written: Arc<AtomicUsize>,
+        full: Arc<AtomicBool>,
+    }
+    impl Source for Watched {
+        fn fd(&self) -> BorrowedFd<'_> {
+            self.pty.fd()
+        }
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            self.pty.read(buf)
+        }
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            let wrote = self.pty.write(buf);
+            match &wrote {
+                Ok(n) => {
+                    self.written.fetch_add(*n, SeqCst);
+                }
+                Err(err) if err.kind() == io::ErrorKind::WouldBlock => {
+                    self.full.store(true, SeqCst);
+                }
+                Err(_) => {}
+            }
+            wrote
+        }
+        fn resize(&mut self, size: WindowSize) -> io::Result<()> {
+            self.pty.resize(size)
+        }
+        fn child_fd(&self) -> Option<BorrowedFd<'_>> {
+            self.pty.child_fd()
+        }
+        fn close(&mut self) -> Option<pump::CloseReport> {
+            self.pty.close()
+        }
+        fn hand_over(&self) -> Option<Handover> {
+            if self.refuses {
+                return None;
+            }
+            self.pty.hand_over()
+        }
+        fn let_go(&mut self) {
+            self.pty.let_go();
+        }
+    }
+
+    /// A program sent more input than its terminal holds, which reads none of
+    /// it until it is told to, and then writes what it read to a file.
+    struct Stuffed {
+        dir: std::path::PathBuf,
+        input: Vec<u8>,
+        pid: u32,
+        written: Arc<AtomicUsize>,
+        reader: (pump::Notifier, std::thread::JoinHandle<()>, Heard),
+    }
+    impl Stuffed {
+        fn start(name: &str, refuses: bool) -> Stuffed {
+            let dir = std::env::temp_dir().join(format!("td-{name}-{}", std::process::id()));
+            std::fs::create_dir_all(&dir).unwrap();
+            // Every eight bytes differ, so a chunk lost, repeated or moved
+            // anywhere changes what arrives.
+            let input: Vec<u8> = (0..50_000)
+                .flat_map(|n| format!("{n:07}\n").into_bytes())
+                .collect();
+            let at = dir.display();
+            let pty = program(&format!(
+                "stty raw -echo; printf ready; until [ -e '{at}/go' ]; do sleep 0.01; done; \
+                 head -c {} > '{at}/got'; printf finished; sleep 30",
+                input.len()
+            ));
+            let pid = pty.child().id();
+            let (written, full) = <(Arc<AtomicUsize>, Arc<AtomicBool>)>::default();
+            let reader = read(Box::new(Watched {
+                pty,
+                refuses,
+                written: written.clone(),
+                full: full.clone(),
+            }));
+            assert!(reader.2.wait_for("ready"), "the program never started");
+            reader.0.notify(input.clone());
+            assert!(
+                crate::testsync::soon(|| full.load(SeqCst)),
+                "the terminal took everything, so nothing was left half written"
+            );
+            Stuffed {
+                dir,
+                input,
+                pid,
+                written,
+                reader,
+            }
+        }
+
+        /// Let the program read, and say whether it finished and what it got.
+        fn finish(&self, heard: &Heard) -> (bool, Vec<u8>) {
+            std::fs::write(self.dir.join("go"), "").unwrap();
+            let finished = heard.wait_for("finished");
+            let got = std::fs::read(self.dir.join("got")).unwrap_or_default();
+            let _ = std::fs::remove_dir_all(&self.dir);
+            (finished, got)
+        }
+    }
+
+    /// Released with a write half done: what the kernel took stays in the
+    /// terminal, the rest goes with it, and the program reads the whole once.
+    #[test]
+    fn input_half_written_at_the_release_arrives_whole_and_once() {
+        let stuffed = Stuffed::start("half-written", false);
+        let released = stuffed.reader.0.release().expect("released");
+        let written = stuffed.written.load(SeqCst);
+        let pending = released.pending_input.len();
+        let adopted = AdoptedPty::adopt(released.handover).expect("adopted");
+        let (new, new_thread, new_heard) = read(Box::new(adopted));
+        new.notify(released.pending_input);
+        let (finished, got) = stuffed.finish(&new_heard);
+        new.close();
+        new_thread.join().unwrap();
+        reap(stuffed.pid);
+        assert!(
+            written > 0 && pending > 0,
+            "{written} written, {pending} left"
+        );
+        assert_eq!(written + pending, stuffed.input.len());
+        assert!(finished, "the program is still waiting for its input");
+        assert!(got == stuffed.input, "the input was changed by the move");
+    }
+
+    /// A source that cannot be handed over is read and written exactly as
+    /// before, including input it was waiting for room to write.
+    #[test]
+    fn a_refused_release_leaves_input_still_on_its_way() {
+        let stuffed = Stuffed::start("refused", true);
+        let released = stuffed.reader.0.release();
+        let (finished, got) = stuffed.finish(&stuffed.reader.2);
+        stuffed.reader.0.close();
+        assert!(released.is_none());
+        assert!(finished, "the input stopped when the release was refused");
+        assert!(got == stuffed.input, "the input was changed");
+    }
+
+    struct Endings(Mutex<std::sync::mpsc::Sender<Option<i32>>>);
+    impl Listener for Endings {
+        fn send_event(&self, event: Event) {
+            if let Event::ChildExit(status) = event {
+                let _ = self.0.lock().unwrap().send(status.code());
+            }
+        }
+    }
+
+    /// After a release nobody took, the reader is still the program's parent:
+    /// it says how the program ended, and leaves no zombie.
+    #[test]
+    fn a_release_nobody_takes_still_reports_how_the_program_ended() {
+        let program = program("printf ready; read l; exit 7");
+        let pid = program.child().id();
+        let (tx, endings) = std::sync::mpsc::channel();
+        let (old, old_thread, heard) =
+            read_telling(Box::new(program), Arc::new(Endings(Mutex::new(tx))));
+        assert!(heard.wait_for("ready"));
+        let (reply, nobody) = std::sync::mpsc::channel();
+        drop(nobody);
+        assert!(old.send(pump::Msg::Release(reply)));
+        old.notify(&b"end\n"[..]);
+        let ended = endings.recv_timeout(Duration::from_secs(5));
+        if ended.is_err() {
+            old.close();
+        }
+        old_thread.join().unwrap();
+        assert_eq!(ended, Ok(Some(7)));
+        assert!(
+            !std::path::Path::new(&format!("/proc/{pid}")).exists(),
+            "the program was left unreaped"
+        );
+    }
+
+    /// A program can end while no reader has it. What it wrote last is read
+    /// by whoever adopts the terminal, whether or not its parent has reaped it
+    /// by then, and then the new reader ends as any reader does.
+    #[test]
+    fn a_program_that_ends_while_moving_is_read_to_its_last_word() {
+        for reaped in [false, true] {
+            let program = program("printf ready; read l; printf 'last words'");
+            let pid = program.child().id();
+            let (old, old_thread, heard) = read(Box::new(program));
+            assert!(heard.wait_for("ready"));
+            let released = old.release().expect("released");
+            old_thread.join().unwrap();
+            let master = std::fs::File::from(released.handover.master.try_clone().unwrap());
+            io::Write::write_all(&mut &master, b"\n").unwrap();
+            assert!(gone(pid), "the program did not end");
+            let wait = || unsafe { libc::waitpid(pid as i32, std::ptr::null_mut(), 0) };
+            if reaped {
+                assert_eq!(wait(), pid as i32);
+            }
+            let adopted = AdoptedPty::adopt(released.handover);
+            if !reaped {
+                wait();
+            }
+            let (new, new_thread, new_heard) = read(Box::new(adopted.expect("adopted")));
+            let said = new_heard.wait_for("last words");
+            let ended = crate::testsync::soon(|| new_thread.is_finished());
+            new.close();
+            assert!(said, "its last output was lost (reaped: {reaped})");
+            assert!(ended, "its reader never ended (reaped: {reaped})");
+        }
+    }
+
+    /// Descriptors paired wrongly in a manifest: the terminal is right and the
+    /// pidfd is another pane's. Adopted, closing this pane would end that one.
+    #[test]
+    fn a_terminal_is_not_adopted_with_another_programs_pidfd() {
+        let (one, other) = (echoing_program(), echoing_program());
+        let (pid, other_pid) = (one.child().id(), other.child().id());
+        let mixed = Handover {
+            pidfd: other.hand_over().unwrap().pidfd,
+            ..one.hand_over().unwrap()
+        };
+        assert_eq!(mixed.pid, pid);
+        assert!(mixed.pidfd.is_some());
+        let refused = AdoptedPty::adopt(mixed).is_err();
+        assert!(refused, "closing {pid} would have signalled {other_pid}");
+        assert!(alive(pid) && alive(other_pid));
+    }
+
+    /// Closing an adopted terminal reaches what closing an owned one does: a
+    /// job in its own process group that ignores the hangup.
+    #[test]
+    fn closing_an_adopted_terminal_ends_a_job_that_ignores_the_hangup() {
+        let program = program(
+            "set -m; trap '' HUP TERM; \
+             /bin/sh -c 'trap \"\" HUP TERM; echo job:$$:; exec sleep 30' & wait",
+        );
+        let pid = program.child().id();
+        let (old, old_thread, heard) = read(Box::new(program));
+        assert!(crate::testsync::soon(|| count(
+            &heard.0.lock().unwrap(),
+            ":"
+        ) >= 2));
+        let said = String::from_utf8(heard.0.lock().unwrap().clone()).unwrap();
+        let job: u32 = said.split(':').nth(1).unwrap().parse().unwrap();
+        let released = old.release().expect("released");
+        old_thread.join().unwrap();
+        let mut adopted = AdoptedPty::adopt(released.handover).expect("adopted");
+        assert!(alive(job));
+        let report = adopted.close().expect("a report");
+        let ended = gone(job);
+        reap(pid);
+        assert!(ended, "the job outlived its terminal: {report:?}");
+        // The scan finished. How many had gone when the close stopped waiting
+        // depends on how busy the machine is (#1379).
+        assert!(report.kill_sent, "{report:?}");
+        assert!(report.observed_jobs_remaining.is_some(), "{report:?}");
     }
 }
