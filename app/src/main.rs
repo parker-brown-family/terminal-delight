@@ -5044,9 +5044,10 @@ struct Workspace {
     /// The Threshing Floor's lines: which seat may reach which. Changed only by a
     /// person, in the Threshing Floor or by a Yes on the rail.
     chart: threshing_floor::Chart,
-    /// When this window first saw each line lose its far pane (#1503), so an
-    /// agent is told on its next answer, not when it next reaches for the
-    /// worker. Never saved: a restart reads every lost line as old.
+    /// Which lines have lost their far pane, and when this window first saw it
+    /// (#1503), so an agent is told on its next few answers, not when it next
+    /// reaches for the worker. Never saved: a restart reads every lost line as
+    /// old.
     floor_lost: threshing_floor::LostLines,
     floor_orgs: threshing_floor::Orgs,
     floor_org: Option<threshing_floor::OrgId>,

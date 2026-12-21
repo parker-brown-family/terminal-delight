@@ -872,6 +872,35 @@ mod tests {
         });
     }
 
+    /// #1503 on a real window: closing a worker's pane marks the line to it as
+    /// lost in the snapshot agents are answered from, and bringing the pane
+    /// back from the trash mends it.
+    #[gpui::test]
+    fn closing_a_workers_pane_loses_the_line_and_reopening_it_mends_it(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::threshing_floor::{Rung, SeatId};
+        let _warp = crate::warp::WARP_SERIAL
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let (ws, cx, _other) = crate::threshing_floor_view::floor_test_fixture(cx);
+        let (lead, worker) = (SeatId(100), SeatId(101));
+        let lost = |ws: &gpui::Entity<Workspace>, cx: &mut gpui::VisualTestContext| {
+            ws.update(cx, |ws, cx| snapshot_of(ws, cx).lost.noticed(lead, worker))
+        };
+        let pane = ws.update(cx, |ws, cx| {
+            ws.chart.draw(lead, worker, Rung::Prompt);
+            ws.threshing_floor_seat_leaf(worker, cx)
+                .expect("the worker's pane")
+        });
+        assert_eq!(lost(&ws, cx), None, "both panes are here");
+        cx.update(|w, cx| ws.update(cx, |ws, cx| ws.close_pane(pane.entity_id(), w, cx)));
+        let at = lost(&ws, cx);
+        assert!(matches!(at, Some(Some(_))), "lost while it ran: {at:?}");
+        assert!(cx.update(|w, cx| ws.update(cx, |ws, cx| ws.reopen_newest(w, cx))));
+        assert_eq!(lost(&ws, cx), None, "the pane is back with its seat");
+    }
+
     /// Claude Code's per-project transcript-dir slug (mirrors session.rs).
     fn slug(cwd: &str) -> String {
         cwd.chars()

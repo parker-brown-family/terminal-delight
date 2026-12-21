@@ -895,9 +895,9 @@ pub struct Snapshot {
     /// The Threshing Floor's lines: which seat may reach which, and how far. Empty
     /// means nobody is seated, and every pane behaves as before the Threshing Floor.
     pub chart: crate::threshing_floor::Chart,
-    /// When the window first saw each of the chart's lines lose its far pane
-    /// (#1503). Filled by the window per request; empty in a snapshot that
-    /// never came from one, which reports a lost line with no time.
+    /// Which of the chart's lines have lost their far pane, and when the window
+    /// first saw it (#1503). Filled by the window per request: `panes` cannot
+    /// say, since a pane with no shell pid is in the window and not in there.
     pub lost: crate::threshing_floor::LostLines,
     /// The orgs the chart's whole-org lines resolve against. A line to or from
     /// an org reaches whoever the org holds right now, so the membership is
@@ -1133,18 +1133,16 @@ impl Snapshot {
 
     /// The caller's lines whose far end no pane in this window holds any more
     /// (#1503), each with when the window first saw it lost: `Some(ms)` while
-    /// it ran, `None` before it started or with no record. Empty for a caller
-    /// with no seat.
+    /// it ran, `None` before it started. Empty for a caller with no seat.
     fn lines_lost(&self) -> Vec<(&crate::threshing_floor::Line, Option<u64>)> {
         let Some(seat) = self.caller_info().and_then(|p| p.seat) else {
             return vec![];
         };
-        let held: std::collections::BTreeSet<_> =
-            self.panes.iter().filter_map(|p| p.seat).collect();
         self.chart
-            .lost_from(seat, &held)
-            .into_iter()
-            .map(|l| (l, self.lost.noticed(l.from, l.to).flatten()))
+            .saved()
+            .iter()
+            .filter(|l| l.from == seat)
+            .filter_map(|l| self.lost.noticed(l.from, l.to).map(|at| (l, at)))
             .collect()
     }
 
@@ -2375,7 +2373,7 @@ fn tool_defs() -> Value {
         },
         {
             "name": "floor_position",
-            "description": "Where you stand on the Threshing Floor, read now: whether a person has seated your pane, your org and role, whether a person promoted you to orchestrator (`promoted`: you may start a team with start_team; your role says only what your lines make you, so a promoted pane with no team yet is still \"alone\"), the panes you reach along a line and how far (see, read, ask or prompt), and the panes that reach you, including ones you cannot see. A person draws every line, so this changes while you run: read it again before you rely on it. Read-only.",
+            "description": "Where you stand on the Threshing Floor, read now: whether a person has seated your pane, your org and role, whether a person promoted you to orchestrator (`promoted`: you may start a team with start_team; your role says only what your lines make you, so a promoted pane with no team yet is still \"alone\"), the panes you reach along a line and how far (see, read, ask or prompt), the panes that reach you, including ones you cannot see, and your lines whose pane has left this window (`lines_lost`). A person draws every line, so this changes while you run: read it again before you rely on it. Read-only.",
             "annotations": { "readOnlyHint": true },
             "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false }
         },
@@ -3230,47 +3228,46 @@ fn lost_sentence(lost: &[(&crate::threshing_floor::Line, Option<u64>)]) -> Strin
     }
     let news = lost.iter().filter(|(_, at)| at.is_some()).count();
     let when = match news {
-        0 => "all of them before this window started".to_string(),
-        n if n == lost.len() => "all of them while this window has been running".to_string(),
+        0 => "before this window started".to_string(),
+        n if n == lost.len() => "while this window has been running".to_string(),
         n => format!("{n} of them while this window has been running"),
     };
+    let lines = match lost.len() {
+        1 => "One line drawn from you leads to a pane that is".to_string(),
+        n => format!("{n} lines drawn from you lead to panes that are"),
+    };
     format!(
-        " {} drawn from you lead{} to a pane that is no longer in this window, {when}: \
-         its pane closed, or went with its agent. Nothing there will answer a prompt; \
-         lines_lost lists them, and only a person can draw a new line.",
-        match lost.len() {
-            1 => "One line".to_string(),
-            n => format!("{n} lines"),
-        },
-        if lost.len() == 1 { "s" } else { "" },
+        " {lines} no longer in this window: closed, or gone with the agent, {when}. \
+         Nothing there will answer a prompt; lines_lost lists what was lost, and only a \
+         person can draw a new line."
     )
 }
 
-/// The warning every answer carries while the caller has a line that lost its
+/// The note the next few answers carry after a line from the caller lost its
 /// far pane while this window ran (#1503), or `None`. An unattended
 /// orchestrator learns of it on its next call of any kind, not only when it
-/// next reaches for the worker. Lines lost before the window started are left
-/// to `floor_position`, so years of finished teams do not ride every answer.
+/// next reaches for the worker. It uses up one telling of each line it counts,
+/// so a line lost for good is not repeated without end; `floor_position` goes
+/// on listing it. Said only to the caller the window verified, about lines out
+/// of that caller's own seat, and not at all with MCP switched off.
 fn lost_line_warning(snap: &Snapshot) -> Option<(String, usize)> {
-    let news = snap
-        .lines_lost()
-        .into_iter()
-        .filter(|(_, at)| at.is_some())
-        .count();
-    (news > 0).then(|| {
-        let lines = if news == 1 {
-            "a Threshing Floor line from you leads".to_string()
-        } else {
-            format!("{news} Threshing Floor lines from you lead")
-        };
-        (
-            format!(
-                "Note: {lines} to a pane that has left this window since it started, so \
-                 nothing there will answer you. floor_position lists it under lines_lost."
-            ),
-            news,
-        )
-    })
+    if !snap.config.enabled {
+        return None;
+    }
+    let news = snap.lost.tell(snap.caller_info()?.seat?);
+    let note = match news {
+        0 => return None,
+        1 => "Note: a Threshing Floor line from you leads to a pane that has left this \
+              window, so nothing there will answer you. floor_position lists it under \
+              lines_lost."
+            .to_string(),
+        n => format!(
+            "Note: {n} Threshing Floor lines from you lead to panes that have left this \
+             window, so nothing there will answer you. floor_position lists them under \
+             lines_lost."
+        ),
+    };
+    Some((note, news))
 }
 
 /// Optional selectors apply only after the caller's access has been resolved.
@@ -6610,11 +6607,12 @@ mod tests {
 
     /// #1503: an orchestrator whose worker's pane has gone is told so: by
     /// floor_position, which used to answer "seated alone" and nothing more,
-    /// and, when the pane went while this window ran, by every other answer
-    /// too, so an unattended run hears it before it reaches for the worker.
+    /// and, when the pane went while this window ran, by its next few answers
+    /// of any kind, so an unattended run hears it before it reaches for the
+    /// worker.
     #[test]
-    fn a_line_whose_worker_pane_has_gone_is_told_on_the_next_answer() {
-        use crate::threshing_floor::{LostLines, Rung, SeatId};
+    fn a_line_whose_worker_pane_has_gone_is_told_on_the_next_answers() {
+        use crate::threshing_floor::{LostLines, Rung, SeatId, LOST_LINE_TELLINGS};
         let mut me = agent_pane(100, true);
         me.seat = Some(SeatId(1));
         let mut worker = agent_pane(300, true);
@@ -6622,7 +6620,7 @@ mod tests {
         let mut s = snap(true, true, vec![me.clone(), worker]);
         s.caller = Some(Caller {
             session: "s".into(),
-            pane: Some(u64::from(100u32 % 97)),
+            pane: me.pane_id,
         });
         s.chart.draw_team(SeatId(1), SeatId(3), Rung::Prompt);
         let both: std::collections::BTreeSet<_> = [SeatId(1), SeatId(3)].into();
@@ -6631,10 +6629,40 @@ mod tests {
         assert_eq!(r["structuredContent"]["lines_lost"], json!([]), "{r}");
         assert!(!r.to_string().contains("no longer in this window"), "{r}");
 
-        // The worker's pane closes while the window runs.
+        // A pane that is in the window with no shell pid is left out of
+        // `panes`. Its line is not lost, and is not said to be.
         s.panes.truncate(1);
+        let r = call(&s, "floor_position", json!({}));
+        assert_eq!(r["structuredContent"]["lines_lost"], json!([]), "{r}");
+
+        // The worker's pane closes while the window runs.
         let mine: std::collections::BTreeSet<_> = [SeatId(1)].into();
         s.lost.refresh(&s.chart, &mine, 5_000);
+        let noted = |r: &Value| {
+            let said = r["content"].as_array().unwrap().iter().any(|c| {
+                c["text"]
+                    .as_str()
+                    .is_some_and(|t| t.starts_with("Note: a Threshing Floor line from you leads"))
+            });
+            let counted = r["structuredContent"]["lines_lost_lately"] == 1;
+            assert_eq!(said, counted, "both halves or neither: {r}");
+            said
+        };
+        // The next answers of any kind carry the note, a refusal among them
+        // (it has no structured half of its own), and then it stops.
+        assert!(noted(&call(&s, "list_panes", json!({}))));
+        let refusal = call(&s, "prompt_status", json!({}));
+        assert_eq!(refusal["isError"], true, "{refusal}");
+        assert!(noted(&refusal));
+        let more = (0..50)
+            .filter(|n| {
+                s.lost.refresh(&s.chart, &mine, 6_000 + n);
+                noted(&call(&s, "list_panes", json!({})))
+            })
+            .count();
+        assert_eq!(more + 2, usize::from(LOST_LINE_TELLINGS));
+
+        // floor_position still says it, however often it is asked.
         let r = call(&s, "floor_position", json!({}));
         let data = &r["structuredContent"];
         assert_eq!(data["role"], "alone", "{r}");
@@ -6647,65 +6675,69 @@ mod tests {
         assert!(
             text.contains(
                 "One line drawn from you leads to a pane that is no longer in this window"
-            ),
+            ) && text.contains("while this window has been running"),
             "{text}"
         );
-        // Any other answer carries the warning, ahead of the instance line.
-        let r = call(&s, "list_panes", json!({}));
-        let texts: Vec<&str> = r["content"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .filter_map(|c| c["text"].as_str())
-            .collect();
-        assert!(
-            texts
-                .iter()
-                .any(|t| t.starts_with("Note: a Threshing Floor line from you leads")),
-            "{r}"
-        );
-        assert_eq!(r["structuredContent"]["lines_lost_lately"], 1, "{r}");
-        // So does a refusal, which has no structured half of its own.
-        let r = call(&s, "prompt_status", json!({}));
-        assert_eq!(r["structuredContent"]["lines_lost_lately"], 1, "{r}");
 
         // A line already lost when the window opened is reported where the
-        // agent asks about its lines, and not repeated on every answer.
+        // agent asks about its lines, and never on another answer.
         s.lost = LostLines::at_start(&s.chart, &mine);
+        assert!(!noted(&call(&s, "list_panes", json!({}))));
         let r = call(&s, "floor_position", json!({}));
-        assert_eq!(
-            r["structuredContent"]["lines_lost"][0]["noticed_ms"],
-            Value::Null,
-            "{r}"
-        );
-        assert!(
-            r["content"][0]["text"]
-                .as_str()
-                .unwrap()
-                .contains("all of them before this window started"),
-            "{r}"
-        );
-        let r = call(&s, "list_panes", json!({}));
-        assert!(
-            !r.to_string().contains("Threshing Floor line from you"),
-            "{r}"
-        );
-        assert!(
-            r["structuredContent"].get("lines_lost_lately").is_none(),
-            "{r}"
-        );
+        let lost = &r["structuredContent"]["lines_lost"][0];
+        assert_eq!(lost["seat"], 3, "{r}");
+        assert_eq!(lost["noticed_ms"], Value::Null, "{r}");
+        let text = r["content"][0]["text"].as_str().unwrap();
+        assert!(text.contains("before this window started"), "{text}");
+    }
 
-        // Another seat's lost line is not this caller's news.
-        s.chart = crate::threshing_floor::Chart::default();
-        s.chart.draw(SeatId(9), SeatId(3), Rung::Prompt);
+    /// The note is about the caller's own lines only: no other seat, no pane
+    /// without a seat, no caller the window could not verify, and nobody while
+    /// MCP is switched off. None of their calls uses up the owner's note.
+    #[test]
+    fn a_lost_line_is_never_told_to_another_agent() {
+        use crate::threshing_floor::{LostLines, Rung, SeatId};
+        let mut owner = agent_pane(100, true);
+        owner.seat = Some(SeatId(1));
+        let mut other = agent_pane(200, true);
+        other.seat = Some(SeatId(2));
+        let unseated = agent_pane(300, true);
+        let panes = vec![owner.clone(), other.clone(), unseated.clone()];
+        let mut s = snap(true, true, panes);
+        s.chart.draw(SeatId(1), SeatId(3), Rung::Prompt);
+        s.chart.draw(SeatId(2), SeatId(1), Rung::Prompt);
+        let held: std::collections::BTreeSet<_> = [SeatId(1), SeatId(2)].into();
         s.lost = LostLines::default();
-        s.lost
-            .refresh(&s.chart, &[SeatId(1), SeatId(9)].into(), 5_000);
+        s.lost.refresh(&s.chart, &held, 5_000);
+        let hears = |s: &mut Snapshot, pane: Option<u64>| {
+            s.caller = Some(Caller {
+                session: "s".into(),
+                pane,
+            });
+            ["list_panes", "floor_position"].into_iter().any(|tool| {
+                let r = call(s, tool, json!({}));
+                let data = &r["structuredContent"];
+                let listed = data["lines_lost"].as_array().is_some_and(|l| !l.is_empty());
+                listed || data.get("lines_lost_lately").is_some()
+            })
+        };
+        for _ in 0..5 {
+            assert!(!hears(&mut s, other.pane_id), "another seat");
+            assert!(!hears(&mut s, unseated.pane_id), "a pane with no seat");
+            assert!(!hears(&mut s, None), "a caller the window could not place");
+            s.config.enabled = false;
+            assert!(!hears(&mut s, owner.pane_id), "MCP is off");
+            s.config.enabled = true;
+        }
+        s.caller = None;
         let r = call(&s, "list_panes", json!({}));
-        assert!(
-            r["structuredContent"].get("lines_lost_lately").is_none(),
-            "{r}"
-        );
+        assert!(!r.to_string().contains("Threshing Floor line"), "{r}");
+        s.caller = Some(Caller {
+            session: "s".into(),
+            pane: owner.pane_id,
+        });
+        let r = call(&s, "list_panes", json!({}));
+        assert_eq!(r["structuredContent"]["lines_lost_lately"], 1, "{r}");
     }
 
     #[test]
