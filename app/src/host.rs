@@ -3223,19 +3223,29 @@ mod owning {
         let host = Host::with_shell("session-under-test", Some("/bin/cat".into()));
         let info = spawn_guarded(&host);
 
-        // Until exec, /proc still exposes the test parent's environment.
-        // Wait for the executable transition, independently of the identity
-        // assertions below: a missing identity must still fail after exec.
+        // Until exec, /proc still exposes the test parent's environment, so
+        // wait for the executable transition. And then for the environment
+        // itself: the kernel points `exe` at the new program when it swaps in
+        // the new address space, but records where that space keeps its
+        // environment only later, after mapping the program, and
+        // `/proc/<pid>/environ` reads empty until then. On a busy machine
+        // the child can be preempted in between (#1595). Both waits are
+        // independent of the identity assertions below: an environment that
+        // arrives without the session still fails them.
         let executable = std::fs::canonicalize("/bin/cat").expect("fixture executable");
+        let mut environ = Vec::new();
         assert!(
-            crate::testsync::soon(
-                || std::fs::read_link(format!("/proc/{}/exe", info.shell_pid))
-                    .is_ok_and(|path| path == executable)
-            ),
-            "the fixture child did not exec"
+            crate::testsync::soon(|| {
+                let exec_done = std::fs::read_link(format!("/proc/{}/exe", info.shell_pid))
+                    .is_ok_and(|path| path == executable);
+                if exec_done {
+                    environ = std::fs::read(format!("/proc/{}/environ", info.shell_pid))
+                        .expect("read the child's environment");
+                }
+                !environ.is_empty()
+            }),
+            "the fixture child did not exec with an environment"
         );
-        let environ = std::fs::read(format!("/proc/{}/environ", info.shell_pid))
-            .expect("read the child's environment");
         let environ = String::from_utf8_lossy(&environ);
         assert!(
             environ.contains("TD_SESSION=session-under-test"),
