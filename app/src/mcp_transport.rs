@@ -424,6 +424,16 @@ pub(crate) fn respond(line: &str) -> Option<String> {
     respond_as(line, None, None)
 }
 
+/// Whether a refusal to this caller should say claude-daemon is running it
+/// (issue 1542): only for a caller with no pane, and only when the peer's own
+/// ancestry passes through Claude Code's background host. A placed caller's
+/// ancestry is not read.
+fn under_claude_daemon(peer_in_pane: bool, caller: Option<&mcp::Caller>, ancestry: &[u32]) -> bool {
+    !peer_in_pane
+        && caller.and_then(|c| c.pane).is_none()
+        && crate::ctl::under_claude_bg_pty_host(ancestry)
+}
+
 /// [`respond`], with the caller named.
 ///
 /// `caller` is what a relay worked out about ITSELF from its own process tree —
@@ -471,9 +481,8 @@ pub(crate) fn respond_as(
             // claude-daemon moved out of its pane (issue 1542). Asked only
             // then, so a placed caller never pays for the /proc reads, and it
             // changes the refusal's words, not what is refused.
-            snap.peer_under_claude_daemon = !snap.peer_in_pane
-                && snap.caller.as_ref().and_then(|c| c.pane).is_none()
-                && crate::ctl::under_claude_bg_pty_host(&ancestry);
+            snap.peer_under_claude_daemon =
+                under_claude_daemon(snap.peer_in_pane, snap.caller.as_ref(), &ancestry);
             let home = session::home_dir();
             if mcp::names_agents(line) {
                 let bound = paneident::resolve(&fleet_facts(&snap.panes), &home);
@@ -1068,5 +1077,84 @@ mod tests {
         stamp_agents(&mut panes, &map);
         let names: Vec<Option<&str>> = panes.iter().map(|p| p.agent.as_deref()).collect();
         assert_eq!(names, [Some("declared-conv"), None, Some("asleep-conv")]);
+    }
+
+    /// The relay's reading, over a real process tree: a peer whose parent was
+    /// started as Claude Code's background host is read as under the daemon
+    /// when it has no pane, and a caller placed in a pane is not (issue 1542).
+    #[test]
+    fn a_peer_below_claude_daemons_host_is_read_as_under_it_only_without_a_pane() {
+        use std::os::unix::process::CommandExt;
+        // `claude bg-pty-host …`, as the daemon names it, with a child: the
+        // child plays the relay, the shell the host above it.
+        let mut host = std::process::Command::new("/bin/sh")
+            .arg0("claude")
+            .args([
+                "-c",
+                "sleep 30 & echo $!; wait",
+                "bg-pty-host",
+                "--bg-pty-host",
+                "/tmp/s",
+            ])
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .expect("start a stand-in");
+        let mut line = String::new();
+        std::io::BufRead::read_line(
+            &mut std::io::BufReader::new(host.stdout.take().expect("stdout")),
+            &mut line,
+        )
+        .expect("the child's pid");
+        let relay: u32 = line.trim().parse().expect("a pid");
+        // The shell prints the pid before that child has become `sleep`, and
+        // until then the child carries the host's own arguments, which would
+        // answer every reading below without a walk. Wait for it to be itself.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let relay_args = loop {
+            let args = std::fs::read_to_string(format!("/proc/{relay}/cmdline"));
+            let is_sleep = args.as_ref().is_ok_and(|a| a.starts_with("sleep\0"));
+            if is_sleep || std::time::Instant::now() > deadline {
+                break args;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        };
+        let ancestry: Vec<u32> = crate::ctl::peer_ancestry(Some(relay)).collect();
+        let unplaced = mcp::Caller {
+            session: "s".into(),
+            pane: None,
+        };
+        let placed = mcp::Caller {
+            session: "s".into(),
+            pane: Some(3),
+        };
+        let anonymous = under_claude_daemon(false, None, &ancestry);
+        let located = under_claude_daemon(false, Some(&unplaced), &ancestry);
+        let in_a_pane = under_claude_daemon(false, Some(&placed), &ancestry);
+        // The same relay with nothing above it: not this test's own ancestry,
+        // which really does pass through the daemon when an agent it hosts
+        // runs the tests.
+        let elsewhere = under_claude_daemon(false, None, &[relay]);
+        let _ = std::process::Command::new("kill")
+            .arg(relay.to_string())
+            .status();
+        let _ = host.kill();
+        let _ = host.wait();
+        assert!(
+            relay_args.as_ref().is_ok_and(|a| a.starts_with("sleep\0")),
+            "the relay never became `sleep`: {relay_args:?}"
+        );
+        assert!(
+            ancestry.contains(&host.id()),
+            "the walk never reached the stand-in: {ancestry:?}"
+        );
+        assert!(
+            anonymous && located,
+            "an unplaced caller under the daemon was not read as under it"
+        );
+        assert!(
+            !in_a_pane,
+            "a caller placed in a pane was read as under the daemon"
+        );
+        assert!(!elsewhere, "a peer under no daemon was read as under one");
     }
 }
