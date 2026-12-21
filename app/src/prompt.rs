@@ -733,8 +733,11 @@ impl PromptBook {
             let head = ahead.is_none();
             let keyboard_taken = typing.iter().any(|&(p, other)| p == pid && other != id);
             let untyped = !self.sent[i].stage.is_typed();
-            let steer_now = !head && self.sent[i].steer && !steered.contains(&pid);
-            if steer_now {
+            // One steer not yet typed is looked at per worker per look; one
+            // already typed is followed to its end like any other, and holds
+            // no later steer back.
+            let steer_now = !head && self.sent[i].steer && (!untyped || !steered.contains(&pid));
+            if steer_now && untyped {
                 steered.push(pid);
             }
             if (!head && !steer_now) || (untyped && keyboard_taken) {
@@ -767,7 +770,7 @@ impl PromptBook {
             let w = look(&self.sent[i]);
             let s = &mut self.sent[i];
             let before = s.stage.word();
-            step(s, &w, now_ms, &mut acts);
+            step(s, &w, now_ms, &mut acts, !head);
             if s.stage.word() != before {
                 acts.push(Act::Record(s.id));
             }
@@ -823,8 +826,12 @@ fn overdue(s: &Sent, now: u64) -> bool {
     now.saturating_sub(s.waiting_from) > most
 }
 
-/// One prompt's move on one tick.
-fn step(s: &mut Sent, w: &Worker, now: u64, acts: &mut Vec<Act>) {
+/// One prompt's move on one tick. `behind` is a steer looked at past the head
+/// of its worker's queue: it may only be typed into a turn that is running,
+/// the one it was sent to steer. At rest or asleep it waits for its place, so
+/// it never starts a turn of its own while the prompt ahead of it is still
+/// having its reply read, and never wakes a worker the head is waking.
+fn step(s: &mut Sent, w: &Worker, now: u64, acts: &mut Vec<Act>, behind: bool) {
     // A probe that never answers must not hold the prompt open: past the
     // take-up limit it is dropped, and a late answer changes nothing.
     let past_take_up = s
@@ -891,8 +898,15 @@ fn step(s: &mut Sent, w: &Worker, now: u64, acts: &mut Vec<Act>) {
                 .is_none_or(|t| now.saturating_sub(t) >= QUIET_MS);
             // A steer is typed into a running turn as well as at rest; every
             // other rule of typing holds for it.
-            let at_prompt = w.seen == Seen::Ready || (s.steer && w.seen == Seen::Working);
+            let at_prompt = if behind {
+                s.steer && w.seen == Seen::Working
+            } else {
+                w.seen == Seen::Ready || (s.steer && w.seen == Seen::Working)
+            };
             let worker = match w.seen {
+                Seen::Ready | Seen::Dormant if behind => {
+                    format!("{}; a prompt ahead of it goes first", w.label)
+                }
                 _ if at_prompt && w.picker => "showing a picker for its person".to_string(),
                 _ if at_prompt && !quiet => "being typed in by its person".to_string(),
                 _ if at_prompt && !w.takes_paste => {
@@ -2401,6 +2415,69 @@ mod tests {
         let acts = b.tick(T0 + 10 + SETTLE_MS, |_| worker(Seen::Ready));
         assert_eq!(acts, vec![Act::Paste(AskId(1)), Act::Record(AskId(1))]);
         assert!(matches!(stage(&b, 2), PromptStage::Waiting { .. }));
+    }
+
+    /// A steer already entered is followed to its end, and does not hold the
+    /// next steer back: that one is typed into the same running turn.
+    /// (Cross-provider review, 2026-12-21: it starved and failed at ten
+    /// minutes.)
+    #[test]
+    fn a_typed_steer_does_not_hold_the_next_one_back() {
+        let mut b = PromptBook::default();
+        b.send(new(1, 1, 500, None)).unwrap();
+        b.send(steer(2, 1, 500)).unwrap();
+        b.tick(T0 + 10, |_| worker(Seen::Working));
+        let pasted = with_rows(
+            worker(Seen::Working),
+            &["> [Threshing Floor prompt 2, from planner"],
+        );
+        b.tick(T0 + 10 + E, |_| pasted.clone());
+        assert_eq!(stage(&b, 2), PromptStage::Delivered);
+        b.send(steer(3, 1, 500)).unwrap();
+        let mut looked = Vec::new();
+        let acts = b.tick(T0 + 10 + E + 1_000, |s| {
+            looked.push(s.id);
+            worker(Seen::Working)
+        });
+        assert_eq!(looked, vec![AskId(1), AskId(2), AskId(3)]);
+        assert!(acts.contains(&Act::Paste(AskId(3))), "{acts:?}");
+    }
+
+    /// A steer behind the head is for the running turn only. When the worker
+    /// rests, it waits its place: it does not start a turn while the head's
+    /// reply is being read (that turn's answer would be read as the head's),
+    /// and an asleep worker is woken once, by the head.
+    #[test]
+    fn a_steer_behind_the_queue_waits_while_the_worker_rests() {
+        let mut b = PromptBook::default();
+        b.send(new(1, 1, 500, None)).unwrap();
+        b.tick(T0 + 10, |_| worker(Seen::Ready));
+        b.tick(T0 + 10 + SETTLE_MS, |_| worker(Seen::Ready));
+        let pasted = with_rows(
+            worker(Seen::Ready),
+            &["> [Threshing Floor prompt 1, from planner"],
+        );
+        let t = T0 + 10 + SETTLE_MS + E;
+        b.tick(t, |_| pasted.clone());
+        b.tick(t + 1_000, |_| worker(Seen::Working));
+        b.send(steer(2, 2, 500)).unwrap();
+        // The turn ends; the steer arrived too late for it.
+        b.tick(t + 2_000, |_| worker(Seen::Ready));
+        let acts = b.tick(t + 2_000 + SETTLE_MS, |_| worker(Seen::Ready));
+        assert_eq!(acts, vec![Act::ReadReply(AskId(1))]);
+        assert!(matches!(stage(&b, 2), PromptStage::Waiting { .. }));
+        // Once the head has its reply, the steer is the head and goes in at rest.
+        b.replied(AskId(1), Ok("done".into()), t + 2_000 + SETTLE_MS + 100);
+        let mut acts = b.tick(t + 3_000 + SETTLE_MS, |_| worker(Seen::Ready));
+        acts.extend(b.tick(t + 3_000 + 2 * SETTLE_MS, |_| worker(Seen::Ready)));
+        assert!(acts.contains(&Act::Paste(AskId(2))), "{acts:?}");
+
+        let mut b = PromptBook::default();
+        b.send(new(1, 1, 500, None)).unwrap();
+        b.send(steer(2, 2, 500)).unwrap();
+        let acts = b.tick(T0 + 10, |_| worker(Seen::Dormant));
+        let wakes: Vec<_> = acts.iter().filter(|a| matches!(a, Act::Wake(_))).collect();
+        assert_eq!(wakes, vec![&Act::Wake(AskId(1))]);
     }
 
     /// Claude Code writes words entered mid-turn as a `queued_command`
