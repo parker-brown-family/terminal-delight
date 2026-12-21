@@ -1069,7 +1069,7 @@ mod talking {
         // left strictly alone; a host that answers and refuses is one this
         // build may ask to stand down, and must, or the session behind it is
         // unreachable for as long as it runs.
-        let dir = tmp("skew");
+        let dir = tmp("refused-version");
         let path = dir.join("session-skew.sock");
         let listener = std::os::unix::net::UnixListener::bind(&path).expect("bind");
         let served = std::thread::spawn(move || {
