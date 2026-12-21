@@ -112,8 +112,14 @@ jobs:
         env:
           HIT: ${{ steps.cache.outputs.cache-hit }}
         run: |
-          echo "### CI's cache: ${HIT:-not found}" >> "$GITHUB_STEP_SUMMARY"
-          ls -d target/debug/deps >/dev/null
+          if [ -d target/debug/deps ]; then
+            what="restored from an older key"
+            [ "$HIT" = true ] && what="restored, exact key"
+            echo "### CI's cache: $what" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "### CI's cache: not found, so Monday's build will be cold" >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
 
       - name: Build the two test binaries
         if: env.READ_CACHE_ONLY != 'true'
