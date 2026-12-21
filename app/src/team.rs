@@ -81,6 +81,11 @@ pub struct Member {
     /// How far the agent itself may act without asking, as the launcher's
     /// own dial words it.
     pub permissions: Permissions,
+    /// A saved Claude conversation this agent starts as a fork of (#1529).
+    /// Every agent started cold pays for its opening again: two starts in one
+    /// folder each wrote about 48,000 tokens of the same set-up. A fork reads
+    /// what the parent already holds from the cache instead. Claude only.
+    pub fork: Option<String>,
 }
 
 /// A whole request, checked for shape.
@@ -108,6 +113,53 @@ fn word_ok(text: &str) -> bool {
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || "._-:/[]".contains(c))
         && !text.starts_with('-')
+}
+
+/// Whether `id` is a Claude session id: the 36-character form Claude names
+/// its transcripts by, and nothing else. It goes on the agent's command line
+/// after `--resume`, which takes an optional value, so a word that begins with
+/// a dash would be read as a flag of its own; and it names a file, so it must
+/// not reach out of the folder it is looked for in.
+pub fn session_id_ok(id: &str) -> bool {
+    id.len() == 36
+        && id.char_indices().all(|(i, c)| match i {
+            8 | 13 | 18 | 23 => c == '-',
+            _ => c.is_ascii_hexdigit(),
+        })
+}
+
+/// Whether every conversation a member forks is saved, so its pane does not
+/// open on "No conversation found". `claude_home` is Claude's own folder
+/// (`$CLAUDE_CONFIG_DIR`, else `~/.claude`). Claude finds a conversation by
+/// its id in any project folder, not only the one it starts in (measured
+/// 2026-12-21, Claude Code 2.1.347), and shortens the folder name of a long
+/// path; so the transcript is looked for by its file name in every project
+/// folder, and nothing is guessed about which. A conversation nothing was
+/// said in yet has no transcript, or an empty one, and is refused.
+pub fn forks_saved(spec: &Spec, claude_home: &Path) -> Result<(), String> {
+    for (i, m) in spec.members.iter().enumerate() {
+        let Some(id) = &m.fork else { continue };
+        if !conversation_found(claude_home, id) {
+            return Err(format!(
+                "agent {} ({}): there is no saved Claude conversation {id} under {}. Give the id of a Claude conversation with at least one turn said.",
+                i + 1,
+                m.role,
+                claude_home.join("projects").display()
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// A non-empty `<id>.jsonl` in any folder under `claude_home/projects`.
+fn conversation_found(claude_home: &Path, id: &str) -> bool {
+    let Ok(folders) = std::fs::read_dir(claude_home.join("projects")) else {
+        return false;
+    };
+    folders.flatten().any(|folder| {
+        std::fs::metadata(folder.path().join(format!("{id}.jsonl")))
+            .is_ok_and(|f| f.is_file() && f.len() > 0)
+    })
 }
 
 /// Read a `start_team` call's arguments.
@@ -210,6 +262,21 @@ pub fn parse(args: &serde_json::Value, caller_cwd: Option<&Path>) -> Result<Spec
                 ))
             }
         };
+        let fork = match a.get("fork").and_then(|v| v.as_str()).map(str::trim) {
+            None | Some("") => None,
+            Some(_) if harness != Harness::Claude => {
+                return Err(format!(
+                    "agent {n} ({role}): only a claude agent can start as a fork of a conversation; this one is {}.",
+                    harness.label()
+                ))
+            }
+            Some(id) if session_id_ok(id) => Some(id.to_ascii_lowercase()),
+            Some(id) => {
+                return Err(format!(
+                    "agent {n} ({role}): `fork` {id:?} is not a Claude session id. Give the 36-character id, such as the `agent` of a Claude pane in list_panes."
+                ))
+            }
+        };
         members.push(Member {
             role,
             harness,
@@ -218,6 +285,7 @@ pub fn parse(args: &serde_json::Value, caller_cwd: Option<&Path>) -> Result<Spec
             prompt,
             line,
             permissions,
+            fork,
         });
     }
     Ok(Spec {
@@ -750,6 +818,98 @@ mod tests {
             teams.saved().len(),
             1,
             "a team with nobody left is forgotten"
+        );
+    }
+
+    const ID: &str = "583e18a1-2939-46ea-babd-8088c4ee6eb1";
+
+    fn forking(harness: &str, fork: &str) -> Result<Spec, String> {
+        parse(
+            &json!({ "name": "t", "project": "/work/td", "agents": [
+                { "role": "second", "harness": harness, "fork": fork } ] }),
+            None,
+        )
+    }
+
+    /// A Claude agent can be asked to start as a fork of a conversation, and
+    /// the id is kept in the form Claude names its transcripts by.
+    #[test]
+    fn a_claude_agent_can_start_as_a_fork_of_a_conversation() {
+        let spec = forking("claude", ID).unwrap();
+        assert_eq!(spec.members[0].fork.as_deref(), Some(ID));
+        let upper = forking("claude", &ID.to_ascii_uppercase()).unwrap();
+        assert_eq!(
+            upper.members[0].fork.as_deref(),
+            Some(ID),
+            "as Claude spells it"
+        );
+        let cold = forking("claude", "").unwrap();
+        assert_eq!(cold.members[0].fork, None, "an empty fork starts cold");
+        let err = forking("codex", ID).unwrap_err();
+        assert!(err.contains("only a claude agent"), "{err}");
+    }
+
+    /// The id lands on a command line after `--resume`, which takes an
+    /// optional value, and names a file: only the 36-character form passes.
+    /// `safe_resume_id`, the check a wake uses, lets a leading dash through,
+    /// which here would be read as a flag.
+    #[test]
+    fn only_a_session_id_can_be_forked() {
+        for bad in [
+            "--dangerously-skip-permissions",
+            "-583e18a1-2939-46ea-babd-8088c4ee6eb",
+            "../../../../etc/passwd",
+            "583e18a1 2939 46ea babd 8088c4ee6eb1",
+            "583e18a1-2939-46ea-babd-8088c4ee6eb1x",
+            "583e18a1-2939-46ea-babd-8088c4ee6eb",
+            "583e18a1x2939-46ea-babd-8088c4ee6eb1",
+            "g83e18a1-2939-46ea-babd-8088c4ee6eb1",
+            "583e18a1-2939-46ea-babd-8088c4ee6éb",
+        ] {
+            assert!(!session_id_ok(bad), "{bad:?} passed");
+            let err = forking("claude", bad).unwrap_err();
+            assert!(err.contains("not a Claude session id"), "{bad:?}: {err}");
+        }
+        assert!(session_id_ok(ID));
+        assert!(crate::session::safe_resume_id(
+            "--dangerously-skip-permissions"
+        ));
+    }
+
+    /// A fork is refused unless its conversation is saved with something said
+    /// in it, in whichever project folder Claude filed it: Claude forks a
+    /// conversation had in another folder (measured 2026-12-21), and names
+    /// the folder of a long path by a shortened form this cannot guess.
+    #[test]
+    fn a_fork_needs_its_conversation_saved_in_some_project_folder() {
+        let claude = crate::testsync::Scratch::new("team-fork-claude");
+        let spec = forking("claude", ID).unwrap();
+        let err = forks_saved(&spec, &claude).unwrap_err();
+        assert!(
+            err.contains("agent 1 (second)") && err.contains(ID),
+            "{err}"
+        );
+        // Filed under another project's folder, as a shortened name would be.
+        let folder = claude.join("projects").join("-work-elsewhere-a1b2c3");
+        std::fs::create_dir_all(&folder).unwrap();
+        let transcript = folder.join(format!("{ID}.jsonl"));
+        std::fs::write(&transcript, "").unwrap();
+        assert!(
+            forks_saved(&spec, &claude).is_err(),
+            "nothing said in it yet"
+        );
+        std::fs::write(&transcript, "{}\n").unwrap();
+        assert_eq!(forks_saved(&spec, &claude), Ok(()));
+        let other = forking("claude", "00000000-0000-4000-8000-000000000000").unwrap();
+        assert!(
+            forks_saved(&other, &claude).is_err(),
+            "only that conversation"
+        );
+        let cold = forking("claude", "").unwrap();
+        assert_eq!(
+            forks_saved(&cold, &claude),
+            Ok(()),
+            "a cold start needs nothing"
         );
     }
 
