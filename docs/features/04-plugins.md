@@ -29,9 +29,9 @@ records somebody else is already writing and refreshing, for free**.
 The collectors are standalone Python 3 stdlib scripts that read the agent's own
 files (`~/.claude/projects`, Codex session files) and ask the vendor for the
 authoritative limits; nothing in them touches Hyprland, the bar, or Omarchy's
-runtime. So **terminal-delight ships them**, byte-identical and MIT-attributed
-(`app/src/vendor/`, compiled in with `include_str!`), and can write the records
-itself:
+runtime. So **terminal-delight ships them**, copied from upstream and MIT-attributed
+(`app/src/vendor/`, compiled in with `include_str!`; its README lists the one
+marked edit), and can write the records itself:
 
 ```
 terminal-delight agent-usage update

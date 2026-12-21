@@ -1,0 +1,69 @@
+{
+ "ordinaryUsageAllowed": true,
+ "rateLimits": {
+  "limitId": "codex",
+  "limitName": null,
+  "normalModelSlug": null,
+  "primary": {
+   "usedPercent": 0,
+   "windowDurationMins": 300,
+   "resetsAt": 1797887406
+  },
+  "secondary": {
+   "usedPercent": 7,
+   "windowDurationMins": 10080,
+   "resetsAt": 1798385620
+  },
+  "credits": {
+   "hasCredits": false,
+   "unlimited": false,
+   "balance": "0"
+  },
+  "individualLimit": null,
+  "spendControlReached": false,
+  "planType": "plus",
+  "rateLimitReachedType": null
+ },
+ "rateLimitsByLimitId": {
+  "codex": {
+   "limitId": "codex",
+   "limitName": null,
+   "normalModelSlug": null,
+   "primary": {
+    "usedPercent": 0,
+    "windowDurationMins": 300,
+    "resetsAt": 1797887406
+   },
+   "secondary": {
+    "usedPercent": 7,
+    "windowDurationMins": 10080,
+    "resetsAt": 1798385620
+   },
+   "credits": {
+    "hasCredits": false,
+    "unlimited": false,
+    "balance": "0"
+   },
+   "individualLimit": null,
+   "spendControlReached": false,
+   "planType": "plus",
+   "rateLimitReachedType": null
+  }
+ },
+ "rateLimitResetCredits": {
+  "availableCount": 0,
+  "credits": [
+   {
+    "id": "RateLimitResetCredit_scrubbed",
+    "resetType": "codexRateLimits",
+    "status": "used",
+    "grantedAt": 1795671522,
+    "expiresAt": 1798263522,
+    "title": "Full reset (Weekly + 5 hr)",
+    "description": "Thanks for using Codex! You've been granted one free rate limit reset."
+   }
+  ]
+ },
+ "accountId": "00000000-0000-0000-0000-000000000000",
+ "rateLimitUpsell": null
+}
