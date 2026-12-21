@@ -449,8 +449,10 @@ worker is ready, by these rules (`app/src/prompt.rs`):
   tool call, the way its person steers a busy agent (Claude Code writes them as
   a `queued_command` attachment). Only the waiting for the turn to end is
   skipped: every other rule here holds. A steer goes beside the sender's own
-  open prompt to that worker, usually the turn it steers, and is not held
-  behind the worker's queue; one untyped steer per sender and worker. A line
+  open prompt to that worker, usually the turn it steers, and does not wait
+  behind the worker's queue while a turn is running; once the worker rests it
+  takes its place in the queue, so it never starts a turn while the reply of
+  the prompt ahead is still being read. One untyped steer per sender and worker. A line
   under the header tells the worker it came mid-turn (`prompt::STEER_NOTE`).
   Agents on another machine do not take it. Parker, 2026-11-19: "coordinator
   can prompt while a worker is working" (#1515).

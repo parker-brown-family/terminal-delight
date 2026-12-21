@@ -16,7 +16,7 @@ All of it is in `app/src/prompt.rs`, the prompt book's timing and rules, plus th
 - A steer is typed while the worker is **working** as well as at rest. Claude Code takes a message typed during a turn and hands it to the model at its next tool call (its transcript records it as a `queued_command` attachment). Codex does the same with a message entered mid-turn.
 - Every other rule of typing holds unchanged: never while a person typed in the last minute, never over a picker, a permission prompt, a dialog, an error or a screen nobody can read, only into a prompt that asked for bracketed paste, Enter only on proof the paste showed, Enter once.
 - A steer is admitted beside the sender's own open prompt to that worker (that prompt is usually the turn being steered). One untyped steer per sender and worker; a second is `prompt_busy`.
-- A steer is not held behind the worker's queue, but it never shares the keyboard: no prompt is pasted while another prompt to the same worker sits pasted and not yet entered.
+- A steer does not wait behind the worker's queue while a turn is running, but it never shares the keyboard: no prompt is pasted while another prompt to the same worker sits pasted and not yet entered. Behind the head and with the worker at rest or asleep, it waits its place (review finding: otherwise its turn's answer could be read as the head's reply).
 - The pasted header gains a line saying it arrived mid-turn, so the worker weighs it in the work it is doing.
 - The reply reader learns Claude Code's `queued_command` attachment as the prompt's own turn, so `prompt_status` can hand back the worker's reply.
 - Far-machine prompts do not take `steer` (refused by name): the far path is another machine's book.
