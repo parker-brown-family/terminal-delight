@@ -83,6 +83,7 @@ const ATOMS: &[&str] = &[
     "tools/call",
     "prompt_agent",
     "start_team",
+    "close_team",
     "machine",
     "agent",
     "from",

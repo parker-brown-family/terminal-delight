@@ -1545,6 +1545,12 @@ pub enum AskCall {
         caller_pane: u64,
         spec: crate::team::Spec,
     },
+    /// The agent that started a team closes its members that are at rest
+    /// (see `team::may_close`). `name` picks one of its teams; none means all.
+    CloseTeam {
+        caller_pane: u64,
+        name: Option<String>,
+    },
 }
 
 /// What crosses between two machines' Threshing Floors.
@@ -2492,6 +2498,7 @@ fn tool_defs() -> Value {
     // literal is already as deep as the macro that reads it will go.
     if let Some(list) = defs.as_array_mut() {
         list.push(start_team_def());
+        list.push(close_team_def());
         for tool in list {
             if let Some(description) = tool["description"].as_str() {
                 tool["description"] = json!(format!("{description} Refusals include a stable structuredContent.code and an English explanation."));
@@ -2505,7 +2512,7 @@ fn tool_defs() -> Value {
 fn start_team_def() -> Value {
     json!({
         "name": "start_team",
-        "description": "Start a team of your own: open a new tab and start up to four other agents in it, each a real terminal pane your person can watch, with the program, model, effort and first prompt you name. You are seated on the Threshing Floor if you were not, each agent you start is seated in a new org named after the team, and you get a line to each (prompt by default), so you can then use prompt_agent, ask_agent and prompt_status on them. ONLY when your person has switched on High trust agentic for this window (Settings, Sharing & access) AND promoted your pane to orchestrator on the Threshing Floor; otherwise this refuses and says which is missing, and you should ask your person. An agent started this way is not an orchestrator and cannot start a team unless a person promotes it. The team starts within a second or two of this answer; read list_panes for each agent's `agent` id before you prompt it.",
+        "description": "Start a team of your own: open a new tab and start up to four other agents in it, each a real terminal pane your person can watch, with the program, model, effort and first prompt you name. You are seated on the Threshing Floor if you were not, each agent you start is seated in a new org named after the team, and you get a line to each (prompt by default), so you can then use prompt_agent, ask_agent and prompt_status on them. ONLY when your person has switched on High trust agentic for this window (Settings, Sharing & access) AND promoted your pane to orchestrator on the Threshing Floor; otherwise this refuses and says which is missing, and you should ask your person. An agent started this way is not an orchestrator and cannot start a team unless a person promotes it. The team starts within a second or two of this answer; read list_panes for each agent's `agent` id before you prompt it. When the team's work is done, close_team closes its agents that are at rest and frees their places.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -2533,6 +2540,21 @@ fn start_team_def() -> Value {
                 }
             },
             "required": ["name", "agents"],
+            "additionalProperties": false
+        }
+    })
+}
+
+/// `close_team`'s definition (issue 1578).
+fn close_team_def() -> Value {
+    json!({
+        "name": "close_team",
+        "description": "Close the agents a team of yours started, once each is at rest: idle at its own prompt, asleep or resting, or back at its shell because its agent ended. Each closed pane goes to the trash, where your person can bring it back, and stops counting toward the window's limit on agents that agents started, so you can start another team. A member that is working, waiting on its person, typed in by its person in the last minute, or still being prompted stays open, and the answer says which and why; call again once they are at rest. Only the orchestrator that started a team may close it, along its lines, with High trust agentic on. Panes that are not your team's are never closed.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "name": { "type": "string", "description": "The team to close, by the name you gave start_team. Omit to close every team you started." }
+            },
             "additionalProperties": false
         }
     })
@@ -2593,6 +2615,7 @@ where
         "ask_answer" => ask_answer(&args, snap, ask),
         "prompt_agent" => prompt_agent(&args, snap, ask),
         "start_team" => start_team(&args, snap, ask),
+        "close_team" => close_team(&args, snap, ask),
         "prompt_status" => prompt_status(&args, snap, ask),
         "present_surface" => present_surface(&args, snap, apply),
         "surface_catalogue" => surface_catalogue(),
@@ -2660,6 +2683,9 @@ fn provenance(tool: &str) -> Option<Provenance> {
         "prompt_agent" => Own,
         // What was asked for, as the window took it: the caller's own words.
         "start_team" => Own,
+        // Names the window built from the left bar and the roles the team
+        // was given; no program's title.
+        "close_team" => Own,
         // Numbers and rungs the window computed. The org's name is the
         // person's, typed on the Floor; no program or agent writes one.
         "whoami" => Outside(&["name.place", "name.header", "name.said"]),
@@ -3674,6 +3700,46 @@ where
         Err(why) => return tool_err("team_unavailable", &why),
     };
     match ask(&AskCall::Team { caller_pane, spec }) {
+        AskReply::Said(value) => value,
+        AskReply::Refused(r) => floor_refusal(r),
+        _ => tool_err(
+            "window_unavailable",
+            "this window has no Threshing Floor to answer from",
+        ),
+    }
+}
+
+/// `close_team`: the agent that started a team closes its members that are
+/// at rest. The window decides (`Workspace::team_close`); this reads the
+/// request and says what the window said.
+fn close_team<A>(args: &Value, snap: &Snapshot, ask: &A) -> Value
+where
+    A: Fn(&AskCall) -> AskReply,
+{
+    if !snap.config.enabled {
+        return tool_err("mcp_disabled", "MCP exposure is disabled.");
+    }
+    let me = match snap.caller_pane("close_team") {
+        Ok(p) => p,
+        Err(why) => return tool_err("caller_unverified", &why),
+    };
+    let Some(caller_pane) = me.pane_id else {
+        return tool_err(
+            "caller_unseated",
+            "the pane you are calling from has no host pane id, so it has no seat",
+        );
+    };
+    let name = match args.get("name") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(s)) if !s.trim().is_empty() => Some(s.trim().to_string()),
+        Some(_) => {
+            return tool_err(
+                "invalid_arguments",
+                "`name` is the name of one of your teams, as a non-empty string; omit it to close them all.",
+            )
+        }
+    };
+    match ask(&AskCall::CloseTeam { caller_pane, name }) {
         AskReply::Said(value) => value,
         AskReply::Refused(r) => floor_refusal(r),
         _ => tool_err(
@@ -4975,6 +5041,7 @@ pub(crate) fn snapshot_for(line: &str) -> Option<SnapshotFor> {
             | "grep"
             | "surface_catalogue"
             | "start_team"
+            | "close_team"
             | "prompt_status"
             | "ask_answer",
         ) if args.get("agent").is_none() => SnapshotFor::Identity,
@@ -6830,7 +6897,8 @@ mod tests {
                 AskCall::Prompt(_)
                 | AskCall::PromptStatus { .. }
                 | AskCall::Far(_)
-                | AskCall::Team { .. } => {
+                | AskCall::Team { .. }
+                | AskCall::CloseTeam { .. } => {
                     panic!("an ask, not a prompt: {call:?}")
                 }
             };
@@ -10009,13 +10077,14 @@ mod tests {
             "coordination_cluster",
             "coordination_changes",
         ];
-        const WRITES: [&str; 9] = [
+        const WRITES: [&str; 10] = [
             "set_pane_config",
             "leave_note",
             "declare_deliverable",
             "ask_agent",
             "prompt_agent",
             "start_team",
+            "close_team",
             "request_access",
             "present_surface",
             "open_document",

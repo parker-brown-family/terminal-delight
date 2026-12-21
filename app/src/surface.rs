@@ -3435,7 +3435,8 @@ pub const FLOOR_PARAGRAPH: &str = "THE THRESHING FLOOR. Agents in this window wo
      promoted your pane to orchestrator, `start_team` opens a new tab and starts other agents in it, each a real pane your person \
      can watch and stop, with the program, model, effort and first prompt you name, and gives \
      you a line to each. If either is missing the verb says which; then ask your person. An \
-     agent started by a team is not an orchestrator.";
+     agent started by a team is not an orchestrator. When a team's work is done, `close_team` \
+     closes its agents that are at rest, which frees their places for the next team.";
 
 /// The briefing's paragraph on briefs and judgement calls, naming the kit's
 /// `SKILL.md`.
