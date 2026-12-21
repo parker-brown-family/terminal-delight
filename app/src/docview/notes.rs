@@ -2382,9 +2382,87 @@ mod tests {
         out
     }
 
+    /// What an installed skill's fixtures hold, file by file, sorted.
+    #[derive(Debug, PartialEq)]
+    enum Installed {
+        /// A copy outside any git checkout: its files as they are on disk.
+        Copy(Vec<(PathBuf, Vec<u8>)>),
+        /// A checkout: its files at its `origin/main`, the commit
+        /// scripts/sync-brief-fixtures copies from by default.
+        Published {
+            commit: String,
+            files: Vec<(PathBuf, Vec<u8>)>,
+        },
+        /// A checkout that knows no `origin/main`, so what the skill has
+        /// published cannot be read here.
+        Unknown(String),
+    }
+
+    /// The skill installed at `dir`, as published. A commit not yet pushed,
+    /// or an edit not yet committed, is not the skill (SOURCE: the copy is
+    /// always taken from a commit, and syncing defaults to origin/main), so
+    /// neither is what TD's copy is held to: a checkout is read at its
+    /// `origin/main`, never at its working tree.
+    fn installed(dir: &Path) -> Installed {
+        let git = |args: &[&str]| -> Option<Vec<u8>> {
+            let out = std::process::Command::new("git")
+                .arg("-C")
+                .arg(dir)
+                .args(args)
+                .env_remove("GIT_DIR")
+                .env_remove("GIT_WORK_TREE")
+                .stderr(std::process::Stdio::null())
+                .output()
+                .ok()?;
+            out.status.success().then_some(out.stdout)
+        };
+        let text = |b: Vec<u8>| String::from_utf8(b).unwrap().trim_end().to_owned();
+        let Some(prefix) = git(&["rev-parse", "--show-prefix"]).map(text) else {
+            return Installed::Copy(
+                files(dir)
+                    .into_iter()
+                    .map(|f| {
+                        let bytes = std::fs::read(dir.join(&f)).unwrap();
+                        (f, bytes)
+                    })
+                    .collect(),
+            );
+        };
+        let Some(commit) = git(&[
+            "rev-parse",
+            "--verify",
+            "--quiet",
+            "--short",
+            "origin/main^{commit}",
+        ])
+        .map(text) else {
+            return Installed::Unknown(format!(
+                "{} is in a checkout with no origin/main",
+                dir.display()
+            ));
+        };
+        let names = git(&["ls-tree", "-r", "-z", "--name-only", &commit, "--", "."])
+            .expect("ls-tree of a commit that rev-parse found");
+        let mut files: Vec<(PathBuf, Vec<u8>)> = names
+            .split(|&b| b == 0)
+            .filter(|n| !n.is_empty())
+            .map(|n| {
+                let name = std::str::from_utf8(n).unwrap();
+                let blob = format!("{commit}:{prefix}{name}");
+                let bytes = git(&["cat-file", "blob", &blob]).expect("a blob ls-tree listed");
+                (PathBuf::from(name), bytes)
+            })
+            .collect();
+        files.sort();
+        Installed::Published { commit, files }
+    }
+
     /// TD's copy of the skill's fixtures is the skill's, byte for byte, when
-    /// the skill is installed on this machine. Without it, the test says it
-    /// compared nothing rather than passing as if it had.
+    /// the skill is installed on this machine: as the skill has published it
+    /// (see `installed`), so a commit the skill has not pushed cannot stop
+    /// this machine installing TD. Without the skill, or without a way to
+    /// read what it published, the test says it compared nothing rather than
+    /// passing as if it had.
     #[test]
     fn the_vendored_fixtures_match_the_skill_when_it_is_installed() {
         use std::io::Write;
@@ -2396,27 +2474,99 @@ mod tests {
         );
         let home = std::env::var_os("HOME").unwrap_or_default();
         let skill = Path::new(&home).join(".claude/skills/decision-brief/fixtures/notes-format");
-        if !skill.is_dir() {
+        let nothing = |why: String| {
             let _ = writeln!(
                 std::io::stderr().lock(),
-                "the_vendored_fixtures_match_the_skill_when_it_is_installed: no skill at {}, so nothing was compared",
-                skill.display()
+                "the_vendored_fixtures_match_the_skill_when_it_is_installed: {why}, so nothing was compared"
             );
-            return;
+        };
+        if !skill.is_dir() {
+            return nothing(format!("no skill at {}", skill.display()));
         }
+        let (whose, theirs) = match installed(&skill) {
+            Installed::Copy(files) => (format!("the copy at {}", skill.display()), files),
+            Installed::Published { commit, files } => (
+                format!("parker-brown-family/agent-skills@{commit}, the skill's origin/main here"),
+                files,
+            ),
+            Installed::Unknown(why) => return nothing(why),
+        };
         let mine: Vec<PathBuf> = files(&ours)
             .into_iter()
             .filter(|p| p != Path::new("SOURCE"))
             .collect();
-        let theirs = files(&skill);
-        assert_eq!(mine, theirs, "the same files, SOURCE aside");
-        for f in &mine {
+        let names: Vec<PathBuf> = theirs.iter().map(|(p, _)| p.clone()).collect();
+        assert_eq!(mine, names, "the same files as {whose}, SOURCE aside");
+        for (f, bytes) in &theirs {
             assert!(
-                std::fs::read(ours.join(f)).unwrap() == std::fs::read(skill.join(f)).unwrap(),
-                "{} differs from the skill's: copy the fixtures again and name the commit in SOURCE",
+                std::fs::read(ours.join(f)).unwrap() == *bytes,
+                "{} differs from {whose}: run scripts/sync-brief-fixtures, which names the commit in SOURCE",
                 f.display()
             );
         }
+    }
+
+    /// The skill on Parker's machine took a merge on 2026-12-17 that was
+    /// never pushed, and from then on this suite failed and the follower
+    /// could install no build, though TD's copy matched every published
+    /// commit. A local commit, an uncommitted edit and an untracked file are
+    /// all left out; what the checkout last fetched as origin/main is read.
+    #[test]
+    fn an_installed_skill_is_read_as_published_not_as_edited() {
+        let root = std::env::temp_dir().join(format!("td-skill-published-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let fx = root.join("decision-brief/fixtures/notes-format");
+        std::fs::create_dir_all(fx.join("cases/one")).unwrap();
+        std::fs::write(fx.join("README.md"), "published\n").unwrap();
+        std::fs::write(fx.join("cases/one/brief.html"), "<p>one</p>\n").unwrap();
+        let git = |args: &[&str]| {
+            let ok = std::process::Command::new("git")
+                .arg("-C")
+                .arg(&root)
+                .args(args)
+                .env_remove("GIT_DIR")
+                .env_remove("GIT_WORK_TREE")
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env("GIT_AUTHOR_NAME", "fixture")
+                .env("GIT_AUTHOR_EMAIL", "fixture@example.invalid")
+                .env("GIT_COMMITTER_NAME", "fixture")
+                .env("GIT_COMMITTER_EMAIL", "fixture@example.invalid")
+                .status()
+                .unwrap()
+                .success();
+            assert!(ok, "git {args:?}");
+        };
+        git(&["init", "-q"]);
+        git(&["add", "-A"]);
+        git(&["commit", "-q", "-m", "published"]);
+        git(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
+        std::fs::write(fx.join("README.md"), "committed, not pushed\n").unwrap();
+        git(&["commit", "-q", "-am", "local"]);
+        std::fs::write(fx.join("README.md"), "edited\n").unwrap();
+        std::fs::write(fx.join("cases/one/new.txt"), "untracked\n").unwrap();
+
+        let published = vec![
+            (PathBuf::from("README.md"), b"published\n".to_vec()),
+            (
+                PathBuf::from("cases/one/brief.html"),
+                b"<p>one</p>\n".to_vec(),
+            ),
+        ];
+        match installed(&fx) {
+            Installed::Published { files, .. } => assert_eq!(files, published),
+            other => panic!("{other:?}"),
+        }
+
+        git(&["update-ref", "-d", "refs/remotes/origin/main"]);
+        assert!(matches!(installed(&fx), Installed::Unknown(_)));
+
+        std::fs::remove_dir_all(root.join(".git")).unwrap();
+        match installed(&fx) {
+            Installed::Copy(files) => assert_eq!(files.len(), 3, "{files:?}"),
+            other => panic!("{other:?}"),
+        }
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     /// The finder follows the reference writer's pattern, looseness and all.
