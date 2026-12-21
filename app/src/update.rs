@@ -2657,22 +2657,18 @@ mod tests {
         let stage_dir = staging(&r).join("dev-test");
         fs::create_dir_all(&stage_dir).unwrap();
         let program = home.join("program");
-        fs::write(
+        crate::testsync::write_program(
             &program,
             "#!/bin/sh\necho '{\"schema\":\"td-build/1\",\"version\":\"9.9.9\",\"sha\":\"abcdef0123456789\",\"date\":null,\"dirty\":false,\"wire\":\"ffffffffffffffff\",\"core\":\"x\"}'\n",
-        )
-        .unwrap();
-        fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+        );
         let image = stage_dir.join(ASSET);
-        fs::write(
+        crate::testsync::write_program(
             &image,
-            format!(
+            &format!(
                 "#!/bin/sh\nmkdir -p squashfs-root/usr/bin && cp '{}' squashfs-root/usr/bin/terminal-delight\n",
                 program.display()
             ),
-        )
-        .unwrap();
-        fs::set_permissions(&image, fs::Permissions::from_mode(0o755)).unwrap();
+        );
         let rec = Record {
             pending: Some(Pending {
                 staged: image.clone(),
