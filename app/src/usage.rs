@@ -55,6 +55,18 @@ pub struct Balance {
     pub estimated: bool,
 }
 
+/// Free full resets the account holds — Codex grants "Full reset (Weekly + 5
+/// hr)" credits that wipe its rate limits on demand and lapse after a month.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ResetCredits {
+    /// How many are available now. Zero is a real answer: the vendor listed
+    /// the account's credits and none is left.
+    pub available: u64,
+    /// RFC3339 instant the soonest-expiring available credit lapses; `None`
+    /// when none is available or the vendor gave no expiry.
+    pub next_expires_at: Option<String>,
+}
+
 /// One day's token total.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Day {
@@ -103,6 +115,9 @@ pub struct Record {
     pub has_prompt_stats: bool,
     pub limits: Vec<Limit>,
     pub balance: Option<Balance>,
+    /// `None` when the collector could not say — the vendor's reply lacked the
+    /// field, or the collector predates it. Unknown, never zero.
+    pub reset_credits: Option<ResetCredits>,
     pub today_prompts: u64,
     pub today_sessions: u64,
     pub today_tokens: u64,
@@ -174,6 +189,20 @@ impl Record {
             }
         });
 
+        let reset_credits = v
+            .get("resetCredits")
+            .and_then(Value::as_object)
+            .and_then(|o| {
+                Some(ResetCredits {
+                    available: o.get("available")?.as_u64()?,
+                    next_expires_at: o
+                        .get("nextExpiresAt")
+                        .and_then(Value::as_str)
+                        .filter(|t| !t.is_empty())
+                        .map(str::to_string),
+                })
+            });
+
         // `messageCount` is the upstream key and it does NOT hold a message
         // count — every collector puts that day's TOKEN total in it, which is
         // why today's entry equals `todayTotalTokens` exactly. Named for what it
@@ -236,6 +265,7 @@ impl Record {
             has_prompt_stats: b("hasPromptStats", true),
             limits,
             balance,
+            reset_credits,
             today_prompts: u("todayPrompts"),
             today_sessions: u("todaySessions"),
             today_tokens: u("todayTotalTokens"),
@@ -355,15 +385,16 @@ pub fn read_all(home: &Path) -> Vec<Record> {
 // the collectors, compiled in
 // ----------------------------------------------------------------------------
 
-/// The vendored collectors: `(id, source)`. Byte-identical copies of Omarchy's,
-/// carried inside the binary so that a machine with neither Omarchy nor a plugin
-/// still has something that can write a record — see `vendor/README.md` for the
-/// provenance and the re-sync recipe.
+/// The vendored collectors: `(id, source)`. Copies of Omarchy's, carried inside
+/// the binary so that a machine with neither Omarchy nor a plugin still has
+/// something that can write a record — see `vendor/README.md` for the
+/// provenance, the one marked edit (Codex's limit buckets and reset credits)
+/// and how to check for drift.
 ///
-/// They are Python because they are upstream's, unedited, and that is the whole
-/// maintenance plan: `cmp` is the audit and `cp` is the upgrade. Rewriting them
-/// in Rust would buy a dropped `python3` requirement and cost every future
-/// upstream fix — a trade worth making only when TD leaves Linux.
+/// They are Python because they are upstream's. They were byte-identical so a
+/// re-sync was a `cp`; upstream's now import a shared module from the Omarchy
+/// shell and no longer run alone, so fixes are ported by hand until issue 1402
+/// settles whether to vendor that module or own the collectors.
 pub const COLLECTORS: &[(&str, &str)] = &[
     ("claude", include_str!("vendor/omarchy-agent-usage-claude")),
     ("codex", include_str!("vendor/omarchy-agent-usage-codex")),
@@ -1367,5 +1398,192 @@ mod tests {
         assert_eq!(window_seconds("Weekly"), Some(7 * 86_400)); // Grok's shape
         assert_eq!(window_seconds("Fable Weekly"), Some(7 * 86_400));
         assert_eq!(window_seconds("Prepaid"), None);
+    }
+
+    #[test]
+    fn reset_credits_parse_and_stay_unknown_when_absent() {
+        let r = parse(
+            r#"{"id":"codex","resetCredits":{"available":3,"nextExpiresAt":"2026-12-12T18:26:40+00:00"}}"#,
+        );
+        assert_eq!(
+            r.reset_credits,
+            Some(ResetCredits {
+                available: 3,
+                next_expires_at: Some("2026-12-12T18:26:40+00:00".into()),
+            })
+        );
+        // A listed zero is a zero; it has no expiry to name.
+        let r = parse(r#"{"id":"codex","resetCredits":{"available":0}}"#);
+        assert_eq!(
+            r.reset_credits,
+            Some(ResetCredits {
+                available: 0,
+                next_expires_at: None,
+            })
+        );
+        // No field, or a field without a count, is unknown, never zero.
+        assert_eq!(parse(r#"{"id":"codex"}"#).reset_credits, None);
+        assert_eq!(
+            parse(r#"{"id":"codex","resetCredits":{"nextExpiresAt":"x"}}"#).reset_credits,
+            None
+        );
+    }
+
+    /// A stand-in for `codex app-server`: answers each JSON-RPC request on
+    /// stdin and replays, for `account/rateLimits/read`, the result in the file
+    /// `FAKE_CODEX_REPLY` names. It reaches nobody and holds no account.
+    const FAKE_CODEX: &str = r#"#!/usr/bin/env python3
+import json, os, sys
+reply = json.load(open(os.environ["FAKE_CODEX_REPLY"]))
+for line in sys.stdin:
+    try:
+        msg = json.loads(line)
+    except Exception:
+        continue
+    if "id" not in msg:
+        continue
+    method = msg.get("method")
+    if method == "account/rateLimits/read":
+        result = reply
+    elif method == "account/read":
+        result = {"account": {"type": "chatgpt", "planType": "plus"}}
+    else:
+        result = {}
+    sys.stdout.write(json.dumps({"id": msg["id"], "result": result}) + "\n")
+    sys.stdout.flush()
+"#;
+
+    /// Run the compiled-in Codex collector against [`FAKE_CODEX`] replaying
+    /// `reply`, in an empty home so the local session scans find nothing, and
+    /// return what it printed.
+    fn run_codex_collector(tag: &str, reply: &str) -> Value {
+        use std::os::unix::fs::PermissionsExt;
+        let root =
+            std::env::temp_dir().join(format!("td-codex-usage-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let bin = root.join("bin");
+        let home = root.join("home");
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::create_dir_all(&home).unwrap();
+        let fake = bin.join("codex");
+        std::fs::write(&fake, FAKE_CODEX).unwrap();
+        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let reply_path = root.join("reply.json");
+        std::fs::write(&reply_path, reply).unwrap();
+        let collector = root.join("omarchy-agent-usage-codex");
+        let src = COLLECTORS.iter().find(|(id, _)| *id == "codex").unwrap().1;
+        std::fs::write(&collector, src).unwrap();
+
+        let out = std::process::Command::new("python3")
+            .arg(&collector)
+            .env_clear()
+            .env(
+                "PATH",
+                format!("{}:/usr/local/bin:/usr/bin:/bin", bin.display()),
+            )
+            .env("HOME", &home)
+            .env("XDG_CACHE_HOME", home.join(".cache"))
+            .env("XDG_DATA_HOME", home.join(".local/share"))
+            .env("FAKE_CODEX_REPLY", &reply_path)
+            .stdin(std::process::Stdio::null())
+            .output()
+            .expect("python3 runs the Codex collector");
+        let _ = std::fs::remove_dir_all(&root);
+        assert!(
+            out.status.success(),
+            "collector failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        serde_json::from_slice(&out.stdout).expect("the collector prints one JSON record")
+    }
+
+    fn labels(r: &Record) -> Vec<&str> {
+        r.limits.iter().map(|l| l.label.as_str()).collect()
+    }
+
+    #[test]
+    fn the_codex_collector_reads_a_model_limit_beside_the_main_one() {
+        // Synthetic: no account has shown a second rateLimitsByLimitId entry
+        // yet (issue 1543), so this is the recorded reply with an "Astra"
+        // bucket added ahead of the general one.
+        let v = run_codex_collector(
+            "model",
+            include_str!("../tests/fixtures/codex-usage/synthetic-model-bucket.json"),
+        );
+        let r = Record::from_json(&v).unwrap();
+        assert_eq!(
+            labels(&r),
+            [
+                "5h window",
+                "Weekly (7-day)",
+                "Astra Session (5-hour)",
+                "Astra Weekly (7-day)"
+            ],
+            "the general bucket first, then the model's, each window once"
+        );
+        assert_eq!(r.tier_label, "plus");
+        assert!(r.limits[2].percent.is_some_and(|p| (p - 0.42).abs() < 1e-6));
+        assert!(r.limits[3].percent.is_some_and(|p| (p - 0.63).abs() < 1e-6));
+        assert_eq!(r.limits[3].resets_at, "2026-12-27T15:33:40+00:00");
+        // The scoped label carries its span, so its pace is read, not guessed.
+        assert_eq!(window_seconds(&r.limits[2].label), Some(5 * 3600));
+        assert_eq!(window_seconds(&r.limits[3].label), Some(7 * 86_400));
+        // Three available of four granted; the used one's earlier expiry does
+        // not count.
+        assert_eq!(
+            r.reset_credits,
+            Some(ResetCredits {
+                available: 3,
+                next_expires_at: Some("2026-12-12T18:26:40+00:00".into()),
+            })
+        );
+    }
+
+    #[test]
+    fn the_codex_collector_counts_the_main_bucket_once_and_reads_the_credits() {
+        // Recorded from a Plus account on 2026-12-21 (account and credit ids
+        // scrubbed): rateLimitsByLimitId holds only "codex", which mirrors
+        // rateLimits, and one free reset is available.
+        let v = run_codex_collector(
+            "recorded",
+            include_str!("../tests/fixtures/codex-usage/recorded-2026-12-21-plus.json"),
+        );
+        let r = Record::from_json(&v).unwrap();
+        assert_eq!(labels(&r), ["5h window", "Weekly (7-day)"]);
+        assert!(r.limits[1].percent.is_some_and(|p| (p - 0.07).abs() < 1e-6));
+        assert_eq!(
+            r.reset_credits,
+            Some(ResetCredits {
+                available: 1,
+                next_expires_at: Some("2026-12-26T05:38:42+00:00".into()),
+            })
+        );
+    }
+
+    #[test]
+    fn codex_reset_credits_are_absent_not_zero_when_the_reply_lacks_them() {
+        // An older app-server: only rateLimits, nothing about credits.
+        let v = run_codex_collector(
+            "legacy",
+            include_str!("../tests/fixtures/codex-usage/synthetic-legacy-no-credits.json"),
+        );
+        assert!(v.get("resetCredits").is_none(), "{v}");
+        let r = Record::from_json(&v).unwrap();
+        assert_eq!(labels(&r), ["5h window", "Weekly (7-day)"]);
+        assert_eq!(r.reset_credits, None);
+
+        // Every credit spent: that zero is known, so it is published.
+        let v = run_codex_collector(
+            "spent",
+            include_str!("../tests/fixtures/codex-usage/synthetic-credits-all-used.json"),
+        );
+        let r = Record::from_json(&v).unwrap();
+        assert_eq!(
+            r.reset_credits,
+            Some(ResetCredits {
+                available: 0,
+                next_expires_at: None,
+            })
+        );
     }
 }
