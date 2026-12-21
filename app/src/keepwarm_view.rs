@@ -201,6 +201,7 @@ impl Workspace {
             brief_len: len,
             brief_sha256: sha.clone(),
             now_ms: now,
+            steer: false,
         });
         match taken {
             Ok(prompt::Taken::New(_)) => {

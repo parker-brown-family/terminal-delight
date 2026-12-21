@@ -27,6 +27,15 @@
 //!   A prompt's wait for rest stands still while the worker takes a turn for
 //!   a prompt ahead of it, so a long turn never spends the next sender's wait
 //!   ([`Sent::waiting_from`]).
+//!
+//! A **steer** ([`Sent::steer`]) bends the first and third rules and no other.
+//! It may be typed while the worker is working, because a working Claude Code
+//! or Codex takes a message entered mid-turn and hands it to the model at its
+//! next tool call, the way a person steers a busy agent; and it is not held
+//! behind the worker's queue. It never shares the keyboard: nothing is pasted
+//! while another prompt to the same worker sits pasted and not yet entered.
+//! Parker, 2026-11-19: "coordinator can prompt while a worker is working"
+//! (#1515).
 
 use std::collections::{HashMap, VecDeque};
 use std::io::{self, Write as _};
@@ -244,6 +253,9 @@ pub struct Sent {
     /// worker is taking a turn for a prompt ahead of it, so it reaches the
     /// head of its worker's queue with its whole wait still to run (#1576).
     pub waiting_from: u64,
+    /// Typed into the turn the worker is in, not after it (see the module's
+    /// rules). The sender asked for it with `prompt_agent`'s `steer`.
+    pub steer: bool,
     pub stage: PromptStage,
     /// When it was last woken, while asleep or resting.
     pub woke_ms: Option<u64>,
@@ -315,6 +327,8 @@ pub struct NewPrompt {
     pub brief_len: usize,
     pub brief_sha256: String,
     pub now_ms: u64,
+    /// A steer: typed into the worker's running turn ([`Sent::steer`]).
+    pub steer: bool,
 }
 
 /// A minimal, durable record that a sender used one key. It carries no brief,
@@ -529,7 +543,9 @@ impl PromptBook {
     /// Take a prompt the rules allowed. A key this sender used before names
     /// that prompt, which is returned as it is, so a retried call never types
     /// twice. One prompt in flight from a sender to a worker: a second while
-    /// the first is open is refused.
+    /// the first is open is refused. A steer is the exception, because the
+    /// turn it steers is usually the sender's own open prompt: it is refused
+    /// only while the sender's last steer to that worker is not yet typed.
     pub fn send(&mut self, p: NewPrompt) -> Result<Taken, Refusal> {
         if let Some(key) = &p.key {
             if let Some(status) = self.status_for_key(p.sender_pane, key, p.now_ms) {
@@ -542,9 +558,11 @@ impl PromptBook {
         // A person reads several pages and sends each: theirs queue, up to the
         // reader's own limit.
         if !crate::reader::is_sender(p.sender_pane)
-            && self
-                .open()
-                .any(|s| s.sender_pane == p.sender_pane && s.target_pid == p.target_pid)
+            && self.open().any(|s| {
+                s.sender_pane == p.sender_pane
+                    && s.target_pid == p.target_pid
+                    && (!p.steer || (s.steer && !s.stage.is_typed()))
+            })
         {
             return Err(Refusal::PromptBusy);
         }
@@ -560,6 +578,7 @@ impl PromptBook {
             brief_sha256: p.brief_sha256,
             sent_ms: p.now_ms,
             waiting_from: p.now_ms,
+            steer: p.steer,
             stage: PromptStage::Waiting {
                 worker: String::new(),
             },
@@ -683,23 +702,52 @@ impl PromptBook {
     }
 
     /// One look at every worker with an open prompt. `look` is asked once per
-    /// worker, for its head prompt only, so a worker's queue moves one prompt
-    /// at a time; the answer is what the window must do, in order.
+    /// worker for its head prompt, so a worker's queue moves one prompt at a
+    /// time, and once more for one steer behind the head; the answer is what
+    /// the window must do, in order. A prompt not yet typed is not looked at
+    /// while another prompt to its worker is pasted and waiting for Enter, so
+    /// two pastes never share the worker's prompt.
     pub fn tick(&mut self, now_ms: u64, mut look: impl FnMut(&Sent) -> Worker) -> Vec<Act> {
         let mut acts = Vec::new();
         // Each worker looked at, and whether its head prompt has been typed.
         let mut seen_workers: Vec<(u32, bool)> = Vec::new();
+        let mut steered: Vec<u32> = Vec::new();
+        let mut typing: Vec<(u32, AskId)> = self
+            .sent
+            .iter()
+            .filter(|s| s.stage == PromptStage::Typing)
+            .map(|s| (s.target_pid, s.id))
+            .collect();
         for i in 0..self.sent.len() {
             let pid = self.sent[i].target_pid;
             if !self.sent[i].stage.is_open() {
                 continue;
             }
-            if let Some(&(_, head_typed)) = seen_workers.iter().find(|(p, _)| *p == pid) {
-                // Behind another prompt it is not looked at. While the worker
-                // is taking that prompt's turn its wait stands still, however
-                // long the turn runs (#1576); while that prompt is itself still
-                // waiting for rest, its wait runs out too: a person's notes can
-                // hold the head for hours.
+            let id = self.sent[i].id;
+            // Whether a prompt ahead of it was looked at, and if so whether
+            // that prompt has been typed.
+            let ahead = seen_workers
+                .iter()
+                .find(|(p, _)| *p == pid)
+                .map(|&(_, typed)| typed);
+            let head = ahead.is_none();
+            let keyboard_taken = typing.iter().any(|&(p, other)| p == pid && other != id);
+            let untyped = !self.sent[i].stage.is_typed();
+            let steer_now = !head && self.sent[i].steer && !steered.contains(&pid);
+            if steer_now {
+                steered.push(pid);
+            }
+            if (!head && !steer_now) || (untyped && keyboard_taken) {
+                // Behind another prompt, or kept off a prompt another paste is
+                // using, it is not looked at. While the worker is taking the
+                // head prompt's turn its wait stands still, however long the
+                // turn runs (#1576); while that prompt is itself still waiting
+                // for rest, its wait runs out too: a person's notes can hold the
+                // head for hours.
+                if head {
+                    seen_workers.push((pid, false));
+                }
+                let head_typed = ahead == Some(true);
                 let s = &mut self.sent[i];
                 if !matches!(s.stage, PromptStage::Waiting { .. }) {
                     continue;
@@ -725,7 +773,12 @@ impl PromptBook {
             }
             // A head that ended on this look is not a turn under way: one that
             // gave up waiting for rest leaves those behind it their own clocks.
-            seen_workers.push((pid, s.stage.is_open() && s.stage.is_typed()));
+            if head {
+                seen_workers.push((pid, s.stage.is_open() && s.stage.is_typed()));
+            }
+            if s.stage == PromptStage::Typing {
+                typing.push((pid, s.id));
+            }
         }
         self.prune(now_ms);
         acts
@@ -836,15 +889,18 @@ fn step(s: &mut Sent, w: &Worker, now: u64, acts: &mut Vec<Act>) {
             let quiet = w
                 .person_key_ms
                 .is_none_or(|t| now.saturating_sub(t) >= QUIET_MS);
+            // A steer is typed into a running turn as well as at rest; every
+            // other rule of typing holds for it.
+            let at_prompt = w.seen == Seen::Ready || (s.steer && w.seen == Seen::Working);
             let worker = match w.seen {
-                Seen::Ready if w.picker => "showing a picker for its person".to_string(),
-                Seen::Ready if !quiet => "being typed in by its person".to_string(),
-                Seen::Ready if !w.takes_paste => {
+                _ if at_prompt && w.picker => "showing a picker for its person".to_string(),
+                _ if at_prompt && !quiet => "being typed in by its person".to_string(),
+                _ if at_prompt && !w.takes_paste => {
                     "at a prompt that does not take a paste".to_string()
                 }
                 Seen::Ready if !settled => "coming to rest".to_string(),
-                Seen::Ready if w.unsure.is_some() => w.unsure.unwrap_or_default().to_string(),
-                Seen::Ready => {
+                _ if at_prompt && w.unsure.is_some() => w.unsure.unwrap_or_default().to_string(),
+                _ if at_prompt => {
                     s.before = w.rows.clone();
                     s.pasted_ms = Some(now);
                     s.stage = PromptStage::Typing;
@@ -883,6 +939,8 @@ fn step(s: &mut Sent, w: &Worker, now: u64, acts: &mut Vec<Act>) {
                 return;
             }
             let hold = match w.seen {
+                // A steer was pasted into a running turn on purpose.
+                Seen::Working if s.steer => None,
                 Seen::Working => Some("it started working on something else before Enter"),
                 Seen::Blocked => Some("a prompt for its person came up before Enter"),
                 Seen::Errored => Some("an error came up on its screen before Enter"),
@@ -1169,6 +1227,11 @@ pub const WOKEN_NOTE: &str = "[You were asleep, and Terminal Delight restarted y
      saved conversation for this prompt. Anything that lived only in your old process is gone: \
      background shells, permissions granted for that session only, and running loops.]";
 
+/// The line under a steer's header: it arrived while the worker was working,
+/// and is meant for the turn it is in, not for after it.
+pub const STEER_NOTE: &str = "[Sent as a steer while you were working: take it into account in \
+     the work you are doing now, rather than after it.]";
+
 /// The words pasted for `s`: its text, with [`WOKEN_NOTE`] under the header
 /// when the window restarted the worker for it. The header stays the first
 /// line, so the prompt's number is where it is looked for.
@@ -1269,8 +1332,9 @@ pub fn last_reply(jsonl: &str, id: AskId) -> Result<String, &'static str> {
 }
 
 /// A turn the person, or a prompt, typed: Claude Code's `user` entry whose
-/// content is words rather than a tool's result, or Codex's `response_item`
-/// message from the user.
+/// content is words rather than a tool's result, its `queued_command`
+/// attachment for words entered mid-turn, or Codex's `response_item` message
+/// from the user.
 fn is_user_turn(v: &serde_json::Value) -> bool {
     match v["type"].as_str() {
         Some("user") => match &v["message"]["content"] {
@@ -1281,6 +1345,10 @@ fn is_user_turn(v: &serde_json::Value) -> bool {
         Some("response_item") => {
             v["payload"]["type"] == "message" && v["payload"]["role"] == "user"
         }
+        // A message entered while Claude Code was working (a steer): it
+        // reaches the model at the next tool call and is written as an
+        // attachment, not as a turn of its own.
+        Some("attachment") => v["attachment"]["type"] == "queued_command",
         _ => false,
     }
 }
@@ -1361,6 +1429,14 @@ mod tests {
             brief_len: 12,
             brief_sha256: "x".into(),
             now_ms: T0,
+            steer: false,
+        }
+    }
+
+    fn steer(id: u64, sender: u64, pid: u32) -> NewPrompt {
+        NewPrompt {
+            steer: true,
+            ..new(id, sender, pid, None)
         }
     }
 
@@ -2194,6 +2270,154 @@ mod tests {
         assert!(b.send(new(3, 1, 501, None)).is_ok());
         b.fail(AskId(1), "x", T0);
         assert!(b.send(new(4, 1, 500, None)).is_ok());
+    }
+
+    /// A steer reaches a worker in the middle of a turn: pasted on the first
+    /// look at a working worker, entered once the paste shows, and finished
+    /// with its reply when the worker comes to rest (#1515).
+    #[test]
+    fn a_steer_is_typed_into_a_working_worker() {
+        let mut b = PromptBook::default();
+        b.send(steer(7, 1, 500)).unwrap();
+        let acts = b.tick(T0 + 10, |_| worker(Seen::Working));
+        assert_eq!(acts, vec![Act::Paste(AskId(7)), Act::Record(AskId(7))]);
+        // Still working when the paste shows: that is not a reason to hold Enter.
+        let pasted = with_rows(
+            worker(Seen::Working),
+            &["> [Threshing Floor prompt 7, from planner"],
+        );
+        let acts = b.tick(T0 + 10 + E, |_| pasted.clone());
+        assert_eq!(acts, vec![Act::Enter(AskId(7)), Act::Record(AskId(7))]);
+        b.tick(T0 + 10 + E + 1_000, |_| worker(Seen::Working));
+        assert!(matches!(stage(&b, 7), PromptStage::Working { .. }));
+        let t = T0 + 10 + E + 2_000;
+        assert_eq!(b.tick(t, |_| worker(Seen::Ready)), vec![]);
+        assert_eq!(
+            b.tick(t + SETTLE_MS, |_| worker(Seen::Ready)),
+            vec![Act::ReadReply(AskId(7))]
+        );
+    }
+
+    /// Steering bends when a prompt may be typed, and nothing else: a person
+    /// typing, a picker, a prompt without bracketed paste, a worker unsure,
+    /// a dialog, an error or a screen nobody can read each hold it back.
+    #[test]
+    #[allow(clippy::type_complexity)]
+    fn a_steer_is_never_typed_over_a_person_or_a_dialog() {
+        let cases: [(&str, Seen, fn(&mut Worker)); 7] = [
+            ("person typing", Seen::Working, |w| {
+                w.person_key_ms = Some(T0 + 5)
+            }),
+            ("picker", Seen::Working, |w| w.picker = true),
+            ("no bracketed paste", Seen::Working, |w| {
+                w.takes_paste = false
+            }),
+            ("unsure", Seen::Working, |w| w.unsure = Some("not sure")),
+            ("dialog", Seen::Blocked, |_| {}),
+            ("error", Seen::Errored, |_| {}),
+            ("unreadable", Seen::Unreadable, |_| {}),
+        ];
+        for (name, seen, change) in cases {
+            let mut b = PromptBook::default();
+            b.send(steer(1, 1, 500)).unwrap();
+            let mut w = worker(seen);
+            change(&mut w);
+            for t in [T0 + 10, T0 + 10 + SETTLE_MS] {
+                let acts = b.tick(t, |_| w.clone());
+                assert!(!acts.contains(&Act::Paste(AskId(1))), "{name}: {acts:?}");
+            }
+            assert!(
+                matches!(stage(&b, 1), PromptStage::Waiting { .. }),
+                "{name}"
+            );
+        }
+    }
+
+    /// A plain prompt still waits for the turn to end, beside a steer that
+    /// does not.
+    #[test]
+    fn only_a_steer_is_typed_into_a_running_turn() {
+        let mut b = PromptBook::default();
+        b.send(new(1, 1, 500, None)).unwrap();
+        b.send(steer(2, 1, 501)).unwrap();
+        let acts = b.tick(T0 + 10, |_| worker(Seen::Working));
+        assert_eq!(acts, vec![Act::Paste(AskId(2)), Act::Record(AskId(2))]);
+        assert!(matches!(stage(&b, 1), PromptStage::Waiting { .. }));
+    }
+
+    /// The turn a coordinator steers is usually its own open prompt, so a
+    /// steer is taken beside it. A second steer waits until the first is
+    /// typed; a plain prompt is still one at a time.
+    #[test]
+    fn a_steer_is_taken_beside_the_senders_open_prompt() {
+        let mut b = PromptBook::default();
+        b.send(new(1, 1, 500, None)).unwrap();
+        assert!(b.send(steer(2, 1, 500)).is_ok());
+        assert_eq!(b.send(steer(3, 1, 500)), Err(Refusal::PromptBusy));
+        assert_eq!(b.send(new(4, 1, 500, None)), Err(Refusal::PromptBusy));
+        // Another sender's steer is its own.
+        assert!(b.send(steer(5, 2, 500)).is_ok());
+        // Once the first steer is typed, the next may follow it.
+        b.tick(T0 + 10, |_| worker(Seen::Working));
+        assert_eq!(stage(&b, 2), PromptStage::Typing);
+        assert!(b.send(steer(6, 1, 500)).is_ok());
+    }
+
+    /// A steer does not wait behind the worker's queue, but two pastes never
+    /// share its prompt: while one sits pasted and not yet entered, no other
+    /// prompt to that worker is typed, the head of the queue included.
+    #[test]
+    fn a_steer_overtakes_the_queue_but_never_shares_the_keyboard() {
+        let mut b = PromptBook::default();
+        // The turn being steered, then another sender's prompt queued behind it.
+        b.send(new(1, 1, 500, None)).unwrap();
+        b.send(new(2, 2, 500, None)).unwrap();
+        b.send(steer(3, 1, 500)).unwrap();
+        b.send(steer(4, 3, 500)).unwrap();
+        let mut looked = Vec::new();
+        let acts = b.tick(T0 + 10, |s| {
+            looked.push(s.id);
+            worker(Seen::Working)
+        });
+        // The head, then the first steer only.
+        assert_eq!(looked, vec![AskId(1), AskId(3)]);
+        assert_eq!(acts, vec![Act::Paste(AskId(3)), Act::Record(AskId(3))]);
+        // The turn ends while the steer is pasted: the head, not yet typed, is
+        // not even looked at, so it cannot paste on top of it; nor is the
+        // second steer.
+        let mut looked = Vec::new();
+        b.tick(T0 + 10 + 500, |s| {
+            looked.push(s.id);
+            worker(Seen::Ready)
+        });
+        assert_eq!(looked, vec![AskId(3)]);
+
+        // The other way round, in one look: the head pastes at rest, and the
+        // steer behind it waits its turn at the keyboard.
+        let mut b = PromptBook::default();
+        b.send(new(1, 1, 500, None)).unwrap();
+        b.send(steer(2, 2, 500)).unwrap();
+        assert_eq!(b.tick(T0 + 10, |_| worker(Seen::Ready)), vec![]);
+        let acts = b.tick(T0 + 10 + SETTLE_MS, |_| worker(Seen::Ready));
+        assert_eq!(acts, vec![Act::Paste(AskId(1)), Act::Record(AskId(1))]);
+        assert!(matches!(stage(&b, 2), PromptStage::Waiting { .. }));
+    }
+
+    /// Claude Code writes words entered mid-turn as a `queued_command`
+    /// attachment, not a user turn. That is where a steer's number is found,
+    /// so its reply can be handed back.
+    #[test]
+    fn a_steers_reply_is_found_after_its_queued_command() {
+        let jsonl = [
+            r#"{"type":"user","message":{"content":"[Threshing Floor prompt 1, from planner] build it"}}"#,
+            r#"{"type":"assistant","message":{"content":[{"type":"text","text":"starting"}]}}"#,
+            r#"{"type":"attachment","attachment":{"type":"queued_command","prompt":"[Threshing Floor prompt 2, from planner] stop and do X"}}"#,
+            r#"{"type":"assistant","message":{"content":[{"type":"text","text":"did X"}]}}"#,
+        ]
+        .join("\n");
+        assert_eq!(last_reply(&jsonl, AskId(2)), Ok("did X".to_string()));
+        let other = r#"{"type":"attachment","attachment":{"type":"file","prompt":"[Threshing Floor prompt 2, from planner]"}}"#;
+        assert!(last_reply(other, AskId(2)).is_err());
     }
 
     /// Two senders to one worker go in send order: the second is not looked

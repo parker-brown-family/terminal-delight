@@ -444,6 +444,16 @@ worker is ready, by these rules (`app/src/prompt.rs`):
   worker woken from sleep is a new process holding its old conversation, and its
   prompt says so under the header: background shells, permissions granted for
   that session only, and running loops are gone (`prompt::WOKEN_NOTE`).
+- **Or at once, as a steer.** With `steer: true` the words are typed into a
+  worker that is working as well as one at rest, and it takes them at its next
+  tool call, the way its person steers a busy agent (Claude Code writes them as
+  a `queued_command` attachment). Only the waiting for the turn to end is
+  skipped: every other rule here holds. A steer goes beside the sender's own
+  open prompt to that worker, usually the turn it steers, and is not held
+  behind the worker's queue; one untyped steer per sender and worker. A line
+  under the header tells the worker it came mid-turn (`prompt::STEER_NOTE`).
+  Agents on another machine do not take it. Parker, 2026-11-19: "coordinator
+  can prompt while a worker is working" (#1515).
 - **Never over a person.** A pane its person typed in during the last minute,
   and one showing a picker the workbench's dial raised, waits. The clocks are
   slow on purpose: the work runs while its person is away.
@@ -465,7 +475,9 @@ worker is ready, by these rules (`app/src/prompt.rs`):
   `[Threshing Floor prompt <id>, from …]`.
 - **One at a time.** One prompt in flight from a sender to a worker
   (`prompt_busy`), and a worker's prompts from several senders go in send order,
-  each after the last has ended.
+  each after the last has ended. A steer is the exception above, and even it
+  never shares the worker's prompt: nothing is pasted while another prompt to
+  that worker sits pasted and not yet entered.
 - **A retry is safe.** `key` names a prompt: the same key from the same pane
   returns the first prompt instead of typing another.
 - **The pane's own write.** The bytes go through `TerminalView::type_prompt`, row
@@ -632,7 +644,7 @@ are a separate feature; `ctl doc note` does not write sticky notes.
 | `request_access` | `change` (`open_pane`, `close_pane`, `writes_on`, `expose_shells`, `events_on`; **0.5.0 development:** `ask_line`), `pid` (for `open_pane`, `close_pane` and `ask_line`), `why` (one sentence, at most 40 words) | Puts an ask on the person's attention rail with Yes and No, on the calling pane's own row. Changes nothing itself. Needs the master switch and a pane to call from; does **not** need Writes. See *An agent asks, a person answers* above. |
 | `ask_agent` *(0.5.0 dev)* | `pid`, `question` (up to 4,000 characters), `copy?` | Asks a pane along a line that reaches `ask`. Without `copy`: the cheap answer, at once (`seat`, `summary`, `note`, `recent_tools`, `ask_id`, `via`). With `copy`: an `ask_id`, the `stage`, and what the copy reads (`reads`, `null` when unknown) against the `press_limit`. Refused by name without a line. Does not need Writes. See *Asking another agent* above. |
 | `ask_answer` *(0.5.0 dev)* | `ask_id` | How a copy is getting on, and its answer once it has one. Only the pane that asked can read it. |
-| `prompt_agent` *(0.5.0 dev)* | `pid`, `prompt` (up to 32,000 characters), `key?` (up to 64 characters) | Gives a pane work along a line that reaches `prompt`: the words are typed into its conversation when it is at rest. Returns a `prompt_id` and the stage at once. Refused by name without a prompt line. Does not need Writes: the prompt line is the person's grant. See *Prompting another agent* above. |
+| `prompt_agent` *(0.5.0 dev)* | `pid`, `prompt` (up to 32,000 characters), `key?` (up to 64 characters), `steer?` | Gives a pane work along a line that reaches `prompt`: the words are typed into its conversation when it is at rest, or into its running turn with `steer`. Returns a `prompt_id` and the stage at once. Refused by name without a prompt line. Does not need Writes: the prompt line is the person's grant. See *Prompting another agent* above. |
 | `prompt_status` *(0.5.0 dev)* | `prompt_id`, `wait_seconds?` (0 to 6) | How a prompt is getting on (`waiting`, `typing`, `delivered`, `working`, `finished`, `failed`, `expired`), and the worker's last message once it has finished. Only the pane that sent it can read it. |
 | `floor_position` *(0.5.0 dev)* | _(none)_ | Where the caller stands on the Threshing Floor: `seated`, `org`, `role` (`orchestrator`, `manager`, `worker`, `alone`), `lines_out` and `lines_in`, each `{pid, pane, tab, agent, rung, listed}`, where `listed` says whether that pane is in the caller's `list_panes` and `agent` is `null` for a pane that is not. `role` is read from those two lists, whole-org lines and bypasses included. Refused for a caller the window cannot place. |
 | `grep` | `query` (exact, case-insensitive substring), `scrollback?` (recent lines/pane, default 2000, max 50000) | Searches every **exposed** pane's recent scrollback. Returns, per matching pane, its identity (`pid`/`tab`/`title`/`mode`) and the matching lines as `{line, col, text}` (capped 50/pane). Read-only — it reads on-screen text, never writes. Use it to find *where* something is across the whole wall (an error, a path, a value). |

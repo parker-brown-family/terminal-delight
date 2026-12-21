@@ -6347,6 +6347,12 @@ impl Workspace {
         } else {
             crate::prompt::header(id, &sender, c.read(cx).shell_pid(), returns)
         };
+        // A steer says so under the header, which stays the first line.
+        let header = if req.steer {
+            format!("{header}\n{}", crate::prompt::STEER_NOTE)
+        } else {
+            header
+        };
         let taken = self.prompts.send_durable(
             crate::prompt::NewPrompt {
                 id,
@@ -6359,6 +6365,7 @@ impl Workspace {
                 brief_len: entry.question_len,
                 brief_sha256: entry.question_sha256.clone(),
                 now_ms: now,
+                steer: req.steer,
             },
             &self.prompt_key_path,
         );
@@ -11010,6 +11017,7 @@ mod tests {
                         target,
                         brief: "check the build".into(),
                         key: None,
+                        steer: false,
                     }),
                     cx,
                 )
@@ -12613,6 +12621,7 @@ mod tests {
                     target: pid,
                     brief: brief.into(),
                     key: None,
+                    steer: false,
                 }),
                 cx,
             )
@@ -12651,6 +12660,7 @@ mod tests {
                         target,
                         brief: "new work".into(),
                         key: Some(key.into()),
+                        steer: false,
                     }),
                     cx,
                 )
