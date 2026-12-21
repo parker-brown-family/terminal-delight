@@ -32,6 +32,7 @@ use std::time::{Duration, Instant};
 use parking_lot::MutexGuard;
 use polling::{Event as Interest, Events, PollMode, Poller};
 
+use super::handover::{Handover, Released};
 use super::{Event, Listener, Shared, WindowSize};
 
 /// The poller key for the terminal's own descriptor.
@@ -60,6 +61,11 @@ pub enum Msg {
     Shutdown,
     /// Explicit close, with observed cleanup returned by the source owner.
     Close(Sender<Option<CloseReport>>),
+    /// Stop reading and give the terminal back without ending its program:
+    /// the first step of handing it to another reader, in this process or
+    /// another (issue 388). The reply is `None` for a source that cannot be
+    /// handed over, which is then closed as on [`Msg::Close`].
+    Release(Sender<Option<Released>>),
 }
 
 /// A signal being delivered and an exit being observed are different facts.
@@ -118,6 +124,24 @@ impl Notifier {
         rx.recv_timeout(Duration::from_secs(1)).ok().flatten()
     }
 
+    /// Stop reading at a turn boundary and hand the terminal back, its program
+    /// untouched. Every byte read before this was parsed; every byte not yet
+    /// read stays in the terminal for whoever reads it next.
+    ///
+    /// Waits for the answer with no deadline. A deadline here would be a way
+    /// to lose the terminal: a loop that answered after the caller stopped
+    /// listening would hand the terminal to nobody. The loop answers on its
+    /// next turn, and a loop that has ended drops the request, which ends the
+    /// wait. `None` when the loop has ended, or its source could not be handed
+    /// over, in which case the loop goes on reading as if never asked.
+    pub fn release(&self) -> Option<Released> {
+        let (tx, rx) = mpsc::channel();
+        if !self.send(Msg::Release(tx)) {
+            return None;
+        }
+        rx.recv().ok().flatten()
+    }
+
     /// Queue a message and wake the loop. `false` when the loop has ended.
     pub fn send(&self, msg: Msg) -> bool {
         let sent = self.tx.send(msg).is_ok();
@@ -153,6 +177,13 @@ pub trait Source: Send {
 
     /// The program's exit status, once it has exited.
     fn reap(&mut self) -> Option<ExitStatus> {
+        None
+    }
+
+    /// Give up the terminal without ending its program, leaving this source
+    /// empty so that dropping it does nothing to the program. `None` for a
+    /// source with no terminal of its own to give, such as a replica.
+    fn hand_over(&mut self) -> Option<Handover> {
         None
     }
 }
@@ -282,6 +313,21 @@ impl Pump {
                         closing = Some(reply);
                         break 'turn;
                     }
+                    Ok(Msg::Release(reply)) => match self.release() {
+                        Some(released) => match reply.send(Some(released)) {
+                            Ok(()) => return,
+                            // Nobody took it. The terminal is still this
+                            // loop's to read rather than nobody's to close.
+                            Err(mpsc::SendError(back)) => {
+                                if let Some(back) = back {
+                                    self.take_back(back);
+                                }
+                            }
+                        },
+                        None => {
+                            let _ = reply.send(None);
+                        }
+                    },
                     Err(TryRecvError::Empty) | Err(TryRecvError::Disconnected) => break,
                 }
             }
@@ -342,6 +388,81 @@ impl Pump {
         let report = self.source.close();
         if let Some(reply) = closing {
             let _ = reply.send(report);
+        }
+    }
+
+    /// Let the terminal go at this turn boundary, or keep it exactly as it was
+    /// when it cannot be handed over.
+    ///
+    /// The source leaves the poller first, so nothing is read after this.
+    /// Input queued for the program goes with the terminal, and so does this
+    /// loop's channel: anything a notifier sends from now on lands there for
+    /// whoever took the terminal, rather than being dropped with the loop.
+    fn release(&mut self) -> Option<Released> {
+        let _ = self.poller.delete(self.source.fd());
+        if let Some(child) = self.source.child_fd() {
+            let _ = self.poller.delete(child);
+        }
+        let Some(handover) = self.source.hand_over() else {
+            self.register();
+            return None;
+        };
+        let pending_input: Vec<u8> = self
+            .queue
+            .drain(..)
+            .flat_map(|w| w.bytes[w.written..].to_vec())
+            .collect();
+        let later = std::mem::replace(&mut self.rx, mpsc::channel().1);
+        Some(Released {
+            handover,
+            pending_input,
+            later,
+        })
+    }
+
+    /// A release nobody received: read the terminal again, as an adopted one,
+    /// with this loop's own core and channel, and the input it was holding.
+    fn take_back(&mut self, back: Released) {
+        let Released {
+            handover,
+            pending_input,
+            later,
+        } = back;
+        self.rx = later;
+        match super::pty::AdoptedPty::adopt(handover) {
+            Ok(source) => {
+                self.source = Box::new(source);
+                if !pending_input.is_empty() {
+                    self.queue.push_back(Writing {
+                        bytes: pending_input.into(),
+                        written: 0,
+                    });
+                }
+                self.reading = true;
+                self.wants_write = false;
+                self.register();
+            }
+            Err(err) => eprintln!("td: a released terminal nobody took could not be read again: {err}"),
+        }
+    }
+
+    /// Watch the source, and its child if it has one, again.
+    fn register(&mut self) {
+        // Safety: as in `spawn`, the pump owns both descriptors and deletes
+        // them from the poller before it drops them.
+        unsafe {
+            let _ = self.poller.add_with_mode(
+                self.source.fd().as_raw_fd(),
+                Interest::readable(SOURCE),
+                PollMode::Level,
+            );
+            if let Some(child) = self.source.child_fd() {
+                let _ = self.poller.add_with_mode(
+                    child.as_raw_fd(),
+                    Interest::readable(CHILD),
+                    PollMode::Level,
+                );
+            }
         }
     }
 

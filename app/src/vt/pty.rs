@@ -30,6 +30,7 @@ use std::{env, ptr};
 use rustix_openpty::openpty;
 use rustix_openpty::rustix::termios::{self, InputModes, OptionalActions, Winsize};
 
+use super::handover::Handover;
 use super::pump::{CloseReport, Source};
 use super::WindowSize;
 
@@ -332,6 +333,226 @@ impl Source for PtySource {
 
     fn close(&mut self) -> Option<CloseReport> {
         self.close_child()
+    }
+
+    /// The child is let go unsignalled and unreaped, and the master leaves
+    /// with the handover, so this source's drop has nothing left to close.
+    /// The child stays this process's child until this process exits; a
+    /// receiver in another process watches it through a pidfd instead.
+    fn hand_over(&mut self) -> Option<Handover> {
+        // The one step that can fail goes first, while the source is still
+        // whole: a failure leaves it reading exactly as before. The duplicate
+        // is the same open terminal, so whoever else holds a copy (a monitor
+        // that upgraded its weak reference) cannot end it by letting go.
+        let master = match self.master.as_ref()?.try_clone() {
+            Ok(file) => OwnedFd::from(file),
+            Err(err) => {
+                eprintln!("td: could not hand over a terminal: {err}");
+                return None;
+            }
+        };
+        let child = self.child.take()?;
+        let pid = child.id();
+        drop(child);
+        let pidfd = self.pidfd.take();
+        self.master.take();
+        Some(Handover { master, pid, pidfd })
+    }
+}
+
+/// A terminal whose program another process started: what a reader holds
+/// after a [`Handover`].
+///
+/// This process is not the program's parent, so it can watch the program end
+/// (through a pidfd) but cannot read how it ended: [`Source::reap`] is always
+/// `None`, an unknown status rather than a made-up one. The parent that
+/// started it, or whatever inherits it when that parent exits, reaps it.
+///
+/// Dropping one only closes this process's copy of the terminal. A handover
+/// that is staged and then abandoned must not touch a program that another
+/// process still holds; ending the program is [`Source::close`], which a
+/// reader calls when a pane is closed.
+pub struct AdoptedPty {
+    master: Option<File>,
+    pid: u32,
+    pidfd: Option<OwnedFd>,
+}
+
+impl AdoptedPty {
+    /// Take a handed-over terminal. Refused unless `pid` leads the terminal's
+    /// session and, when a pidfd came with it, that process is still running:
+    /// every later signal is aimed at that process, so a terminal must not be
+    /// adopted for one that has nothing to do with it.
+    pub fn adopt(handover: Handover) -> io::Result<AdoptedPty> {
+        let Handover { master, pid, pidfd } = handover;
+        let fd = master.as_raw_fd();
+        let leader = unsafe { libc::tcgetsid(fd) };
+        if leader < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        if leader as u32 != pid {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("the terminal's session is led by {leader}, not {pid}"),
+            ));
+        }
+        // Opened when the program started, if the sender had one; only
+        // looked up by number when it did not, and then checked against the
+        // terminal again below.
+        let pidfd = pidfd.or_else(|| pidfd_open(pid));
+        if let Some(pidfd) = &pidfd {
+            if job_exited(pidfd) == Some(true) {
+                return Err(io::Error::new(
+                    io::ErrorKind::NotFound,
+                    format!("the program {pid} has already exited"),
+                ));
+            }
+        }
+        if unsafe { libc::tcgetsid(fd) } as u32 != pid {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "the terminal changed hands while it was being adopted",
+            ));
+        }
+        // The non-blocking flag belongs to the open terminal and travels with
+        // it; set again in case a sender cleared it.
+        unsafe {
+            let flags = libc::fcntl(fd, libc::F_GETFL, 0);
+            libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK);
+        }
+        Ok(AdoptedPty {
+            master: Some(File::from(master)),
+            pid,
+            pidfd,
+        })
+    }
+
+    fn file(&self) -> &File {
+        self.master.as_ref().expect("live adopted terminal")
+    }
+
+    /// Hang up the program and every job in its session, then end whatever
+    /// ignores that. Every signal goes through a pidfd, never a number: this
+    /// process is not the program's parent, so nothing here keeps a number
+    /// from being reused once the program is reaped elsewhere. The jobs are
+    /// gathered before the hangup, so a job that outlives its shell is still
+    /// reached after the shell has gone.
+    fn close_adopted(&mut self) -> Option<CloseReport> {
+        let master = self.master.take()?;
+        let mut report = CloseReport {
+            hangup_sent: false,
+            kill_sent: false,
+            exit_observed: false,
+            observed_jobs_remaining: None,
+            error: None,
+        };
+        let Some(leader) = self.pidfd.take() else {
+            drop(master);
+            report.error = Some("no pidfd for the adopted program; its exit is unknown".into());
+            return Some(report);
+        };
+        let mut jobs = if job_exited(&leader) == Some(false) {
+            session_jobs(self.pid as i32, Duration::from_millis(100))
+        } else {
+            SessionJobs {
+                held: Vec::new(),
+                error: None,
+            }
+        };
+        // The scan matched by session number; if the leader went while it
+        // ran, that number may name another session, so trust nothing it
+        // found.
+        if job_exited(&leader) != Some(false) {
+            jobs.held.clear();
+        }
+        report.error = jobs.error.take();
+        if job_exited(&leader) == Some(false) {
+            signal_job(&leader, libc::SIGHUP);
+            report.hangup_sent = true;
+        }
+        for (_, fd) in &jobs.held {
+            signal_job(fd, libc::SIGHUP);
+        }
+        drop(master);
+        let all_gone = |jobs: &SessionJobs| {
+            job_exited(&leader) == Some(true)
+                && jobs.held.iter().all(|(_, fd)| job_exited(fd) == Some(true))
+        };
+        let wait = |jobs: &SessionJobs| {
+            let until = Instant::now() + Duration::from_millis(250);
+            while Instant::now() < until {
+                if all_gone(jobs) {
+                    return true;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            all_gone(jobs)
+        };
+        if !wait(&jobs) {
+            signal_job(&leader, libc::SIGKILL);
+            for (_, fd) in &jobs.held {
+                signal_job(fd, libc::SIGKILL);
+            }
+            report.kill_sent = true;
+            wait(&jobs);
+        }
+        report.exit_observed = job_exited(&leader) == Some(true);
+        report.observed_jobs_remaining = jobs
+            .held
+            .iter()
+            .map(|(_, fd)| job_exited(fd).map(|done| usize::from(!done)))
+            .collect::<Option<Vec<_>>>()
+            .map(|n| n.into_iter().sum());
+        if !report.exit_observed && report.error.is_none() {
+            report.error = Some("the adopted program has not exited after the close deadline".into());
+        }
+        Some(report)
+    }
+}
+
+impl Source for AdoptedPty {
+    fn fd(&self) -> BorrowedFd<'_> {
+        self.file().as_fd()
+    }
+
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        self.file().read(buf)
+    }
+
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.file().write(buf)
+    }
+
+    fn resize(&mut self, size: WindowSize) -> io::Result<()> {
+        let win = winsize(size);
+        let res = unsafe {
+            libc::ioctl(
+                self.file().as_raw_fd(),
+                libc::TIOCSWINSZ,
+                &win as *const Winsize,
+            )
+        };
+        if res < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    }
+
+    fn child_fd(&self) -> Option<BorrowedFd<'_>> {
+        self.pidfd.as_ref().map(|fd| fd.as_fd())
+    }
+
+    fn close(&mut self) -> Option<CloseReport> {
+        self.close_adopted()
+    }
+
+    fn hand_over(&mut self) -> Option<Handover> {
+        let master = self.master.take()?;
+        Some(Handover {
+            master: OwnedFd::from(master),
+            pid: self.pid,
+            pidfd: self.pidfd.take(),
+        })
     }
 }
 
