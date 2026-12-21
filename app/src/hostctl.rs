@@ -646,9 +646,15 @@ impl HostLink {
         cwd: Option<String>,
         resume: Option<String>,
         geom: PaneGeom,
+        desktop: Option<std::collections::BTreeMap<String, String>>,
     ) -> std::io::Result<(PaneInfo, Started)> {
         self.exchange(
-            Request::SpawnPane { cwd, resume, geom },
+            Request::SpawnPane {
+                cwd,
+                resume,
+                geom,
+                desktop,
+            },
             |reply| match reply {
                 Reply::Spawned { outcome, started } => Ok((outcome, started)),
                 other => Err(other),

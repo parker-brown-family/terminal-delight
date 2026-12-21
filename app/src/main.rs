@@ -6648,9 +6648,15 @@ fn make_pane_host_spawned(
     window: &mut Window,
     cx: &mut Context<Workspace>,
 ) -> std::io::Result<Entity<TerminalView>> {
-    let (info, started) =
-        ctx.link
-            .spawn_pane(restore.cwd.clone(), restore.resume.clone(), born_geom())?;
+    // This window's desktop goes with the request: the host may have started
+    // before this desktop existed, or under another one (issue 1043).
+    let desktop = hostproto::desktop_environment(|key| std::env::var(key).ok());
+    let (info, started) = ctx.link.spawn_pane(
+        restore.cwd.clone(),
+        restore.resume.clone(),
+        born_geom(),
+        desktop,
+    )?;
     if started == hostctl::Started::Already {
         eprintln!(
             "terminal-delight: pane {} is already running that agent; showing it \
