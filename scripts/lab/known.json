@@ -143,40 +143,16 @@
       "issue": null
     },
     {
-      "id": "sync-opened-in-a-mode-list-is-lost-at-a-close",
-      "kind": "chunk",
-      "core": "rio",
-      "neutralize": {
-        "strip": "\\x1b\\[\\?(?:[0-9]*;)+2026(?:;[0-9]*)*h|\\x1b\\[\\?2026(?:;[0-9]*)+h"
-      },
-      "wrong": "rio-vt and vte 0.15 (the same design)",
-      "reason": "While an update is open, both parsers buffer bytes and scan only for the exact ESC [ ? 2026 h and ESC [ ? 2026 l. When the update closes, the buffer is replayed through the ordinary parser; an update opened inside it by a mode list (ESC [ ? 25 ; 2026 h) sets its deadline during that replay, and the close then clears the deadline, so the new update is lost and its frame is drawn at once. Arriving in the next read, the same opener works. So the screen depends on where reads end, the same way in both cores. The plain opener is found by the scan and survives. Programs mostly send ESC [ ? 2026 h on its own, so this is rare; TD's text guard could cure it for rio-vt by splitting a read after a close as it splits before an open.",
-      "evidence": "size 10x1: writes \"a\\x1b[?2026h\", \"b\\x1b[?2026l\\x1b[?25;2026hc\" -> \"abc\" with no update open, in both cores; the opener in its own read -> \"ab\", update open; \"\\x1b[?2026h\" in place of the mode list -> \"ab\", update open",
-      "issue": null
-    },
-    {
       "id": "sync-opened-in-a-mode-list-is-lost-at-a-close-on-alacritty",
       "kind": "chunk",
       "core": "alacritty",
       "neutralize": {
         "strip": "\\x1b\\[\\?(?:[0-9]*;)+2026(?:;[0-9]*)*h|\\x1b\\[\\?2026(?:;[0-9]*)+h"
       },
-      "wrong": "rio-vt and vte 0.15 (the same design)",
-      "reason": "The same as sync-opened-in-a-mode-list-is-lost-at-a-close, in vte 0.15 under alacritty_terminal: a chunk entry names one core, so the shared cause is listed once per core.",
-      "evidence": "as sync-opened-in-a-mode-list-is-lost-at-a-close",
+      "wrong": "vte 0.15, under alacritty_terminal",
+      "reason": "While an update is open, vte 0.15 under alacritty_terminal buffers bytes and scans only for the exact ESC [ ? 2026 h and ESC [ ? 2026 l. When the update closes, the buffer is replayed through the ordinary parser; an update opened inside it by a mode list (ESC [ ? 25 ; 2026 h) sets its deadline during that replay, and the close then clears the deadline, so the new update is lost and its frame is drawn at once. Arriving in the next read, the same opener works. Programs mostly send ESC [ ? 2026 h on its own, so this is rare. rio-vt had the same fault through TD's hold until TD's text guard began ending a read after a close (issue 1531); alacritty is the referee and never ships, so this entry is the reference core's alone.",
+      "evidence": "size 10x1: writes \"a\\x1b[?2026h\", \"b\\x1b[?2026l\\x1b[?25;2026hc\" -> \"abc\" with no update open under alacritty; the opener in its own read -> \"ab\", update open; \"\\x1b[?2026h\" in place of the mode list -> \"ab\", update open",
       "issue": null
-    },
-    {
-      "id": "sync-opened-by-dcs-is-lost-at-a-close",
-      "kind": "chunk",
-      "core": "rio",
-      "neutralize": {
-        "strip": "(?<=\\x1b\\[\\?2026l)\\x1bP=1s(?:\\x1b\\\\)?"
-      },
-      "wrong": "rio-vt",
-      "reason": "The same cause as sync-opened-in-a-mode-list-is-lost-at-a-close, with the legacy DCS = 1 s opener in place of the mode list: an update opened in the read that closes another sets its deadline during the replay and the close then clears it. The entry covers only an opener directly after the close; one anywhere else still fails the run.",
-      "evidence": "size 2x1: writes \"\\x1b[?2026\", \"h\", \"\\x1b[?2026l\\x1bP=1s\", \"\\x1b\\\\1\" joined into one read -> update lost; as separate reads -> update open (run 45708322124, gen-2/3853)",
-      "issue": 1531
     },
     {
       "id": "primary-device-attributes-differ",

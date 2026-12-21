@@ -1016,6 +1016,54 @@ mod tests {
         assert_eq!(first(&term), 'h', "drawn when the update closed");
     }
 
+    /// An update opened by the older string `ESC P = 1 s` in the read that
+    /// closes the one before it stays open, wherever the reads end (issue
+    /// 1531; Terminal Lab run 45708322124, `gen-2/3853`). The four writes are
+    /// the lab's, shrunk: fed one read each and then joined into one read,
+    /// the screen and the open update must agree.
+    #[test]
+    fn an_older_opener_in_the_read_that_closes_an_update_keeps_its_update() {
+        use crate::vt::{Column, Line, Point};
+        let writes: [&[u8]; 4] = [b"\x1b[?2026", b"h", b"\x1b[?2026l\x1bP=1s", b"\x1b\\1"];
+        let state = |term: &Term| {
+            (
+                term.cell(Point::new(Line(0), Column(0))).c,
+                term.sync_deadline().is_some(),
+            )
+        };
+        let mut apart = Term::new(TermSize::new(2, 1, 8, 16), Arc::new(Heard::default()));
+        for write in writes {
+            apart.advance(write);
+        }
+        let mut joined = Term::new(TermSize::new(2, 1, 8, 16), Arc::new(Heard::default()));
+        joined.advance(&writes.concat());
+        assert_eq!(state(&joined), state(&apart), "joined against apart");
+        assert_ne!(
+            state(&apart).0,
+            '1',
+            "drawn while its update was open: torn"
+        );
+        assert!(state(&apart).1, "the second update is still open");
+    }
+
+    /// The same, with the update opened inside a mode list rather than by the
+    /// older string, which the hold's search for exact openers cannot see
+    /// (the Terminal Lab's `sync-opened-in-a-mode-list-is-lost-at-a-close`).
+    #[test]
+    fn an_opener_in_a_mode_list_in_the_read_that_closes_an_update_keeps_its_update() {
+        use crate::vt::{Column, Line, Point};
+        let writes: [&[u8]; 2] = [b"a\x1b[?2026h", b"b\x1b[?2026l\x1b[?25;2026hc"];
+        let mut term = Term::new(TermSize::new(10, 1, 8, 16), Arc::new(Heard::default()));
+        for write in writes {
+            term.advance(write);
+        }
+        let row: String = (0..3)
+            .map(|x| term.cell(Point::new(Line(0), Column(x))).c)
+            .collect();
+        assert_eq!(row.trim_end(), "ab", "c drawn while its update was open");
+        assert!(term.sync_deadline().is_some(), "the second update is open");
+    }
+
     /// rio-vt's own rule for which temporary file it may delete is that the
     /// path contains the marker somewhere, so a path through a marked
     /// directory reaches any file the terminal can delete. TD's guard hands

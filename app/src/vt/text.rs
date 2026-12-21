@@ -25,6 +25,15 @@
 //! one: `ESC [ ? 2026 h`, and the older string `ESC P = 1 s ESC \`, which
 //! the hold honours too.
 //!
+//! **And ends where the program ends it.** A read is ended after a closer too,
+//! in either form (`ESC [ ? 2026 l`, `ESC P = 2 s ESC \`). When an update
+//! closes, the hold replays its bytes to the core and then ends the update; an
+//! opener the core read in the same piece, after the closer, would be ended
+//! with it, and the next frame drawn at once (issue 1531). The hold itself
+//! finds only the exact openers, so an opener in a mode list (`ESC [ ? 25 ;
+//! 2026 h`) or a `ESC P = 1 s` whose terminator has not arrived yet was lost.
+//! Begun in a read of its own, after the close, either opens its update.
+//!
 //! **Setting origin mode homes the cursor.** Setting DECOM moves the cursor to
 //! the top of the scrolling region; rio-vt (0.5.31 too) leaves it where it was, so a
 //! cursor position follows the sequence (the Terminal Lab found it,
@@ -82,8 +91,9 @@ pub(super) struct TextGuard {
     /// long to hold, so it has partly gone to the core already and is passed
     /// as it is.
     oversized: bool,
-    /// Inside a DCS string whose body so far could still be `=1s`, the older
-    /// way to open a synchronized update: the body read so far.
+    /// Inside a DCS string whose body so far could still be `=1s` or `=2s`,
+    /// the older way to open or close a synchronized update: the body read so
+    /// far.
     dcs: Option<Vec<u8>>,
     /// That string has just ended at an `ESC`, so the read ends after the `\`
     /// that completes its terminator.
@@ -92,6 +102,9 @@ pub(super) struct TextGuard {
 
 /// The body of the DCS string that opens a synchronized update.
 const OPEN_SYNC: &[u8] = b"=1s";
+
+/// The body of the DCS string that closes one.
+const CLOSE_SYNC: &[u8] = b"=2s";
 
 /// What to do with a control sequence once it is whole.
 struct Verdict {
@@ -269,23 +282,26 @@ impl TextGuard {
                 }
                 State::Str => {
                     // Nothing in a string is changed; only its end matters,
-                    // and whether it opens a synchronized update.
+                    // and whether it opens or closes a synchronized update.
                     let end = super::kitty::string_end(&bytes[i..]);
                     if let Some(body) = &mut self.dcs {
                         body.extend_from_slice(&bytes[i..i + end.unwrap_or(bytes.len() - i)]);
-                        if !OPEN_SYNC.starts_with(body) {
+                        if !OPEN_SYNC.starts_with(body) && !CLOSE_SYNC.starts_with(body) {
                             self.dcs = None;
                         }
                     }
                     match end {
                         Some(at) => {
                             i += at;
-                            let opens_sync = self.dcs.take().as_deref() == Some(OPEN_SYNC);
+                            let ends_read = self
+                                .dcs
+                                .take()
+                                .is_some_and(|body| body == OPEN_SYNC || body == CLOSE_SYNC);
                             match bytes[i] {
                                 ESC => {
                                     start = i;
                                     self.state = State::Escape;
-                                    self.sync_at_terminator = opens_sync;
+                                    self.sync_at_terminator = ends_read;
                                     i += 1;
                                 }
                                 // A cancelled string opens nothing.
@@ -296,7 +312,7 @@ impl TextGuard {
                                 _ => {
                                     self.state = State::Ground;
                                     i += 1;
-                                    if opens_sync {
+                                    if ends_read {
                                         emit(core, &bytes[pass..i]);
                                         pass = i;
                                     }
@@ -426,9 +442,10 @@ impl TextGuard {
             }
             again
         });
+        // An update opened or closed: the core's read ends with it.
         Verdict {
             instead,
-            split: last == b'h' && kept.contains(&2026),
+            split: kept.contains(&2026),
         }
     }
 }
@@ -677,9 +694,53 @@ mod tests {
     }
 
     #[test]
+    fn a_synchronized_update_ends_a_read_where_it_closes() {
+        for (stream, closed) in [
+            (&b"frame\x1b[?2026lafter"[..], &b"frame\x1b[?2026l"[..]),
+            (b"frame\x1b[?25;2026lafter", b"frame\x1b[?25;2026l"),
+            (b"frame\x1bP=2s\x1b\\after", b"frame\x1bP=2s\x1b\\"),
+        ] {
+            assert_eq!(
+                pieces(stream, &[]),
+                vec![closed.to_vec(), b"after".to_vec()],
+                "{stream:?}"
+            );
+        }
+    }
+
+    /// Issue 1531, at the read boundaries the Terminal Lab found it at: an
+    /// update opened by `ESC P = 1 s` straight after the close of another.
+    /// Whether the four writes come as four reads or one, the close ends the
+    /// core's read, so the opener after it is never replayed with the update
+    /// it follows and ended with it.
+    #[test]
+    fn an_opener_after_a_close_is_never_in_the_closing_read() {
+        let stream = b"\x1b[?2026h\x1b[?2026l\x1bP=1s\x1b\\1";
+        assert_eq!(
+            pieces(stream, &[7, 8, 21]),
+            vec![
+                b"\x1b[?2026h".to_vec(),
+                b"\x1b[?2026l".to_vec(),
+                b"\x1bP=1s".to_vec(),
+                b"\x1b\\".to_vec(),
+                b"1".to_vec(),
+            ]
+        );
+        assert_eq!(
+            pieces(stream, &[]),
+            vec![
+                b"\x1b[?2026h".to_vec(),
+                b"\x1b[?2026l".to_vec(),
+                b"\x1bP=1s\x1b\\".to_vec(),
+                b"1".to_vec(),
+            ]
+        );
+    }
+
+    #[test]
     fn other_strings_and_a_cancelled_opener_split_nothing() {
         for stream in [
-            &b"a\x1bP=2s\x1b\\b"[..],
+            &b"a\x1bP=2sx\x1b\\b"[..],
             b"a\x1bP=1sx\x1b\\b",
             b"a\x1b]0;=1s\x1b\\b",
             b"a\x1bP=1s\x18b",
