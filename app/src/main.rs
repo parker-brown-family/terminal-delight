@@ -87,6 +87,7 @@ mod hold;
 mod host;
 mod hostctl;
 mod hostproto;
+mod hostrestart;
 mod hud;
 mod inbox;
 mod inbox_view;
@@ -17881,6 +17882,7 @@ impl Workspace {
             reach: lp.reach,
             cwd: project.path.clone(),
             opener: None,
+            fork: None,
         };
         // The briefing is per SESSION, not per pane: it tells the agent to
         // compute its own drop directory from `$TD_PANE_ID`, which the host
@@ -20992,6 +20994,7 @@ impl Workspace {
                     .map(|p| p.path.clone())
                     .unwrap_or_else(|| std::path::PathBuf::from("~")),
                 opener: None,
+                fork: None,
             };
             let briefing = recipe
                 .takes_briefing()
