@@ -24,6 +24,9 @@
 //!   be sitting. Enter is pressed once and never again.
 //! - **One at a time per worker.** Prompts to one worker go in send order, the
 //!   next only after the last has ended, so two senders never interleave.
+//!   A prompt's wait for rest stands still while the worker takes a turn for
+//!   a prompt ahead of it, so a long turn never spends the next sender's wait
+//!   ([`Sent::waiting_from`]).
 
 use std::collections::{HashMap, VecDeque};
 use std::io::{self, Write as _};
@@ -237,6 +240,10 @@ pub struct Sent {
     pub brief_len: usize,
     pub brief_sha256: String,
     pub sent_ms: u64,
+    /// Where its wait for rest is counted from: its send, moved on while the
+    /// worker is taking a turn for a prompt ahead of it, so it reaches the
+    /// head of its worker's queue with its whole wait still to run (#1576).
+    pub waiting_from: u64,
     pub stage: PromptStage,
     /// When it was last woken, while asleep or resting.
     pub woke_ms: Option<u64>,
@@ -552,6 +559,7 @@ impl PromptBook {
             brief_len: p.brief_len,
             brief_sha256: p.brief_sha256,
             sent_ms: p.now_ms,
+            waiting_from: p.now_ms,
             stage: PromptStage::Waiting {
                 worker: String::new(),
             },
@@ -679,17 +687,26 @@ impl PromptBook {
     /// at a time; the answer is what the window must do, in order.
     pub fn tick(&mut self, now_ms: u64, mut look: impl FnMut(&Sent) -> Worker) -> Vec<Act> {
         let mut acts = Vec::new();
-        let mut seen_workers: Vec<u32> = Vec::new();
+        // Each worker looked at, and whether its head prompt has been typed.
+        let mut seen_workers: Vec<(u32, bool)> = Vec::new();
         for i in 0..self.sent.len() {
             let pid = self.sent[i].target_pid;
             if !self.sent[i].stage.is_open() {
                 continue;
             }
-            if seen_workers.contains(&pid) {
-                // Behind another prompt it is not looked at, but its wait still
-                // runs out: a person's notes can hold the head for hours.
+            if let Some(&(_, head_typed)) = seen_workers.iter().find(|(p, _)| *p == pid) {
+                // Behind another prompt it is not looked at. While the worker
+                // is taking that prompt's turn its wait stands still, however
+                // long the turn runs (#1576); while that prompt is itself still
+                // waiting for rest, its wait runs out too: a person's notes can
+                // hold the head for hours.
                 let s = &mut self.sent[i];
-                if matches!(s.stage, PromptStage::Waiting { .. }) && overdue(s, now_ms) {
+                if !matches!(s.stage, PromptStage::Waiting { .. }) {
+                    continue;
+                }
+                if head_typed {
+                    s.waiting_from = now_ms;
+                } else if overdue(s, now_ms) {
                     end(
                         s,
                         failed("another prompt was still ahead of it when its wait ran out"),
@@ -699,7 +716,6 @@ impl PromptBook {
                 }
                 continue;
             }
-            seen_workers.push(pid);
             let w = look(&self.sent[i]);
             let s = &mut self.sent[i];
             let before = s.stage.word();
@@ -707,6 +723,9 @@ impl PromptBook {
             if s.stage.word() != before {
                 acts.push(Act::Record(s.id));
             }
+            // A head that ended on this look is not a turn under way: one that
+            // gave up waiting for rest leaves those behind it their own clocks.
+            seen_workers.push((pid, s.stage.is_open() && s.stage.is_typed()));
         }
         self.prune(now_ms);
         acts
@@ -748,7 +767,7 @@ fn overdue(s: &Sent, now: u64) -> bool {
     } else {
         WAIT_FOR_REST_MS
     };
-    now.saturating_sub(s.sent_ms) > most
+    now.saturating_sub(s.waiting_from) > most
 }
 
 /// One prompt's move on one tick.
@@ -1553,6 +1572,72 @@ mod tests {
                 reply_unknown: None
             }
         );
+    }
+
+    /// #1576, the issue's own reproducer: two senders prompt one worker at
+    /// once, and the first sender's turn runs past ten minutes. The second
+    /// prompt is typed once the worker settles, because its wait for rest
+    /// stood still while the worker took the turn ahead of it. Once it is at
+    /// the head its ten minutes run as before.
+    ///
+    /// Mutation-tested: counting the wait from the send again (the old
+    /// `sent_ms`) fails this where prompt 2 should be pasted; treating a head
+    /// that ended on its look as a turn under way fails the notes test above.
+    #[test]
+    fn a_long_turn_ahead_does_not_spend_the_next_senders_wait() {
+        // Drive prompt 1 to Working, then keep it working past ten minutes.
+        let run_first = |b: &mut PromptBook| -> u64 {
+            b.send(new(1, 1, 500, None)).unwrap();
+            b.send(new(2, 2, 500, None)).unwrap();
+            b.tick(T0 + 10, |_| worker(Seen::Ready));
+            let t = T0 + 10 + SETTLE_MS;
+            assert!(b
+                .tick(t, |_| worker(Seen::Ready))
+                .contains(&Act::Paste(AskId(1))));
+            let pasted = with_rows(
+                worker(Seen::Unreadable),
+                &["> [Threshing Floor prompt 1, from planner"],
+            );
+            assert!(b
+                .tick(t + E, |_| pasted.clone())
+                .contains(&Act::Enter(AskId(1))));
+            let mut now = t + E;
+            while now < T0 + WAIT_FOR_REST_MS + 60_000 {
+                now += 30_000;
+                b.tick(now, |_| worker(Seen::Working));
+                assert!(
+                    stage(b, 2).is_open(),
+                    "prompt 2 failed behind a turn at {now}"
+                );
+            }
+            assert!(matches!(stage(b, 1), PromptStage::Working { .. }));
+            // Back at rest: prompt 1 is read and finished.
+            b.tick(now + 1_000, |_| worker(Seen::Ready));
+            let acts = b.tick(now + 1_000 + SETTLE_MS, |_| worker(Seen::Ready));
+            assert_eq!(acts, vec![Act::ReadReply(AskId(1))]);
+            assert!(b.replied(AskId(1), Ok("done".into()), now + 1_000 + SETTLE_MS));
+            now + 1_000 + SETTLE_MS
+        };
+
+        let mut b = PromptBook::default();
+        let done = run_first(&mut b);
+        assert!(matches!(stage(&b, 2), PromptStage::Waiting { .. }));
+        b.tick(done + 100, |_| worker(Seen::Ready));
+        let acts = b.tick(done + 100 + SETTLE_MS, |_| worker(Seen::Ready));
+        assert!(acts.contains(&Act::Paste(AskId(2))), "{:?}", stage(&b, 2));
+        assert_eq!(stage(&b, 2), PromptStage::Typing);
+
+        // At the head, a worker that never rests still costs it ten minutes,
+        // counted from when the turn ahead ended, not before.
+        let mut b = PromptBook::default();
+        let done = run_first(&mut b);
+        b.tick(done + WAIT_FOR_REST_MS - 1_000, |_| worker(Seen::Working));
+        assert!(stage(&b, 2).is_open());
+        b.tick(done + WAIT_FOR_REST_MS + 1_000, |_| worker(Seen::Working));
+        match stage(&b, 2) {
+            PromptStage::Failed { why } => assert!(why.contains("ten minutes"), "{why}"),
+            other => panic!("still {other:?}"),
+        }
     }
 
     /// Nothing is typed into a worker that is not at its own prompt at rest.
