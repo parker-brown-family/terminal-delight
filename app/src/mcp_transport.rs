@@ -288,6 +288,7 @@ fn scoped_snapshot(
             vec![]
         },
         chart: ws.chart.clone(),
+        lost: ws.floor_lost_lines(cx),
         orgs: ws.floor_orgs.clone(),
         promoted: ws.team.orchestrators.clone(),
         moved: ws.mcp_moves(cx),
@@ -696,6 +697,7 @@ mod tests {
             engineering_allowed: false,
             documents: vec![],
             chart: crate::threshing_floor::Chart::default(),
+            lost: crate::threshing_floor::LostLines::default(),
             orgs: crate::threshing_floor::Orgs::default(),
             promoted: Default::default(),
             moved: vec![],

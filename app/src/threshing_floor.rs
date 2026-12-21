@@ -333,6 +333,67 @@ impl Line {
     }
 }
 
+/// When this window first saw each line go lost ([`Chart::lost_from`]), for
+/// the lines whose near end a pane still holds: a lost line out of a seat
+/// nobody holds has nobody to tell.
+///
+/// Kept by the window, never saved. A line already lost when the window
+/// started is recorded with no time, so it is reported where an agent asks
+/// about its lines and never repeated on every answer: those are the leftovers
+/// of earlier runs (team agents finished and closed), which no person can see
+/// on the Floor to erase. A line lost while this window runs is news, and is
+/// told on every answer until it mends or a person removes it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct LostLines {
+    /// `(from, to)` to the epoch milliseconds the loss was first seen, or
+    /// `None` for a line already lost when the window started.
+    seen: std::collections::BTreeMap<(SeatId, SeatId), Option<u64>>,
+}
+
+impl LostLines {
+    fn lost<'a>(
+        chart: &'a Chart,
+        held: &'a std::collections::BTreeSet<SeatId>,
+    ) -> impl Iterator<Item = (SeatId, SeatId)> + 'a {
+        chart
+            .lines
+            .iter()
+            .filter(|l| held.contains(&l.from) && !held.contains(&l.to))
+            .map(|l| (l.from, l.to))
+    }
+
+    /// What a window that has just opened finds: every lost line is from
+    /// before it, with no time.
+    pub fn at_start(chart: &Chart, held: &std::collections::BTreeSet<SeatId>) -> Self {
+        Self {
+            seen: Self::lost(chart, held).map(|k| (k, None)).collect(),
+        }
+    }
+
+    /// Bring the record up to the chart and panes as they are now: a line newly
+    /// lost is stamped `now_ms`, one already recorded keeps its first time, and
+    /// one that mended (its pane came back, or the line was erased) is dropped.
+    pub fn refresh(
+        &mut self,
+        chart: &Chart,
+        held: &std::collections::BTreeSet<SeatId>,
+        now_ms: u64,
+    ) {
+        let now: std::collections::BTreeSet<(SeatId, SeatId)> = Self::lost(chart, held).collect();
+        self.seen.retain(|k, _| now.contains(k));
+        for k in now {
+            self.seen.entry(k).or_insert(Some(now_ms));
+        }
+    }
+
+    /// When the line `from` → `to` was first seen lost: `Some(Some(ms))` while
+    /// this window ran, `Some(None)` before it started, `None` when this record
+    /// has no such lost line.
+    pub fn noticed(&self, from: SeatId, to: SeatId) -> Option<Option<u64>> {
+        self.seen.get(&(from, to)).copied()
+    }
+}
+
 /// One end of a relationship a person drew. A relationship points at a single
 /// seated pane, or at a whole org — which stands for every seat in that org,
 /// resolved live when the rules are asked, so a pane joining or leaving the org
@@ -583,6 +644,18 @@ impl Chart {
         self.lines.retain(|l| l.from != seat && l.to != seat);
         self.org_lines
             .retain(|l| l.from.seat() != Some(seat) && l.to.seat() != Some(seat));
+    }
+
+    /// The lines out of `seat` whose far end no pane holds any more (#1503):
+    /// the worker's pane closed, or went with its agent. The line is still on
+    /// the chart, but it reaches nothing, so [`reach`] and every answer built
+    /// on it drop it without a word. `held` is every seat a pane in the window
+    /// holds now.
+    pub fn lost_from(&self, seat: SeatId, held: &std::collections::BTreeSet<SeatId>) -> Vec<&Line> {
+        self.lines
+            .iter()
+            .filter(|l| l.from == seat && !held.contains(&l.to))
+            .collect()
     }
 
     /// An org was deleted: every org line that names it at either end goes.
@@ -1905,6 +1978,59 @@ mod tests {
             reach_between(&other, &orgs, 1, 2, AgentAccess::Open),
             Reach::Seen
         );
+    }
+
+    /// #1503: a line whose worker's pane has gone is found, kept apart from
+    /// one already lost when the window opened, timed once, and forgotten when
+    /// it mends.
+    #[test]
+    fn a_line_whose_far_pane_has_gone_is_found_and_timed_once() {
+        let mut chart = Chart::default();
+        chart.draw(SeatId(1), SeatId(2), Rung::Prompt);
+        chart.draw_team(SeatId(1), SeatId(3), Rung::Prompt);
+        chart.draw(SeatId(4), SeatId(5), Rung::Ask);
+        let held = |seats: &[u64]| seats.iter().map(|s| SeatId(*s)).collect();
+
+        // Seat 3's pane closed before the window opened.
+        let start: std::collections::BTreeSet<SeatId> = held(&[1, 2]);
+        let lost: Vec<_> = chart
+            .lost_from(SeatId(1), &start)
+            .into_iter()
+            .map(|l| l.to)
+            .collect();
+        assert_eq!(lost, vec![SeatId(3)]);
+        let mut book = LostLines::at_start(&chart, &start);
+        assert_eq!(book.noticed(SeatId(1), SeatId(3)), Some(None));
+        assert_eq!(
+            book.noticed(SeatId(1), SeatId(2)),
+            None,
+            "a held end is not lost"
+        );
+        // Nobody holds seat 4, so its line has nobody to tell.
+        assert_eq!(book.noticed(SeatId(4), SeatId(5)), None);
+
+        // Then seat 2's pane goes while the window runs.
+        let later = held(&[1]);
+        book.refresh(&chart, &later, 1_000);
+        assert_eq!(book.noticed(SeatId(1), SeatId(2)), Some(Some(1_000)));
+        assert_eq!(
+            book.noticed(SeatId(1), SeatId(3)),
+            Some(None),
+            "an old loss does not become news"
+        );
+        book.refresh(&chart, &later, 9_000);
+        assert_eq!(
+            book.noticed(SeatId(1), SeatId(2)),
+            Some(Some(1_000)),
+            "first seen, not last"
+        );
+
+        // Seat 2 comes back (a pane carrying it), and seat 3's line is erased.
+        chart.forget_seat(SeatId(3));
+        book.refresh(&chart, &held(&[1, 2]), 10_000);
+        assert_eq!(book.noticed(SeatId(1), SeatId(2)), None);
+        assert_eq!(book.noticed(SeatId(1), SeatId(3)), None);
+        assert_eq!(book, LostLines::default());
     }
 
     #[test]
