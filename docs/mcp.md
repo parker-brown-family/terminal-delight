@@ -454,6 +454,10 @@ worker is ready, by these rules (`app/src/prompt.rs`):
   takes its place in the queue, so it never starts a turn while the reply of
   the prompt ahead is still being read. One untyped steer per sender and worker. A line
   under the header tells the worker it came mid-turn (`prompt::STEER_NOTE`).
+  It is typed only while the worker's screen proves a running turn: its input
+  box is up, `esc to interrupt` or the live spinner is where the program draws
+  it, and nothing is asking the person (`hud::turn_is_running`). An old or quoted
+  status row is not proof, and on an unclear screen the steer waits.
   Agents on another machine do not take it. Parker, 2026-11-19: "coordinator
   can prompt while a worker is working" (#1515).
 - **Never over a person.** A pane its person typed in during the last minute,

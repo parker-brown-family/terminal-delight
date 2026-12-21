@@ -122,6 +122,11 @@ pub enum Seen {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Worker {
     pub seen: Seen,
+    /// The screen shows, beyond doubt, a turn running now
+    /// ([`crate::hud::turn_is_running`]). [`Seen::Working`] is looser: an old
+    /// status row satisfies it, which is safe for everything but typing. Only a
+    /// steer types into a running turn, and only on this.
+    pub running: bool,
     /// The worker's state in the person's words, for `prompt_status`.
     pub label: String,
     /// Whether the program at the worker's prompt has asked for bracketed
@@ -147,11 +152,31 @@ pub struct Worker {
     pub pid: Option<u32>,
 }
 
+impl Seen {
+    /// What a live agent's screen says to a prompt, given the state the reader
+    /// made of it. A question to the person outranks a turn and rest alike:
+    /// the reader decides those two without knowing every dialog, and typing on
+    /// its word alone could answer one.
+    pub fn of_screen(state: crate::hud::AgentState, rows: &[String]) -> Self {
+        use crate::hud::AgentState;
+        match state {
+            AgentState::Error => Self::Errored,
+            AgentState::Resting | AgentState::Asleep => Self::Dormant,
+            _ if crate::hud::asks_the_person(rows) => Self::Blocked,
+            AgentState::Idle => Self::Ready,
+            AgentState::Working => Self::Working,
+            AgentState::Blocked => Self::Blocked,
+            AgentState::Finished | AgentState::Unknown => Self::Unreadable,
+        }
+    }
+}
+
 impl Worker {
     /// A worker the window could not find.
     pub fn gone() -> Self {
         Self {
             seen: Seen::Gone,
+            running: false,
             label: "gone".to_string(),
             takes_paste: false,
             picker: false,
@@ -263,6 +288,9 @@ pub struct Sent {
     /// this prompt, so the worker is told what it lost (see [`paste_text`]).
     pub restarted: bool,
     pub pasted_ms: Option<u64>,
+    /// Pasted into a running turn, not at rest: its Enter needs that turn, or
+    /// rest, on the screen still.
+    pub mid_turn: bool,
     /// The bottom rows of the worker's screen just before the paste.
     pub before: Vec<String>,
     pub entered_ms: Option<u64>,
@@ -585,6 +613,7 @@ impl PromptBook {
             woke_ms: None,
             restarted: false,
             pasted_ms: None,
+            mid_turn: false,
             before: Vec::new(),
             entered_ms: None,
             errored_ms: None,
@@ -914,9 +943,16 @@ fn step(s: &mut Sent, w: &Worker, now: u64, acts: &mut Vec<Act>, behind: bool) {
                 }
                 Seen::Ready if !settled => "coming to rest".to_string(),
                 _ if at_prompt && w.unsure.is_some() => w.unsure.unwrap_or_default().to_string(),
+                Seen::Working if at_prompt && !w.running => {
+                    format!(
+                        "{}, but its screen does not show a running turn clearly",
+                        w.label
+                    )
+                }
                 _ if at_prompt => {
                     s.before = w.rows.clone();
                     s.pasted_ms = Some(now);
+                    s.mid_turn = w.seen == Seen::Working;
                     s.stage = PromptStage::Typing;
                     acts.push(Act::Paste(s.id));
                     return;
@@ -928,6 +964,8 @@ fn step(s: &mut Sent, w: &Worker, now: u64, acts: &mut Vec<Act>, behind: bool) {
                     }
                     format!("{}; waking it", w.label)
                 }
+                // Its state can still be called working: see `Seen::of_screen`.
+                Seen::Blocked => "showing a question for its person".to_string(),
                 _ => w.label.clone(),
             };
             s.stage = PromptStage::Waiting { worker };
@@ -975,7 +1013,15 @@ fn step(s: &mut Sent, w: &Worker, now: u64, acts: &mut Vec<Act>, behind: bool) {
                 );
                 return;
             }
-            if let Some(what) = w.unsure {
+            // A steer into a turn is entered on the same proof it was pasted on:
+            // a screen that has stopped giving it is waited for, not trusted.
+            let unclear = match w.seen {
+                Seen::Working => s.steer && !w.running,
+                Seen::Unreadable => s.mid_turn,
+                _ => false,
+            }
+            .then_some("its screen no longer shows a running turn clearly");
+            if let Some(what) = w.unsure.or(unclear) {
                 if since >= SHOW_PASTE_MS {
                     end(
                         s,
@@ -1592,6 +1638,7 @@ mod tests {
     fn worker(seen: Seen) -> Worker {
         Worker {
             seen,
+            running: seen == Seen::Working,
             label: format!("{seen:?}").to_lowercase(),
             takes_paste: true,
             picker: false,
@@ -2344,6 +2391,408 @@ mod tests {
                 matches!(stage(&b, 1), PromptStage::Waiting { .. }),
                 "{name}"
             );
+        }
+    }
+
+    /// A worker read off a real screen by the real parsers, the way the
+    /// window reads one, so a screen that fools a parser fools the test too.
+    fn on_screen(rows: &[&str]) -> Worker {
+        let rows: Vec<String> = rows.iter().map(|r| r.to_string()).collect();
+        let state = crate::hud::parse_status_line(&rows).state;
+        let seen = Seen::of_screen(state, &rows);
+        Worker {
+            running: crate::hud::turn_is_running(&rows),
+            rows,
+            ..worker(seen)
+        }
+    }
+
+    const RULE: &str = "\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}";
+    /// A subagent that finished: its row stays on screen (pull request 1643).
+    const DONE_ROW: &str = "  \u{23bf}  Done (15 tool uses \u{b7} 72.1k tokens \u{b7} 1m 20s)";
+    const SPINNER: &str = "\u{2722} Skedaddling\u{2026} (running PostToolUse hooks\u{2026} 2/3 \u{b7} 1m 40s \u{b7} \u{2193} 8.6k tokens)";
+    const WORKING_FOOTER: &str =
+        "  \u{23f5}\u{23f5} auto mode on \u{b7} 1 shell \u{b7} esc to interrupt \u{b7} \u{2190} 8 agents \u{b7} \u{2193} to manage";
+    const REST_FOOTER: &str =
+        "  \u{23f5}\u{23f5} auto mode on (shift+tab to cycle) \u{b7} \u{2190} 8 agents";
+    const CODEX_WORKING: &str = "\u{2022} Working (1h 34m 57s \u{2022} esc to interrupt)";
+    const CODEX_FOOTER: &str = "  GPT-6.2-Astra high \u{b7} ~/Work/terminal-delight";
+
+    /// Every question to the person the screen readers know, as drawn.
+    fn dialogs() -> Vec<(&'static str, Vec<&'static str>)> {
+        vec![
+            (
+                "permission",
+                vec![
+                    RULE,
+                    " Bash command",
+                    "   git push origin main",
+                    " Do you want to proceed?",
+                    " \u{276f} 1. Yes",
+                    "   2. No",
+                ],
+            ),
+            (
+                "edit, boxed",
+                vec![
+                    "\u{2502} Do you want to make this edit to pane.rs?        \u{2502}",
+                    "\u{2502}   1. Yes                                          \u{2502}",
+                    "\u{2502} \u{276f} 2. No                                           \u{2502}",
+                ],
+            ),
+            (
+                "folder trust",
+                vec![
+                    RULE,
+                    " Quick safety check: Is this a project you created or one you trust?",
+                    " \u{276f} No, exit",
+                    "   Yes, I trust this folder",
+                    " Enter to confirm \u{b7} Esc to cancel",
+                ],
+            ),
+            (
+                "older folder trust",
+                vec!["  Do you trust the files in this folder?"],
+            ),
+            (
+                "plan",
+                vec![
+                    " Would you like to proceed?",
+                    "   1. Yes, and auto-accept edits",
+                    " \u{276f} 2. Yes, and manually approve edits",
+                ],
+            ),
+            (
+                "question picker",
+                vec![
+                    "\u{25a1} The Ring",
+                    "What do you actually do?",
+                    "  1. Cast it into the fire",
+                    "\u{276f} 2. Claim it",
+                    "Enter to select \u{b7} \u{2191}/\u{2193} to navigate \u{b7} Esc to cancel",
+                ],
+            ),
+            // A rule, a `\u{276f}` row and a rule: the shape of the input box.
+            (
+                "cursor between two rules",
+                vec![
+                    "  1. Cast it into the fire",
+                    RULE,
+                    "\u{276f} 6. Chat about this",
+                    RULE,
+                ],
+            ),
+            (
+                "review step",
+                vec![
+                    "Review your answers",
+                    "Ready to submit your answers?",
+                    "  ) 1. Submit answers",
+                    "    2. Cancel",
+                ],
+            ),
+            (
+                "dial confirmation, no footer",
+                vec![
+                    "Change effort level?",
+                    "  1. Yes, switch to xhigh",
+                    "\u{276f} 2. No, go back",
+                ],
+            ),
+            ("yes or no", vec!["Overwrite the file? (y/n)"]),
+            ("continue", vec!["Press Enter to continue"]),
+            ("approve", vec!["Approve this command to go on"]),
+            ("waiting", vec!["Waiting for your answer"]),
+            (
+                "Codex approval",
+                vec![
+                    "  Would you like to run the following command?",
+                    "  $ git push origin main",
+                    "\u{203a} 1. Yes, proceed (y)",
+                    "  2. No, and tell Codex what to do differently (esc)",
+                    "  Press enter to confirm or esc to cancel",
+                ],
+            ),
+            (
+                "Codex approval, cursor moved",
+                vec!["  1. Yes, proceed (y)", "\u{203a} 2. No"],
+            ),
+        ]
+    }
+
+    /// The merger's screen on pull request 1643, row for row: a permission
+    /// prompt under a finished subagent's token count, read by the real parser.
+    /// The old row made it read as working, and the steer was pasted into it.
+    #[test]
+    fn a_steer_is_not_pasted_into_a_dialog_under_an_old_token_count() {
+        let rows: Vec<String> = [
+            "\u{23bf}  Done (15 tool uses \u{b7} 72.1k tokens \u{b7} 1m 20s)",
+            "\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}",
+            " Bash command",
+            "   git push origin main",
+            " Do you want to proceed?",
+            " \u{276f} 1. Yes",
+            "   2. No",
+        ]
+        .iter()
+        .map(|r| r.to_string())
+        .collect();
+        let seen = match crate::hud::parse_status_line(&rows).state {
+            crate::hud::AgentState::Working => Seen::Working,
+            crate::hud::AgentState::Blocked => Seen::Blocked,
+            other => panic!("{other:?}"),
+        };
+        let mut b = PromptBook::default();
+        b.send(steer(1, 1, 500)).unwrap();
+        let shown: Vec<&str> = rows.iter().map(|s| s.as_str()).collect();
+        let acts = b.tick(T0 + 10, |_| with_rows(worker(seen), &shown));
+        assert!(
+            !acts.contains(&Act::Paste(AskId(1))),
+            "pasted into a permission prompt read as {seen:?}: {acts:?}"
+        );
+    }
+
+    /// Every dialog the readers know, under every old row that has passed for a
+    /// running turn or for rest, a whole old input box among them. No prompt is
+    /// pasted, a steer or an ordinary one, however long the dialog stays.
+    #[test]
+    fn nothing_is_typed_into_any_dialog_whatever_old_rows_are_above_it() {
+        let old: [(&str, Vec<&str>); 9] = [
+            ("nothing", vec![]),
+            ("finished subagent", vec![DONE_ROW]),
+            ("spinner", vec![SPINNER]),
+            (
+                "quoted status",
+                vec!["\u{23fa} The old needle was (12s \u{b7} 3k tokens \u{b7} esc to interrupt)."],
+            ),
+            ("Codex working row", vec![CODEX_WORKING]),
+            (
+                "working input box",
+                vec![SPINNER, RULE, "\u{276f} ", RULE, WORKING_FOOTER],
+            ),
+            (
+                "resting input box",
+                vec![RULE, "\u{276f} ", RULE, REST_FOOTER],
+            ),
+            ("rest marker", vec!["? for shortcuts"]),
+            (
+                "Codex composer",
+                vec![
+                    CODEX_WORKING,
+                    "\u{203a} Ask Codex to do anything",
+                    CODEX_FOOTER,
+                ],
+            ),
+        ];
+        for (above, old) in &old {
+            for (dialog, rows) in dialogs() {
+                let screen: Vec<&str> = old.iter().copied().chain(rows).collect();
+                let w = on_screen(&screen);
+                let case = format!("{dialog} under {above}");
+                assert_eq!(w.seen, Seen::Blocked, "{case}");
+                assert!(!w.running, "{case}");
+                for prompt in [steer(1, 1, 500), new(1, 1, 500, None)] {
+                    let mut b = PromptBook::default();
+                    b.send(prompt).unwrap();
+                    for t in [10, 10 + SETTLE_MS, 10 + 3 * SETTLE_MS] {
+                        let acts = b.tick(T0 + t, |_| w.clone());
+                        assert!(!acts.contains(&Act::Paste(AskId(1))), "{case}: {acts:?}");
+                    }
+                    assert_eq!(
+                        stage(&b, 1),
+                        PromptStage::Waiting {
+                            worker: "showing a question for its person".into()
+                        },
+                        "{case}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// Screens with no dialog that read as working off an old or quoted row. A
+    /// steer waits for proof; an ordinary prompt waits for rest, as before.
+    #[test]
+    fn a_steer_waits_while_the_screen_does_not_prove_a_running_turn() {
+        let resting_box = [RULE, "\u{276f} ", RULE, REST_FOOTER];
+        let with_box = |above: &[&'static str]| -> Vec<&'static str> {
+            above.iter().copied().chain(resting_box).collect()
+        };
+        let codex = |above: &[&'static str]| -> Vec<&'static str> {
+            let composer = ["\u{203a} Ask Codex to do anything", CODEX_FOOTER];
+            above.iter().copied().chain(composer).collect()
+        };
+        let cases = [
+            ("no input box", vec![SPINNER]),
+            ("only a footer's words", vec!["esc to interrupt"]),
+            (
+                "quoted in prose",
+                with_box(&["\u{23fa} It printed (12s \u{b7} 3k tokens \u{b7} esc to interrupt)."]),
+            ),
+            (
+                "quoted in a tool result",
+                with_box(&[
+                    "  \u{23bf}  \u{273b} Forming\u{2026} (6m 34s \u{b7} \u{2193} 50.0k tokens)",
+                ]),
+            ),
+            (
+                "a newer message under the spinner",
+                with_box(&[SPINNER, "", "\u{23fa} That is finished."]),
+            ),
+            (
+                "Codex, quoted in prose",
+                codex(&["\u{2022} The row ends in esc to interrupt)."]),
+            ),
+            (
+                "Codex, a newer row under the working one",
+                codex(&[CODEX_WORKING, "\u{2022} Ran cargo test --locked"]),
+            ),
+        ];
+        for (name, screen) in cases {
+            let w = on_screen(&screen);
+            assert_eq!(w.seen, Seen::Working, "{name}: the loose reading");
+            let mut b = PromptBook::default();
+            b.send(steer(1, 1, 500)).unwrap();
+            for t in [10, 10 + SETTLE_MS] {
+                let acts = b.tick(T0 + t, |_| w.clone());
+                assert!(!acts.contains(&Act::Paste(AskId(1))), "{name}: {acts:?}");
+            }
+            let PromptStage::Waiting { worker } = stage(&b, 1) else {
+                panic!("{name}: {:?}", stage(&b, 1));
+            };
+            assert!(worker.contains("does not show"), "{name}: {worker}");
+        }
+        // A finished subagent's row over an empty box is an agent at rest, so
+        // an ordinary prompt no longer waits for the row to scroll away.
+        assert_eq!(on_screen(&with_box(&[DONE_ROW])).seen, Seen::Ready);
+    }
+
+    /// The screens a steer IS for: pasted at once, and entered once the words
+    /// show. The first is a live pane's own rows, 2026-12-21.
+    #[test]
+    fn a_steer_is_typed_on_a_screen_that_shows_a_running_turn() {
+        let shown = "[Threshing Floor prompt 1, from x]";
+        let claude = format!("\u{276f} {shown}");
+        let codex = format!("\u{203a} {shown}");
+        let narrow = "  \u{23f5}\u{23f5} auto mode on (shift+tab to  \u{b7}";
+        let cases = [
+            (
+                "Claude Code",
+                vec![SPINNER, "", "", RULE, "\u{276f}", RULE, "", WORKING_FOOTER],
+                4,
+                claude.as_str(),
+            ),
+            (
+                "Claude Code, spinner scrolled off",
+                vec![
+                    DONE_ROW,
+                    "\u{23fa} Do you want to know why?",
+                    RULE,
+                    "\u{276f}",
+                    RULE,
+                    WORKING_FOOTER,
+                ],
+                3,
+                claude.as_str(),
+            ),
+            (
+                "Claude Code, narrow, with its to-do list",
+                vec![
+                    "\u{273d} Bootstrapping\u{2026} (30s \u{b7} thinking)",
+                    "  \u{23bf}  \u{25fb} Read the diff",
+                    RULE,
+                    "\u{276f}",
+                    RULE,
+                    narrow,
+                ],
+                3,
+                claude.as_str(),
+            ),
+            (
+                "Codex",
+                vec![
+                    CODEX_WORKING,
+                    "",
+                    "\u{203a} Ask Codex to do anything",
+                    CODEX_FOOTER,
+                ],
+                2,
+                codex.as_str(),
+            ),
+            (
+                "Codex, narrow",
+                vec![
+                    "\u{2022} Working (3m 2s \u{2022} esc to inte",
+                    "\u{203a} Ask Codex to do any",
+                    "  GPT-6.2-Astra high \u{b7} ~/Work/",
+                ],
+                1,
+                codex.as_str(),
+            ),
+        ];
+        for (name, screen, input, typed) in cases {
+            let w = on_screen(&screen);
+            assert_eq!((w.seen, w.running), (Seen::Working, true), "{name}");
+            let mut b = PromptBook::default();
+            b.send(steer(1, 1, 500)).unwrap();
+            let acts = b.tick(T0 + 10, |_| w.clone());
+            assert!(acts.contains(&Act::Paste(AskId(1))), "{name}: {acts:?}");
+            let mut after = screen.clone();
+            after[input] = typed;
+            let acts = b.tick(T0 + 10 + ENTER_AFTER_MS, |_| on_screen(&after));
+            assert!(acts.contains(&Act::Enter(AskId(1))), "{name}: {acts:?}");
+        }
+    }
+
+    /// The second between the paste and Enter: a dialog that comes up in it
+    /// ends the steer unsent, and a screen that stops proving the turn is
+    /// waited for, then given up on. Enter is pressed in neither.
+    #[test]
+    fn a_steer_is_not_entered_once_the_screen_stops_showing_its_turn() {
+        let running = [SPINNER, RULE, "\u{276f}", RULE, WORKING_FOOTER];
+        let words = "\u{276f} [Threshing Floor prompt 1, from x]";
+        let pasted = || {
+            let mut b = PromptBook::default();
+            b.send(steer(1, 1, 500)).unwrap();
+            let acts = b.tick(T0, |_| on_screen(&running));
+            assert!(acts.contains(&Act::Paste(AskId(1))), "{acts:?}");
+            b
+        };
+        for (dialog, rows) in dialogs() {
+            let mut b = pasted();
+            // The words showing is not enough: a question can have a text field.
+            let screen: Vec<&str> = [SPINNER, words].into_iter().chain(rows).collect();
+            let acts = b.tick(T0 + ENTER_AFTER_MS, |_| on_screen(&screen));
+            assert!(!acts.contains(&Act::Enter(AskId(1))), "{dialog}: {acts:?}");
+            assert!(
+                matches!(stage(&b, 1), PromptStage::Failed { .. }),
+                "{dialog}: {:?}",
+                stage(&b, 1)
+            );
+        }
+        for unclear in [vec![SPINNER, words], vec!["something else", words]] {
+            let mut b = pasted();
+            let acts = b.tick(T0 + ENTER_AFTER_MS, |_| on_screen(&unclear));
+            assert_eq!((acts, stage(&b, 1)), (vec![], PromptStage::Typing));
+            // Clear again, and it goes in.
+            let mut again = b.get(AskId(1)).unwrap().clone();
+            let mut acts = vec![];
+            let clear = on_screen(&[SPINNER, RULE, words, RULE, WORKING_FOOTER]);
+            step(
+                &mut again,
+                &clear,
+                T0 + ENTER_AFTER_MS + 100,
+                &mut acts,
+                false,
+            );
+            assert_eq!(acts, vec![Act::Enter(AskId(1))]);
+            // Never clear, and it is given up on.
+            let acts = b.tick(T0 + SHOW_PASTE_MS, |_| on_screen(&unclear));
+            assert!(!acts.contains(&Act::Enter(AskId(1))), "{acts:?}");
+            let PromptStage::Failed { why } = stage(&b, 1) else {
+                panic!("{:?}", stage(&b, 1));
+            };
+            assert!(why.contains("no longer shows a running turn"), "{why}");
         }
     }
 

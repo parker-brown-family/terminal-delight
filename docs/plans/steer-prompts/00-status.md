@@ -13,6 +13,7 @@ Turned out to be: 6/10 was right. The one cross-provider review found two schedu
   - [x] slice 2 — the wire and the docs
   - [x] review fixes — a typed steer holds no later steer back; a steer behind the head types only into a running turn and never wakes the worker
 - [x] 9 reviews — the same cross-provider round read the change as an attacker would (typing over a person, two pastes, a double Enter) and as a colleague would
+- [x] merger's finding, 2026-12-21 — a steer could be pasted into a permission prompt under an old status row; it is now typed only on proof of a running turn (`hud::turn_is_running`), and a question outranks every other reading (`Seen::of_screen`)
 - [x] 10 completion brief — the pull request body
 
 ## For a fresh session
