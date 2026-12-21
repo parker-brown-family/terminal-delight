@@ -889,9 +889,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("td-briefed-env-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let fake = dir.join("claude");
-        std::fs::write(&fake, "#!/bin/sh\nprintf '%s' \"$TD_BRIEFED\"\n").unwrap();
-        use std::os::unix::fs::PermissionsExt as _;
-        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::testsync::write_program(&fake, "#!/bin/sh\nprintf '%s' \"$TD_BRIEFED\"\n");
         std::fs::write(dir.join("briefing.txt"), "hello").unwrap();
         let line = recipe(Harness::Claude, "high")
             .command_line_with_adapter(Some(&dir.join("briefing.txt")), None)
