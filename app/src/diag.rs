@@ -146,6 +146,38 @@ fn unix_now() -> u64 {
         .unwrap_or(0)
 }
 
+/// When something happened, for a log line: the local date and time to the
+/// second, `2026-12-14 14:03:27`. A log line without one cannot be matched to
+/// anything else that happened (issue 1579). Falls back to unix seconds when
+/// the C library cannot place the moment, so the line still carries a time.
+pub fn log_time(at: SystemTime) -> String {
+    let secs = at
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let local = libc::time_t::try_from(secs).ok().and_then(|t| {
+        let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+        // SAFETY: `localtime_r` is the reentrant form: it writes into the `tm`
+        // we own and holds no state another thread could race for. Both
+        // pointers are valid for the call.
+        if unsafe { libc::localtime_r(&t, &mut tm) }.is_null() {
+            return None;
+        }
+        let year = 1900i32.checked_add(tm.tm_year)?;
+        (1900..=2999).contains(&year).then(|| {
+            format!(
+                "{year:04}-{:02}-{:02} {:02}:{:02}:{:02}",
+                tm.tm_mon + 1,
+                tm.tm_mday,
+                tm.tm_hour,
+                tm.tm_min,
+                tm.tm_sec
+            )
+        })
+    });
+    local.unwrap_or_else(|| format!("unix {secs}"))
+}
+
 /// Open `role`'s log for appending, setting the old one aside if it has grown
 /// past [`LOG_CAP`], and mark where this process's lines begin.
 pub fn open_log(role: &Role) -> io::Result<File> {
@@ -924,6 +956,26 @@ terminal-delight: the session host would not save: refused at /home/a/x
             "TD_PANE_ID",
             "DEBUG"
         ])));
+    }
+
+    #[test]
+    fn a_log_time_is_a_local_date_and_time_to_the_second() {
+        let at = UNIX_EPOCH + std::time::Duration::from_secs(1_765_746_207);
+        let said = log_time(at);
+        let shape: String = said
+            .chars()
+            .map(|c| if c.is_ascii_digit() { '9' } else { c })
+            .collect();
+        assert_eq!(shape, "9999-99-99 99:99:99", "{said}");
+        assert!(said.starts_with("2025-12-1"), "{said}");
+        assert_ne!(
+            log_time(at + std::time::Duration::from_secs(1)),
+            said,
+            "one second later is another time"
+        );
+        // A moment the clock cannot place still leaves the line a time.
+        let far = UNIX_EPOCH + std::time::Duration::from_secs(40_000_000_000);
+        assert_eq!(log_time(far), "unix 40000000000");
     }
 
     #[test]

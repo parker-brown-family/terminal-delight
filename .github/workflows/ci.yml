@@ -416,6 +416,27 @@ jobs:
       - name: Prove the installer against a fake release
         run: bash scripts/test-install.sh
 
+  vendored-brief-skill:
+    name: Vendored brief skill
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: Lint the sync scripts
+        run: shellcheck scripts/sync-brief-skill scripts/sync-brief-fixtures scripts/test-sync-brief.sh
+      - name: Prove the drift checks against a stand-in skill repository
+        run: bash scripts/test-sync-brief.sh
+      # The kit the binary embeds and the notes fixtures TD's writer is held to
+      # are byte for byte one published commit of agent-skills, the one each
+      # SOURCE names. A hand edit, a half-finished sync, or a sync from a
+      # checkout with unpushed commits fails here. Whether the skill has moved
+      # on since is the weekly brief-fixtures-drift-watch's question, not a
+      # pull request's.
+      - name: TD's copies are exactly the commits their SOURCE files name
+        run: |
+          git clone -q https://github.com/parker-brown-family/agent-skills.git "$RUNNER_TEMP/agent-skills"
+          scripts/sync-brief-skill --check --from "$RUNNER_TEMP/agent-skills"
+          scripts/sync-brief-fixtures --check --from "$RUNNER_TEMP/agent-skills"
+
   package:
     name: AppImage (artifact)
     # Build the distributable MIT-clean AppImage on pushes to main and on version

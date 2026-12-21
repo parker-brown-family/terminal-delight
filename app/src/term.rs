@@ -512,15 +512,10 @@ mod echo_bench {
             "saturating" => "exec yes flooding-the-terminal-with-output".to_string(),
             _ => "while :; do seq 1 200; sleep 0.1; done".to_string(),
         };
-        std::fs::write(
+        crate::testsync::write_program(
             &shell,
-            format!("#!/bin/sh\nif [ \"$TD_PANE_ID\" = \"1\" ]; then exec cat; fi\n{flooding}\n"),
-        )
-        .expect("write the pane program");
-        let mut permissions = std::fs::metadata(&shell).expect("stat").permissions();
-        use std::os::unix::fs::PermissionsExt;
-        permissions.set_mode(0o755);
-        std::fs::set_permissions(&shell, permissions).expect("make it runnable");
+            &format!("#!/bin/sh\nif [ \"$TD_PANE_ID\" = \"1\" ]; then exec cat; fi\n{flooding}\n"),
+        );
 
         let session = "echo-bench";
         let host = std::process::Command::new(binary)
@@ -556,7 +551,9 @@ mod echo_bench {
         for index in 0..=flood {
             // No recipe: the bench measures a terminal echoing, and an agent in
             // the pane would be measuring the agent.
-            let (info, _) = link.spawn_pane(None, None, geom).expect("start a pane");
+            let (info, _) = link
+                .spawn_pane(None, None, geom, None)
+                .expect("start a pane");
             // A flooding pane the client does not attach still floods the HOST:
             // its pseudoterminal is read and parsed there either way. Leaving it
             // unattached is how the bench tells the two costs apart — what the

@@ -100,9 +100,18 @@ fn close_reaches_a_stubborn_job_in_another_process_group() {
         .any(|(pid, _)| unsafe { libc::getpgid(*pid) } != sid));
     let mut unrelated = stubborn();
     let report = pty.close().unwrap();
-    assert!(report.exit_observed, "{report:?}");
-    assert_eq!(report.observed_jobs_remaining, Some(0), "{report:?}");
-    assert!(jobs.iter().all(|(_, fd)| job_exited(fd) == Some(true)));
+    // The close's own scan finished, so it knew of every job to kill: an
+    // unfinished scan leaves the count unknown.
+    assert!(report.kill_sent, "{report:?}");
+    assert!(report.observed_jobs_remaining.is_some(), "{report:?}");
+    // The close waits only briefly for what it killed to end, and on a busy
+    // machine a killed process can take longer to be scheduled and die; the
+    // report then says so (#1379). Wait for the deaths themselves. A job the
+    // close never signalled ignores HUP and TERM and sleeps on, and fails this.
+    assert!(
+        crate::testsync::soon(|| jobs.iter().all(|(_, fd)| job_exited(fd) == Some(true))),
+        "a job in another process group outlived the close: {report:?}"
+    );
     assert!(unrelated
         .child
         .as_mut()
@@ -111,6 +120,54 @@ fn close_reaches_a_stubborn_job_in_another_process_group() {
         .unwrap()
         .is_none());
     unrelated.close();
+}
+
+/// A busy machine does not cut a close's process scan short (#1379). The scan
+/// runs at the lowest priority on one processor while four threads spin there
+/// for 300 ms, so it spends most of that time waiting to be scheduled; with the
+/// budget counted on the wall clock, the wait spent it and the scan gave up
+/// part-way through `/proc`. The spinners stop on their own, so a machine that
+/// is already busy delays the scan but cannot hold it off for long. On a
+/// machine with few processes the scan can finish before the spinners take the
+/// processor, and then this passes either way.
+#[test]
+fn a_process_scan_counts_its_own_work_not_the_wait_for_a_processor() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    // The processor this thread is on, so that copies of this test running at
+    // once spread out rather than all crowding the first one.
+    let cpu = usize::try_from(unsafe { libc::sched_getcpu() }).expect("the current processor");
+    let pin = || unsafe {
+        let mut set: libc::cpu_set_t = std::mem::zeroed();
+        libc::CPU_SET(cpu, &mut set);
+        assert_eq!(
+            libc::sched_setaffinity(0, std::mem::size_of::<libc::cpu_set_t>(), &set),
+            0
+        );
+    };
+    let done = AtomicBool::new(false);
+    let until = Instant::now() + Duration::from_millis(300);
+    let sid = unsafe { libc::getsid(0) };
+    let scan = std::thread::scope(|s| {
+        for _ in 0..4 {
+            s.spawn(|| {
+                pin();
+                while !done.load(Ordering::Relaxed) && Instant::now() < until {
+                    std::hint::spin_loop();
+                }
+            });
+        }
+        let scan = s
+            .spawn(|| {
+                pin();
+                // Linux applies this to the calling thread alone.
+                assert_eq!(unsafe { libc::setpriority(libc::PRIO_PROCESS, 0, 19) }, 0);
+                session_jobs(sid, Duration::from_millis(100)).error
+            })
+            .join();
+        done.store(true, Ordering::Relaxed);
+        scan
+    });
+    assert_eq!(scan.expect("the scan thread"), None);
 }
 
 #[test]

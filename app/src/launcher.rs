@@ -544,19 +544,14 @@ fn argument(value: &str) -> String {
 }
 
 fn with_desktop_environment(line: &str, read: impl Fn(&str) -> Option<String>) -> String {
-    let assignments: Vec<_> = [
-        "DISPLAY",
-        "WAYLAND_DISPLAY",
-        "XDG_RUNTIME_DIR",
-        "XAUTHORITY",
-    ]
-    .into_iter()
-    .filter_map(|key| {
-        read(key)
-            .filter(|value| !value.is_empty())
-            .map(|value| format!("{key}={}", shell_quote(&value)))
-    })
-    .collect();
+    let assignments: Vec<_> = crate::hostproto::DESKTOP_KEYS
+        .into_iter()
+        .filter_map(|key| {
+            read(key)
+                .filter(|value| !value.is_empty())
+                .map(|value| format!("{key}={}", shell_quote(&value)))
+        })
+        .collect();
     if assignments.is_empty() {
         line.to_string()
     } else {
@@ -854,9 +849,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("td-briefed-env-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let fake = dir.join("claude");
-        std::fs::write(&fake, "#!/bin/sh\nprintf '%s' \"$TD_BRIEFED\"\n").unwrap();
-        use std::os::unix::fs::PermissionsExt as _;
-        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::testsync::write_program(&fake, "#!/bin/sh\nprintf '%s' \"$TD_BRIEFED\"\n");
         std::fs::write(dir.join("briefing.txt"), "hello").unwrap();
         let line = recipe(Harness::Claude, "high")
             .command_line_with_adapter(Some(&dir.join("briefing.txt")), None)

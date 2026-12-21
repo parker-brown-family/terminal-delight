@@ -1,0 +1,101 @@
+# theme-rolodex — every wallpaper a brief can wear, in the order they are used.
+#
+#   theme   source   wallpaper, as a path inside the repository
+#
+# brief-wall works down this list. Each new page takes the next line that has not been used,
+# and once every line has been used it takes the one used longest ago, so the list goes round
+# in this order for good. What has been used is recorded outside the repository, in
+# ~/.local/state/brief-wall/used.txt. `brief-wall --list` shows both.
+#
+# To take a wallpaper out, delete its line or put a # in front of it. To put one in, add a line
+# anywhere: it has never been used, so it comes up before anything is used again.
+# Four wallpapers to a theme is the most. A theme's lines are spread out so it never comes up
+# twice close together.
+#
+# source is owner/repo on GitHub or any git URL. brief-wall fetches the theme's colors.toml and
+# the one wallpaper, never the whole repository, into ~/.cache/brief-wall, kept under 300 MB
+# (BRIEF_WALL_CACHE_MB) by dropping the wallpapers used longest ago.
+#
+# Themes and wallpapers chosen by Parker on 2026-12-15 from themes.omarchy.org, and shuffled once
+# that day. The hundred or so themes before them:
+#   git show 53b85c9:decision-brief/theme-rolodex.txt
+
+labra                       HANCORE-linux/omarchy-labra-theme                       backgrounds/03-laterne.png
+afterglow                   shaggyrs6-netizen/omarchy-afterglow-theme               backgrounds/03-on-our-way.png
+abyssal-cartographer        leaflessbranch/omarchy-abyssal-cartographer-theme       backgrounds/abyssal-cartographer.webp
+shadow                      vispobish01-netizen/omarchy-shadow-theme                backgrounds/shadow-fall.webp
+cthulhu-colour-out-of-space sonderbydk/omarchy-cthulhu-colour-out-of-space-theme    backgrounds/3-the-necronomicon.webp
+1984-ahad26                 ahad26/omarchy-1984-theme                               backgrounds/04-rooftop-watch.png
+last-call                   OldJobobo/omarchy-last-call-theme                       backgrounds/04-faded-storefront.jpg
+castle-sovinec              Morganczech/omarchy-castle-sovinec-theme                backgrounds/01-olejomalba.jpg
+cathedral-of-static         leaflessbranch/omarchy-cathedral-of-static-theme        backgrounds/02-signal-nave.webp
+circuit-horizon             jennabrinning/omarchy-circuit-horizon-theme             backgrounds/02-moon.webp
+emerald-case                JorgeAntonio/omarchy-emerald-case-theme                 backgrounds/03-investigation-ring.png
+sanctuary                   rob2git/sanctuary-theme                                 backgrounds/6-stained-glass-light.jpg
+neon-fossil                 leaflessbranch/omarchy-neon-fossil-theme                backgrounds/neon-fossil.webp
+faded-relay                 nico-m-dev/omarchy-faded-relay-theme                    backgrounds/01-lighthouse.jpg
+cozy-ui                     arsh240311/omarchy-cozy-ui                              backgrounds/cozy_harbor_ae86.webp
+anwar                       ahad26/omarchy-anwar-theme                              backgrounds/02-backstage-mirror.png
+cthulhu-deep-one            sonderbydk/omarchy-cthulhu-deep-one-theme               backgrounds/3-drowned-temple.webp
+alberta                     dmcarrington/omarchy-alberta-theme                      backgrounds/4-bow-lake.jpg
+afterglow                   shaggyrs6-netizen/omarchy-afterglow-theme               backgrounds/05-digital-companions.png
+ghostwire                   vispobish01-netizen/omarchy-ghostwire-theme             backgrounds/2-prism-core.webp
+solar-relic                 leaflessbranch/omarchy-solar-relic-theme                backgrounds/02-golden-transit.webp
+alchemy                     nico-m-dev/omarchy-alchemy-theme                        backgrounds/1-alchemy.jpg
+the-impossible-hotel        leaflessbranch/omarchy-the-impossible-hotel-theme       backgrounds/the-impossible-hotel.webp
+cthulhu-colour-out-of-space sonderbydk/omarchy-cthulhu-colour-out-of-space-theme    backgrounds/2-the-well.webp
+living-ink                  leaflessbranch/omarchy-living-ink-theme                 backgrounds/living-ink.webp
+apollo-after-dark           leaflessbranch/omarchy-apollo-after-dark-theme          backgrounds/02-test-chamber.webp
+1984-ahad26                 ahad26/omarchy-1984-theme                               backgrounds/02-city-plaza.png
+europa                      donnes/omarchy-europa-theme                             backgrounds/3-blue-lagrange.jpg
+fugue                       thepixelgardener-create/omarchy-fugue-theme             backgrounds/4-emerald-hexagon.webp
+labra                       HANCORE-linux/omarchy-labra-theme                       backgrounds/05-saeule.png
+shadow                      vispobish01-netizen/omarchy-shadow-theme                backgrounds/shadow-orchid.webp
+circuit-horizon             jennabrinning/omarchy-circuit-horizon-theme             backgrounds/04-saturn.webp
+emerald-case                JorgeAntonio/omarchy-emerald-case-theme                 backgrounds/01-rural-sky.png
+sanctuary                   rob2git/sanctuary-theme                                 backgrounds/5-st-peters-interior.jpg
+dhv-magellan                tami1A84/omarchy-dhv-magellan-theme                     backgrounds/dhv-magellan.jpg
+cthulhu-deep-one            sonderbydk/omarchy-cthulhu-deep-one-theme               backgrounds/2-innsmouth-harbour.webp
+anwar                       ahad26/omarchy-anwar-theme                              backgrounds/04-rooftop-curtain-call.png
+castle-sovinec              Morganczech/omarchy-castle-sovinec-theme                backgrounds/02-kvas.jpg
+faded-relay                 nico-m-dev/omarchy-faded-relay-theme                    backgrounds/10-containercrane.jpg
+abyssal-cartographer        leaflessbranch/omarchy-abyssal-cartographer-theme       backgrounds/02-thermal-plain.webp
+alberta                     dmcarrington/omarchy-alberta-theme                      backgrounds/3-castle-mountain.jpg
+afterglow                   shaggyrs6-netizen/omarchy-afterglow-theme               backgrounds/01-far-shore.png
+cthulhu-colour-out-of-space sonderbydk/omarchy-cthulhu-colour-out-of-space-theme    backgrounds/1-the-blasted-heath.webp
+alchemy                     nico-m-dev/omarchy-alchemy-theme                        backgrounds/2-alchemy.jpg
+1984-ahad26                 ahad26/omarchy-1984-theme                               backgrounds/01-forbidden-diary-wide.png
+cathedral-of-static         leaflessbranch/omarchy-cathedral-of-static-theme        backgrounds/cathedral-of-static.webp
+europa                      donnes/omarchy-europa-theme                             backgrounds/1-europa.jpg
+labra                       HANCORE-linux/omarchy-labra-theme                       backgrounds/01-maske-in-der-hand.png
+last-call                   OldJobobo/omarchy-last-call-theme                       backgrounds/01-closing-hour.jpg
+emerald-case                JorgeAntonio/omarchy-emerald-case-theme                 backgrounds/04-dashboard-ring.png
+cthulhu-deep-one            sonderbydk/omarchy-cthulhu-deep-one-theme               backgrounds/4-devil-reef.webp
+circuit-horizon             jennabrinning/omarchy-circuit-horizon-theme             backgrounds/03-mars.webp
+sanctuary                   rob2git/sanctuary-theme                                 backgrounds/4-siena-cathedral.jpg
+hackers-1995                Waffles46/omarchy-hackers-1995-theme                    backgrounds/0-shirakoma-forest.jpg
+anwar                       ahad26/omarchy-anwar-theme                              backgrounds/01-theatre-of-the-absurd.png
+ghostwire                   vispobish01-netizen/omarchy-ghostwire-theme             backgrounds/3-network-ghost.webp
+neon-fossil                 leaflessbranch/omarchy-neon-fossil-theme                backgrounds/02-trilobite-scan.webp
+alberta                     dmcarrington/omarchy-alberta-theme                      backgrounds/2-bow-river.jpg
+living-ink                  leaflessbranch/omarchy-living-ink-theme                 backgrounds/02-ink-wave.webp
+cozy-ui                     arsh240311/omarchy-cozy-ui                              backgrounds/midnight_touge_ae86.webp
+shadow                      vispobish01-netizen/omarchy-shadow-theme                backgrounds/shadow-bowed.webp
+afterglow                   shaggyrs6-netizen/omarchy-afterglow-theme               backgrounds/02-stillwater.png
+apollo-after-dark           leaflessbranch/omarchy-apollo-after-dark-theme          backgrounds/apollo-after-dark.webp
+the-impossible-hotel        leaflessbranch/omarchy-the-impossible-hotel-theme       backgrounds/02-recursive-elevator.webp
+1984-ahad26                 ahad26/omarchy-1984-theme                               backgrounds/03-records-archive.png
+castle-sovinec              Morganczech/omarchy-castle-sovinec-theme                backgrounds/03-akvarel.jpg
+solar-relic                 leaflessbranch/omarchy-solar-relic-theme                backgrounds/solar-relic.webp
+faded-relay                 nico-m-dev/omarchy-faded-relay-theme                    backgrounds/05-turbine.jpg
+cthulhu-colour-out-of-space sonderbydk/omarchy-cthulhu-colour-out-of-space-theme    backgrounds/4-the-stone-circle.webp
+fugue                       thepixelgardener-create/omarchy-fugue-theme             backgrounds/8-vermilion-hexagon.webp
+emerald-case                JorgeAntonio/omarchy-emerald-case-theme                 backgrounds/02-lonely-road.png
+sanctuary                   rob2git/sanctuary-theme                                 backgrounds/3-santa-maria-della-salute.jpg
+cthulhu-deep-one            sonderbydk/omarchy-cthulhu-deep-one-theme               backgrounds/1-cthulhu-rising.webp
+alchemy                     nico-m-dev/omarchy-alchemy-theme                        backgrounds/3-alchemy.jpg
+circuit-horizon             jennabrinning/omarchy-circuit-horizon-theme             backgrounds/01-sun.webp
+anwar                       ahad26/omarchy-anwar-theme                              backgrounds/03-late-night-broadcast.png
+ghostwire                   vispobish01-netizen/omarchy-ghostwire-theme             backgrounds/1-fracture-core.webp
+europa                      donnes/omarchy-europa-theme                             backgrounds/2-ringrise.jpg
+alberta                     dmcarrington/omarchy-alberta-theme                      backgrounds/1-moraine-lake.jpg

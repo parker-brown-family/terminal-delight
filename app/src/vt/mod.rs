@@ -48,6 +48,8 @@ mod kitty;
 #[cfg(not(feature = "core-alacritty"))]
 mod rio;
 #[cfg(not(feature = "core-alacritty"))]
+mod styles;
+#[cfg(not(feature = "core-alacritty"))]
 mod text;
 #[cfg(not(feature = "core-alacritty"))]
 use rio::Core;

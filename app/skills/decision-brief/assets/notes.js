@@ -35,6 +35,8 @@
  *   window.NOTES_FILE     — filename used for the storage key and the download. Default: location basename.
  *   window.NOTES_TARGETS  — [[selector, prefix], ...] overriding what gets an affordance.
  *   window.CONCUR_TARGETS — selector for what takes a concur stamp. Default: the grill's decisions.
+ *   window.CONCUR_WORD    — the word the stamp says, for a page whose stamp means something else:
+ *                           'printed' makes a print checklist. The record (island, map) is unchanged.
  */
 (function () {
   'use strict';
@@ -89,7 +91,11 @@
   /* Concurs: { anchor: 'YYYY-MM-DD HH:MM' }, under their own key and island. */
   var CKEY = 'concurs:' + FILE;
   var SKEY = 'notes-sync:' + FILE;
-  var CONCUR_SEL = window.CONCUR_TARGETS || '.grill .q:not(.ask .q), .grill-q, .ask';
+  /* A .choice is a decision with options: its picked card is its answer, so it takes no stamp. */
+  var CONCUR_SEL = window.CONCUR_TARGETS || '.grill .q:not(.ask .q):not(.choice), .grill-q:not(.choice), .ask:not(.choice)';
+  var WORD = String(window.CONCUR_WORD || 'concur').toLowerCase();
+  var WORDS = WORD === 'concur' ? 'concurs' : WORD;
+  var WORD_DONE = WORD === 'concur' ? 'Concurred' : WORD.charAt(0).toUpperCase() + WORD.slice(1);
 
   /* ---- which notes the page shows: the file's and this browser's, together ----
      Notes live in two places: the islands baked into this file, which is what an agent
@@ -176,8 +182,48 @@
   var tookN = takeIn('notes', KEY, readIsland('report-notes'));
   var tookC = takeIn('concurs', CKEY, readIsland('report-concurs'));
   var N = tookN.map, C = tookC.map;
-  if (tookN.added) save();
-  if (tookC.added) saveConcurs();
+
+  /* ---- a rebuilt brief keeps what this browser wrote on the version before it ----
+     briefing names a page <id>-<12 hex of its content revision>, so notes stay with the
+     version a reader saw. That made every rebuild open an empty key: notes this browser
+     held only in storage stayed under the old one, and looked lost after a refresh. Parker,
+     2026-11-19, on the CS329Z clip library: "i added comments ... and refreshed - the
+     comments all died!!!!!!" (they were under the previous revision's key, recovered by hand).
+     So the first time a revision's key is opened, it takes in every note and concur this
+     browser holds under any other revision of the same brief, except notes deleted since,
+     which are remembered by brief id under GONE. Other briefs are never read. */
+  var ROOT = (/^(.*)-[0-9a-f]{12}$/.exec(FILE) || [])[1] || null;
+  var GONE = 'notes-gone:' + (ROOT || FILE);
+  var DRAFTS = 'notes-draft:' + (ROOT || FILE);
+  var carried = false, firstOpen = !!(ROOT && !SYNC.carried);
+  if (firstOpen) {
+    var gone = Object.create(null), mine = Object.create(null);
+    (stored(GONE) && stored(GONE).ids || []).forEach(function (x) { gone[x] = 1; });
+    idsOf('notes', N).forEach(function (x) { mine[x] = 1; });
+    var same = new RegExp('^(notes|concurs):' + ROOT.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '-[0-9a-f]{12}$');
+    for (var i = 0; i < localStorage.length; i++) {
+      var k = localStorage.key(i), m = k && same.exec(k);
+      if (!m || k === KEY || k === CKEY) continue;
+      var old = stored(k);
+      if (!old) continue;
+      if (m[1] === 'concurs') {
+        Object.keys(old).forEach(function (q) { if (!has(C, q)) { C[q] = old[q]; carried = true; } });
+        continue;
+      }
+      Object.keys(old).forEach(function (nid) {
+        if (!Array.isArray(old[nid])) return;
+        old[nid].forEach(function (n) {
+          var id = n && noteId(nid, n);
+          if (!n || gone[id] || mine[id]) return;
+          (N[nid] = Array.isArray(N[nid]) ? N[nid] : []).push(n);
+          mine[id] = 1; carried = true;
+        });
+      });
+    }
+    SYNC.carried = 1;
+  }
+  if (tookN.added || carried || firstOpen) save();
+  if (tookC.added || carried) saveConcurs();
 
   var reduceMotion = !!(window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches);
   var active = null, activeTitle = '';
@@ -185,9 +231,11 @@
   /* The sync record goes with every write, so what it says was seen is always stored. */
   function save() {
     try { localStorage.setItem(KEY, JSON.stringify(N)); localStorage.setItem(SKEY, JSON.stringify(SYNC)); } catch (e) {}
+    document.dispatchEvent(new CustomEvent('brief:notes-changed'));
   }
   function saveConcurs() {
     try { localStorage.setItem(CKEY, JSON.stringify(C)); localStorage.setItem(SKEY, JSON.stringify(SYNC)); } catch (e) {}
+    document.dispatchEvent(new CustomEvent('brief:notes-changed'));
   }
   function stamp() { return new Date().toISOString().slice(0, 16).replace('T', ' '); }
   function concurCount() {
@@ -258,7 +306,7 @@
   function stampSvg(id) {
     var r = -12 + 9 * seed(id), dx = (seed(id + ':x') - 0.5) * 6, dy = (seed(id + ':y') - 0.5) * 6;
     var ink = '#35c27a';
-    return '<svg class="concur-stamp" viewBox="0 0 120 120" aria-label="concur stamp" style="--r:' +
+    return '<svg class="concur-stamp" viewBox="0 0 120 120" aria-label="' + WORD + ' stamp" style="--r:' +
       r.toFixed(1) + 'deg;--dx:' + dx.toFixed(1) + 'px;--dy:' + dy.toFixed(1) + 'px">' +
       '<g filter="url(#concur-ink)">' +
       '<rect x="9" y="33" width="102" height="54" rx="7" fill="none" stroke="' + ink + '" stroke-width="5"/>' +
@@ -267,7 +315,7 @@
       '<path d="M22 61 L28 67 L39 52" fill="none" stroke="' + ink + '" stroke-width="3.6" stroke-linecap="round" stroke-linejoin="round"/>' +
       '<text x="70" y="69" text-anchor="middle" textLength="58" lengthAdjust="spacingAndGlyphs" fill="' + ink + '" ' +
       'font-family="Anton, Oswald, Impact, \'Arial Black\', \'DejaVu Sans Condensed\', sans-serif" ' +
-      'font-weight="800" font-size="21">CONCUR</text></g></svg>';
+      'font-weight="800" font-size="21">' + WORD.toUpperCase() + '</text></g></svg>';
   }
 
   /* Wet ink. The strokes swell a little, a fine speckle and a few round air pockets are cut
@@ -321,7 +369,10 @@
     zone.classList.toggle('on', on);
     el.classList.toggle('has-concur', on);
     zone.setAttribute('aria-pressed', on ? 'true' : 'false');
-    zone.title = on ? 'Concurred. Click to peel it off' : 'Concur with this decision';
+    zone.title = on ? WORD_DONE + '. Click to peel it off' : (WORD === 'concur' ? 'Concur with this decision' : 'Mark ' + WORD);
+    /* The rail names the same element; it carries the stamp too, so progress shows there at a glance. */
+    Array.prototype.forEach.call(document.querySelectorAll('nav.sections a[href="#' + el.dataset.nid + '"]' +
+      (el.id ? ', nav.sections a[href="#' + el.id + '"]' : '')), function (a) { a.classList.toggle('has-concur', on); });
   }
 
   function concurZones() {
@@ -332,7 +383,7 @@
       var zone = document.createElement('button');
       zone.type = 'button';
       zone.className = 'concur-zone';
-      zone.innerHTML = '<span class="concur-q" aria-hidden="true">?</span><span class="concur-lbl">concur</span>';
+      zone.innerHTML = '<span class="concur-q" aria-hidden="true">?</span><span class="concur-lbl">' + WORD + '</span>';
       zone.addEventListener('click', function (ev) {
         ev.preventDefault(); ev.stopPropagation();
         var id = el.dataset.nid;
@@ -353,7 +404,7 @@
       var s = document.createElement('span');
       s.className = 'cnt';
       s.id = 'concur-cnt';
-      s.innerHTML = '&middot; <b id="concur-count">0</b> <span id="concur-word">concurs</span>';
+      s.innerHTML = '&middot; <b id="concur-count">0</b> <span id="concur-word">' + WORDS + '</span>';
       var first = bar.querySelector('.cnt');
       if (first) first.parentNode.insertBefore(s, first.nextSibling); else bar.insertBefore(s, bar.firstChild);
     }
@@ -374,7 +425,7 @@
     var ce = document.getElementById('concur-count');
     if (ce) ce.textContent = cc;
     var cw = document.getElementById('concur-word');
-    if (cw) cw.textContent = cc === 1 ? 'concur' : 'concurs';
+    if (cw) cw.textContent = cc === 1 ? WORD : WORDS;
     /* A concur alone is an answer worth exporting; clear stays notes-only. */
     ['btn-export', 'btn-embed'].forEach(function (id) {
       var b = document.getElementById(id);
@@ -397,11 +448,22 @@
     });
   }
 
+  /* A note is kept as it is typed: the box's text is stored per section under DRAFTS on
+     every keystroke and put back when that section's box opens, so a refresh, a crash or a
+     closed tab before Add costs nothing. Add clears it. */
+  function drafts() { return stored(DRAFTS) || {}; }
+  function keepDraft(nid, text) {
+    var d = drafts();
+    if (text) d[nid] = text; else delete d[nid];
+    try { localStorage.setItem(DRAFTS, JSON.stringify(d)); } catch (e) {}
+  }
+
   function open(el) {
     active = el.dataset.nid;
     activeTitle = el.dataset.ntitle;
     document.getElementById('note-title').textContent = activeTitle;
     document.getElementById('note-anchor').textContent = '#' + active;
+    document.getElementById('note-text').value = drafts()[active] || '';
     render();
     document.getElementById('d-note').showModal();
     document.getElementById('note-text').focus();
@@ -417,13 +479,23 @@
       ts: new Date().toISOString().slice(0, 16).replace('T', ' ')
     });
     ta.value = '';
+    keepDraft(active, '');
     save(); render(); badges();
   }
 
+  /* A deleted note stays deleted in this browser, even when an island still carries it. */
+  function forget(nid, n) {
+    if (!ROOT) return;
+    var g = stored(GONE) || {}, ids = Array.isArray(g.ids) ? g.ids : [];
+    ids.push(noteId(nid, n));
+    try { localStorage.setItem(GONE, JSON.stringify({ ids: ids })); } catch (e) {}
+  }
+
   function del(i) {
+    forget(active, N[active][i]);
     N[active].splice(i, 1);
     if (!N[active].length) delete N[active];
-    save(); render(); badges();
+    save(); render(); badges(); showAllPicks();
   }
 
   /* ---- the map: anchored, compact, prompt-ready ---- */
@@ -434,7 +506,7 @@
     var out = [
       'NOTES — ' + FILE,
       count + ' notes on ' + els + ' elements' +
-        (cc ? ' · ' + cc + (cc === 1 ? ' concur' : ' concurs') : '') + '.',
+        (cc ? ' · ' + cc + ' ' + (cc === 1 ? WORD : WORDS) : '') + '.',
       'Each [anchor] is an element id in that file — search it to find the passage.',
       ''
     ];
@@ -449,19 +521,63 @@
       list.forEach(function (n) { out.push('  · ' + n.text.replace(/\n+/g, ' ')); });
       out.push('');
     });
-    return out.join('\n');
+    var map = out.join('\n');
+    return map + (window.BriefReading ? window.BriefReading.summary() : '');
   }
 
   function exportNotes() {
     var txt = buildMap();
     document.getElementById('export-out').value = txt;
+    var tokens = Math.ceil(txt.length / 4);
     var est = document.getElementById('export-est');
     if (est) {
-      est.textContent = txt.length + ' characters ≈ ' + Math.ceil(txt.length / 4) +
+      est.textContent = txt.length + ' characters ≈ ' + tokens +
         ' tokens — versus ~' + Math.ceil(document.body.innerText.length / 4) +
         ' for the whole document.';
     }
-    document.getElementById('d-export').showModal();
+    /* One click copies (Parker, 2026-11-10: "copy map should always be just a single click").
+       The dialog opens only when the browser refuses the clipboard, so the map is never lost. */
+    copyText(txt).then(function () {
+      toast('Note map copied · ≈' + tokens + ' tokens — paste it into the agent\'s prompt');
+    }, function (err) {
+      if (est) est.textContent += ' This browser would not let the page copy (' +
+        ((err && (err.name || err.message)) || 'refused') + '): select the map and copy it here.';
+      document.getElementById('d-export').showModal();
+    });
+  }
+
+  function copyText(txt) {
+    function legacy() {
+      var ta = document.createElement('textarea');
+      ta.value = txt; ta.setAttribute('readonly', '');
+      ta.style.cssText = 'position:fixed;top:0;left:0;opacity:0;pointer-events:none';
+      document.body.appendChild(ta); ta.select();
+      var ok = false;
+      try { ok = document.execCommand('copy'); } catch (e) {}
+      ta.remove();
+      return ok ? Promise.resolve() : Promise.reject(new Error('clipboard refused'));
+    }
+    if (navigator.clipboard && window.isSecureContext) {
+      return navigator.clipboard.writeText(txt).catch(function (first) {
+        return legacy().catch(function () { throw first; });
+      });
+    }
+    return legacy();
+  }
+
+  function toast(text) {
+    var t = document.querySelector('.notes-toast');
+    if (!t) {
+      t = document.createElement('div');
+      t.className = 'notes-toast';
+      t.setAttribute('role', 'status');
+      t.setAttribute('aria-live', 'polite');
+      document.body.appendChild(t);
+    }
+    t.textContent = text;
+    t.classList.add('on');
+    clearTimeout(toast.timer);
+    toast.timer = setTimeout(function () { t.classList.remove('on'); }, 3200);
   }
 
   function copyExport(btn) {
@@ -505,10 +621,193 @@
     return last;
   }
 
+  /* ---- choices: a decision whose options are cards the reader picks between ----
+     Parker, 2026-12-10, on a brief whose three choices were a bullet list with the
+     recommendation in italics: "CHOICES section needs to act like the concur section ...
+     big cards with info, then some stats ... recommended choices get a phosphor glow.
+     SELECTING a choice adds selection to ANNOTATION".
+
+     So a pick IS a note on the decision, "Picked: <option>", and nothing else. It travels
+     every path a note already travels (this browser, the islands, the review server,
+     Terminal Delight, the copied map), and each card reads its lit state back from the
+     notes, so a pick typed by hand as a note lights its card too. One pick per decision:
+     picking another card replaces the pick, and picking the lit card again takes it back.
+
+       <div class="ask choice" id="q-line" data-brief-anchor="q-line">
+         <h3>The question</h3>
+         <div class="options">
+           <div class="option" data-rec> <h4>Option name</h4> <p>…</p>
+             <ul class="stats"><li style="--v:.9"><span>Cost</span><b>$0</b></li></ul>
+           </div> …
+         </div>
+       </div>
+
+     An option's name is data-option if it has one, else its h4. */
+  var PICK = /^Picked: (.+?)(?: \(recommended\))?$/;
+  var CHOICE_SEL = window.CHOICE_TARGETS || '.choice';
+  function optionName(o) {
+    var h = o.querySelector('h4');
+    return o.dataset.option || (h ? h.textContent : '').replace(/\s+/g, ' ').trim();
+  }
+  function pickedIn(nid) {
+    var list = N[nid] || [];
+    for (var i = list.length - 1; i >= 0; i--) {
+      var m = PICK.exec(String(list[i].text || '').trim());
+      if (m) return m[1];
+    }
+    return null;
+  }
+  function showPicks(el) {
+    var got = pickedIn(el.dataset.nid), lit = false;
+    Array.prototype.forEach.call(el.querySelectorAll('.option'), function (o) {
+      var on = got !== null && optionName(o) === got;
+      o.classList.toggle('picked', on);
+      o.setAttribute('aria-checked', on ? 'true' : 'false');
+      lit = lit || on;
+    });
+    el.classList.toggle('has-pick', lit);
+    Array.prototype.forEach.call(document.querySelectorAll('nav.sections a[href="#' + el.dataset.nid + '"]' +
+      (el.id && el.id !== el.dataset.nid ? ', nav.sections a[href="#' + el.id + '"]' : '')),
+      function (a) { a.classList.toggle('has-concur', lit); });
+  }
+  function showAllPicks() {
+    Array.prototype.forEach.call(document.querySelectorAll(CHOICE_SEL), function (el) {
+      if (el.dataset.nid) showPicks(el);
+    });
+  }
+  function pick(el, o) {
+    var nid = el.dataset.nid, name = optionName(o), was = pickedIn(nid);
+    var list = N[nid] || [];
+    for (var i = list.length - 1; i >= 0; i--) {
+      if (PICK.test(String(list[i].text || '').trim())) { forget(nid, list[i]); list.splice(i, 1); }
+    }
+    var rec = o.hasAttribute('data-rec');
+    if (was !== name) list.push({ text: 'Picked: ' + name + (rec ? ' (recommended)' : ''), title: el.dataset.ntitle, ts: stamp() });
+    if (list.length) N[nid] = list; else delete N[nid];
+    save(); badges(); showPicks(el);
+    if (was !== name) glitch(o);
+    if (active === nid && document.getElementById('d-note') && document.getElementById('d-note').open) render();
+    toast(was === name ? 'Pick taken back: ' + name : 'Picked: ' + name + ' · added to your notes on this decision');
+  }
+  /* ---- a picked card glitches like the CUDA tube ----
+     Parker, 2026-12-10, from a workshop of four glitches lifted from the CUDA CRT's
+     tube_disturb (~/Work/cuda-crt/tube_map.h): "sync jitter and wiggley text as is + degauss
+     wobble but with 50% of the 'jelly' look all together as one", then "Love it - go!".
+     The three start together when a card is picked and again every 4 to 15 seconds while it
+     stays picked, never while the tab is hidden, and never under reduced motion. Each touches
+     only the picked card, through transforms and filters, so nothing beside it moves. */
+  var JELLY = 0.5, FX_EVERY = [4, 15], fxMade = 0, fxDefs = null;
+  var SVGNS = 'http://www.w3.org/2000/svg';
+  /* Noise that varies only down the card, so each row of pixels shifts sideways on its own. */
+  function sideways(fy) {
+    if (!fxDefs) {
+      fxDefs = document.createElementNS(SVGNS, 'svg');
+      fxDefs.id = 'pick-fx-defs';
+      fxDefs.setAttribute('aria-hidden', 'true'); fxDefs.setAttribute('focusable', 'false');
+      fxDefs.setAttribute('data-reader-ui', '');
+      fxDefs.style.cssText = 'position:absolute;width:0;height:0;overflow:hidden';
+      document.body.appendChild(fxDefs);
+    }
+    var id = 'pick-fx-' + (++fxMade), f = document.createElementNS(SVGNS, 'filter');
+    f.setAttribute('id', id); f.setAttribute('x', '-6%'); f.setAttribute('width', '112%');
+    f.setAttribute('color-interpolation-filters', 'sRGB');
+    f.innerHTML = '<feTurbulence type="fractalNoise" baseFrequency="0 ' + fy + '" numOctaves="1" seed="1"/>' +
+      '<feColorMatrix type="matrix" values="1 0 0 0 0  0 0 0 0 .5  0 0 0 0 0  0 0 0 0 1"/>' +
+      '<feDisplacementMap in="SourceGraphic" scale="0" xChannelSelector="R" yChannelSelector="G"/>';
+    fxDefs.appendChild(f);
+    return { url: 'url(#' + id + ')', turb: f.firstChild, disp: f.lastChild, done: function () { f.remove(); } };
+  }
+  function fxRun(ms, step, done) {
+    var t0 = performance.now();
+    (function tick(now) {
+      var k = (now - t0) / ms;
+      if (k >= 1) { done(); return; }
+      step(Math.max(0, k)); requestAnimationFrame(tick);
+    })(t0);
+  }
+  /* Sync jitter: the card hops a few pixels with its colours split, for a third of a second. */
+  function jitter(card, done) {
+    card.classList.add('fx-split');
+    fxRun(320, function () {
+      card.style.translate = Math.round(Math.random() * 6 - 3) + 'px ' + Math.round(Math.random() * 4 - 2) + 'px';
+    }, function () { card.style.translate = ''; card.classList.remove('fx-split'); done(); });
+  }
+  /* Wiggly text: each line of the card's words slips sideways by its own amount. */
+  function wiggle(card, done) {
+    var tear = sideways(0.6), frame = 0;
+    var parts = Array.prototype.filter.call(card.children, function (e) { return /^(H4|P|UL)$/.test(e.tagName); });
+    card.classList.add('fx-split');
+    parts.forEach(function (e) { e.style.filter = tear.url; });
+    fxRun(420, function (k) {
+      tear.turb.setAttribute('seed', String(++frame));
+      tear.disp.setAttribute('scale', String(22 * Math.sin(Math.PI * k) + 6));
+    }, function () { parts.forEach(function (e) { e.style.filter = ''; }); card.classList.remove('fx-split'); tear.done(); done(); });
+  }
+  /* Degauss wobble: a wave bends the card and swings its colour, dying away over a second.
+     JELLY scales the bend only. The card's own filter transition would swallow a url() filter. */
+  function degauss(card, done) {
+    var wave = sideways(0.016);
+    card.style.transition = 'none';
+    fxRun(950, function (k) {
+      var amp = Math.exp(-3.2 * k);
+      wave.turb.setAttribute('seed', String(1 + Math.floor(k * 3)));
+      wave.disp.setAttribute('scale', String(220 * JELLY * amp * Math.cos(15 * k)));
+      card.style.filter = wave.url + ' saturate(' + (1 + 3 * amp).toFixed(2) + ') hue-rotate(' +
+        (140 * amp * Math.sin(11 * k)).toFixed(1) + 'deg) brightness(' + (1 + 0.35 * amp).toFixed(2) + ')';
+    }, function () { card.style.filter = ''; card.style.transition = ''; wave.done(); done(); });
+  }
+  function glitch(card) {
+    if (reduceMotion || card.__glitching || !card.isConnected) return;
+    card.__glitching = true;
+    var left = 3;
+    function one() { if (--left === 0) card.__glitching = false; }
+    jitter(card, one); wiggle(card, one); degauss(card, one);
+  }
+  function glitchLater(el) {
+    if (reduceMotion) return;
+    setTimeout(function () {
+      var card = el.isConnected && !document.hidden && el.querySelector('.options > .option.picked');
+      if (card) glitch(card);
+      glitchLater(el);
+    }, (FX_EVERY[0] + Math.random() * (FX_EVERY[1] - FX_EVERY[0])) * 1000);
+  }
+
+  function choiceZones() {
+    Array.prototype.forEach.call(document.querySelectorAll(CHOICE_SEL), function (el) {
+      if (!el.dataset.nid || el.closest('#d-note, #d-export, .notebar')) return;
+      var group = el.querySelector('.options');
+      if (!group || group.hasAttribute('data-picks')) return;
+      group.setAttribute('data-picks', '');
+      group.setAttribute('role', 'radiogroup');
+      group.setAttribute('aria-label', el.dataset.ntitle);
+      Array.prototype.forEach.call(group.querySelectorAll('.option'), function (o) {
+        o.setAttribute('role', 'radio');
+        o.tabIndex = 0;
+        if (o.hasAttribute('data-rec') && !o.querySelector(':scope > .rec-pill')) {
+          var pill = document.createElement('span');
+          pill.className = 'rec-pill';
+          pill.setAttribute('data-reader-ui', '');
+          pill.textContent = '\u2605 recommended';
+          o.insertBefore(pill, o.firstChild);
+        }
+        o.addEventListener('click', function (ev) {
+          if (ev.target.closest('a, button, summary, input, textarea, [data-dlg]')) return;
+          pick(el, o);
+        });
+        o.addEventListener('keydown', function (ev) {
+          if (ev.target !== o || (ev.key !== 'Enter' && ev.key !== ' ')) return;
+          ev.preventDefault(); pick(el, o);
+        });
+      });
+      showPicks(el);
+      glitchLater(el);
+    });
+  }
+
   function snapshotNotes() {
     var rev = new Date().toISOString();
     var doc = document.documentElement.cloneNode(true);
-    Array.prototype.forEach.call(doc.querySelectorAll('.note-btn, .notes-persistence'), function (n) { n.remove(); });
+    Array.prototype.forEach.call(doc.querySelectorAll('.note-btn, .theme-tag, .notes-persistence, .notes-toast, [data-review-connection]'), function (n) { n.remove(); });
     Array.prototype.forEach.call(doc.querySelectorAll('.notable'), function (n) {
       n.classList.remove('notable', 'has-note');
     });
@@ -518,8 +817,26 @@
     /* Concur UI is rebuilt on load, so strip it; the answers go into their own island,
        created here, where the reference writer puts it, if the brief predates it and
        there is something to put in it. */
-    Array.prototype.forEach.call(doc.querySelectorAll('.concur-zone, #concur-defs, #concur-cnt'),
+    Array.prototype.forEach.call(doc.querySelectorAll('.concur-zone, #concur-defs, #concur-cnt, .rec-pill'),
       function (n) { n.remove(); });
+    /* Picks are notes, already in the island; their cards are rebuilt on load. */
+    Array.prototype.forEach.call(doc.querySelectorAll('.options[data-picks]'), function (g) {
+      g.removeAttribute('data-picks'); g.removeAttribute('role'); g.removeAttribute('aria-label');
+      Array.prototype.forEach.call(g.querySelectorAll('.option'), function (o) {
+        ['role', 'tabindex', 'aria-checked'].forEach(function (a) { o.removeAttribute(a); });
+        o.classList.remove('picked');
+      });
+    });
+    Array.prototype.forEach.call(doc.querySelectorAll('.has-pick'), function (n) { n.classList.remove('has-pick'); });
+    /* A glitch caught mid-flight leaves nothing in a saved copy. */
+    var defs = doc.querySelector('#pick-fx-defs');
+    if (defs) defs.remove();
+    Array.prototype.forEach.call(doc.querySelectorAll('.options .option, .options .option > *'), function (n) {
+      n.classList.remove('fx-split');
+      ['translate', 'filter', 'transition'].forEach(function (k) { n.style.removeProperty(k); });
+      if (n.getAttribute('style') === '') n.removeAttribute('style');
+      if (!n.classList.length && n.hasAttribute('class')) n.removeAttribute('class');
+    });
     Array.prototype.forEach.call(doc.querySelectorAll('.concurrable'), function (n) {
       n.classList.remove('concurrable', 'has-concur', 'concur-jolt');
     });
@@ -532,6 +849,8 @@
       else if (doc.querySelector('body')) doc.querySelector('body').appendChild(cisl);
     }
     if (cisl) { cisl.textContent = islandJson(C); stampIsland(cisl, rev); }
+    var readingIsland = doc.querySelector('#report-reading');
+    if (readingIsland && window.BriefReading) readingIsland.textContent = islandJson(window.BriefReading.record());
 
     /* A plain-text mirror as well, so grep and ctx_read find the notes without anyone
        having to parse JSON out of a script tag. A save replaces the last one rather than
@@ -551,7 +870,38 @@
 
   function clearNotes() {
     if (!confirm('Delete every note in this brief?')) return;
-    N = {}; save(); badges();
+    N = {}; save(); badges(); showAllPicks();
+  }
+
+  // The local review adapter diffs exact entries; it never sends replacement note maps.
+  window.BriefNotes = { snapshot: function () {
+    return JSON.parse(JSON.stringify({ notes: N, concurs: C }));
+  }};
+
+  /* ---- the theme tag ----
+     Says in the masthead which Omarchy theme the page drew, linked to the theme's repository.
+     Parker, 2026-12-15: "I want the brief to tag the theme being used so I can further
+     escalate easily when I see one". Read from the CSS brief-wall bakes in, so a page that
+     keeps an older wallpaper is tagged too, without the link. */
+  function themeTag() {
+    if (document.querySelector('.theme-tag')) return;
+    var css = getComputedStyle(document.documentElement);
+    function value(name) { return css.getPropertyValue(name).trim().replace(/^["']|["']$/g, ''); }
+    var named = /^wallpaper · (\S+) · /.exec(value('--wall-label'));
+    if (!named) return;
+    var src = value('--wall-source'), owner = /^https:\/\/[^\/]+\/([^\/]+)\//.exec(src);
+    var t = document.createElement(owner ? 'a' : 'span');
+    t.className = 'theme-tag';
+    if (owner) { t.href = src; t.target = '_blank'; t.rel = 'noopener'; }
+    var b = document.createElement('b');
+    b.textContent = named[1];
+    t.append('theme ', b, owner ? ' by ' + owner[1] : '');
+    var h1 = document.querySelector('h1'), head = h1 && h1.closest('header');
+    var row = head && head.querySelector('.eyebrow');
+    if (row) { row.appendChild(t); return; }
+    t.classList.add('alone');
+    if (h1) h1.parentNode.insertBefore(t, h1);
+    else document.body.insertBefore(t, document.body.firstChild);
   }
 
   /* ---- wiring ---- */
@@ -573,6 +923,7 @@
       ta.addEventListener('keydown', function (e) {
         if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); add(); }
       });
+      ta.addEventListener('input', function () { if (active) keepDraft(active, ta.value); });
     }
     document.addEventListener('click', function (e) {
       var t = e.target.closest('[data-note-action]');
@@ -591,8 +942,10 @@
       });
       d.addEventListener('click', function (e) { if (e.target === d) d.close(); });
     });
+    themeTag();
     tag();
     concurZones();
+    choiceZones();
     badges();
   }
 
