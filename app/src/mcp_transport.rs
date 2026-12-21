@@ -273,6 +273,7 @@ fn scoped_snapshot(
         // serves every transport and knows nothing about who asked.
         caller: None,
         peer_in_pane: false,
+        peer_under_claude_daemon: false,
         peer_over_ssh: None,
         far_door_local: far_door_local(),
         engineering: if matches!(need, Engineering) && ws.coordination_full_scope() {
@@ -340,6 +341,15 @@ pub(crate) fn respond(line: &str) -> Option<String> {
     respond_as(line, None, None)
 }
 
+/// Whether a refusal to this caller should say that Claude Code's background
+/// host is running it (#1542): only when the caller could not be placed in a
+/// pane, which is the only answer the reading changes, and only when the
+/// peer's own ancestry passes through that host. A placed caller's ancestry
+/// is not read.
+fn under_claude_daemon(caller: Option<&mcp::Caller>, ancestry: &[u32]) -> bool {
+    caller.and_then(|c| c.pane).is_none() && crate::ctl::under_claude_background_host(ancestry)
+}
+
 /// [`respond`], with the caller named.
 ///
 /// `caller` is what a relay worked out about ITSELF from its own process tree —
@@ -383,6 +393,7 @@ pub(crate) fn respond_as(
                     pane: verified.pane,
                 }
             });
+            snap.peer_under_claude_daemon = under_claude_daemon(snap.caller.as_ref(), &ancestry);
             let home = session::home_dir();
             if mcp::names_agents(line) {
                 let bound = paneident::resolve(&fleet_facts(&snap.panes), &home);
@@ -689,6 +700,7 @@ mod tests {
             }),
             caller: None,
             peer_in_pane: false,
+            peer_under_claude_daemon: false,
             peer_over_ssh: None,
             far_door_local: false,
             engineering: vec![],
@@ -738,6 +750,68 @@ mod tests {
     /// failed in CI the first time it ran there, because a busy runner had a
     /// process sitting on it.
     const NO_SUCH_PID: u32 = u32::MAX - 1;
+
+    /// The relay's reading, over a real process tree: a peer whose parent was
+    /// started as Claude Code's background host is read as under the daemon
+    /// when it has no pane, and a caller placed in a pane is answered as
+    /// itself whatever its ancestry says (#1542).
+    #[test]
+    fn a_peer_below_claude_daemons_host_is_read_as_under_it_only_without_a_pane() {
+        use std::os::unix::process::CommandExt;
+        // `claude bg-pty-host …`, as the daemon names it, with a child: the
+        // child plays the relay, the shell the host above it.
+        let mut host = std::process::Command::new("/bin/sh")
+            .arg0("claude")
+            .args([
+                "-c",
+                "sleep 30 & echo $!; wait",
+                "bg-pty-host",
+                "--bg-pty-host",
+                "/tmp/s",
+            ])
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .expect("start a stand-in");
+        let mut line = String::new();
+        std::io::BufRead::read_line(
+            &mut std::io::BufReader::new(host.stdout.take().expect("stdout")),
+            &mut line,
+        )
+        .expect("the child's pid");
+        let relay: u32 = line.trim().parse().expect("a pid");
+        let ancestry: Vec<u32> = crate::ctl::peer_ancestry(Some(relay)).collect();
+        let unplaced = mcp::Caller {
+            session: "s".into(),
+            pane: None,
+        };
+        let placed = mcp::Caller {
+            session: "s".into(),
+            pane: Some(3),
+        };
+        let anonymous = under_claude_daemon(None, &ancestry);
+        let located = under_claude_daemon(Some(&unplaced), &ancestry);
+        let in_a_pane = under_claude_daemon(Some(&placed), &ancestry);
+        let ours: Vec<u32> = crate::ctl::peer_ancestry(Some(std::process::id())).collect();
+        let elsewhere = under_claude_daemon(None, &ours);
+        let _ = std::process::Command::new("kill")
+            .arg(relay.to_string())
+            .status();
+        let _ = host.kill();
+        let _ = host.wait();
+        assert!(
+            ancestry.contains(&host.id()),
+            "the walk never reached the stand-in: {ancestry:?}"
+        );
+        assert!(
+            anonymous && located,
+            "an unplaced caller under the daemon was not read as under it"
+        );
+        assert!(
+            !in_a_pane,
+            "a caller placed in a pane was read as under the daemon"
+        );
+        assert!(!elsewhere, "a peer under no daemon was read as under one");
+    }
 
     /// End-to-end push feed over a REAL transcript file (no gpui): first sight
     /// announces the agent without replaying history, and a tool call written

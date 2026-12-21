@@ -864,6 +864,12 @@ pub struct Snapshot {
     /// that names no caller is not thereby from outside: an agent can call
     /// `ctl mcp rpc` bare. `false` when the transport had no peer to check.
     pub peer_in_pane: bool,
+    /// The peer descends from Claude Code's background-session host
+    /// (`ctl::is_claude_background_host`), not from a pane: a session the
+    /// `claude-daemon` service took over keeps its conversation and loses its
+    /// pane. Read only when the caller could not be placed in a pane, and it
+    /// changes nothing but what the refusal says (#1542).
+    pub peer_under_claude_daemon: bool,
     /// Whether the peer process came through the system's ssh daemon
     /// (`ctl::arrived_over_ssh`): the only way another machine's call
     /// arrives. `None`: there was no peer, or its parents could not all be
@@ -1196,6 +1202,9 @@ impl Snapshot {
                 None => Ok(pid),
             };
         }
+        if let Some(why) = self.under_claude_daemon() {
+            return Err(format!("no `pid`, and {why} — pass a pid from list_panes"));
+        }
         let Some(caller) = &self.caller else {
             return Err("no `pid`, and this connection did not say who is calling \
                         — pass a pid from list_panes"
@@ -1325,6 +1334,19 @@ impl Snapshot {
         }
     }
 
+    /// Why the caller has no pane, when the reason is that Claude Code's
+    /// background-session host is running it (#1542). Said in place of "did
+    /// not say who is calling", which reads as a fault in the call: the call
+    /// is fine, and no pane holds the session any more.
+    fn under_claude_daemon(&self) -> Option<&'static str> {
+        let placed = self.caller.as_ref().and_then(|c| c.pane).is_some();
+        (self.peer_under_claude_daemon && !placed).then_some(
+            "this session runs under claude-daemon's background host (`claude \
+             bg-pty-host`), not in a Terminal Delight pane, so it has no pane to \
+             act for: Claude Code moved it out of the pane it started in",
+        )
+    }
+
     /// The pane the caller is sitting in, for a verb that answers for that
     /// pane and no other.
     ///
@@ -1332,6 +1354,11 @@ impl Snapshot {
     /// not send the caller off to find a pid: a verb scoped to its caller takes
     /// none, so "pass a pid" would be advice it refuses.
     fn caller_pane(&self, verb: &str) -> Result<&PaneInfo, String> {
+        if let Some(why) = self.under_claude_daemon() {
+            return Err(format!(
+                "{why}, and {verb} answers only for the pane it is called from"
+            ));
+        }
         let Some(caller) = &self.caller else {
             return Err(format!(
                 "this connection did not say who is calling, and {verb} answers \
@@ -1379,6 +1406,7 @@ impl Snapshot {
             instance: None,
             caller: None,
             peer_in_pane: false,
+            peer_under_claude_daemon: false,
             peer_over_ssh: None,
             far_door_local: false,
             engineering: vec![],
@@ -2969,6 +2997,12 @@ fn floor_position(snap: &Snapshot) -> Value {
         );
     }
     let Some(me) = snap.caller_info() else {
+        if let Some(why) = snap.under_claude_daemon() {
+            return tool_err(
+                "caller_unverified",
+                &format!("{why}, so Terminal Delight cannot say where you stand."),
+            );
+        }
         return tool_err(
             "caller_unverified",
             "Terminal Delight could not tell which of its panes you are, so it cannot say \
@@ -5822,6 +5856,7 @@ mod tests {
             }),
             caller: None,
             peer_in_pane: false,
+            peer_under_claude_daemon: false,
             // Tests of the far door's other rules reach them as a call from
             // over ssh would; its origin rule has a test of its own.
             peer_over_ssh: Some(true),
@@ -8285,6 +8320,69 @@ mod tests {
         });
         let e = text_of(&call(&stranger, "leave_note", json!({ "text": "x" })));
         assert!(e.contains("pane 77"), "{e}");
+    }
+
+    /// A session Claude Code's background host took over is told so, in
+    /// every refusal for a caller with no pane, rather than "did not say who
+    /// is calling" (#1542). It still gets nothing it could not get before,
+    /// and the reason it is told is only ever the daemon when it came from
+    /// one: a caller placed in a pane is answered as it always was.
+    #[test]
+    fn a_session_under_claude_daemon_is_told_why_it_has_no_pane() {
+        let mut p = agent_pane(100, true);
+        p.pane_id = Some(9);
+        let calls = [
+            ("leave_note", json!({ "text": "x" })),
+            ("document_notes", json!({})),
+            ("whoami", json!({})),
+            ("floor_position", json!({})),
+        ];
+        for caller in [
+            None,
+            Some(Caller {
+                session: "tdclip".into(),
+                pane: None,
+            }),
+        ] {
+            let built = |under_daemon: bool| {
+                let mut s = snap_writable(vec![p.clone()]);
+                s.caller = caller.clone();
+                s.peer_under_claude_daemon = under_daemon;
+                s
+            };
+            let (daemon, plain) = (built(true), built(false));
+            for (verb, args) in &calls {
+                let said = text_of(&call(&daemon, verb, args.clone()));
+                assert!(
+                    said.contains("claude-daemon") && said.contains("bg-pty-host"),
+                    "{verb} with caller {caller:?}: {said}"
+                );
+                assert!(
+                    !said.contains("did not say who is calling")
+                        && !said.contains("could not say which pane"),
+                    "{verb} still blames the call: {said}"
+                );
+                let before = text_of(&call(&plain, verb, args.clone()));
+                assert!(
+                    !before.contains("claude-daemon"),
+                    "{verb} names the daemon without the peer coming from it: {before}"
+                );
+            }
+        }
+
+        let mut placed = snap_writable(vec![p]);
+        placed.caller = Some(Caller {
+            session: "tdclip".into(),
+            pane: Some(9),
+        });
+        placed.peer_under_claude_daemon = true;
+        let said = call(&placed, "whoami", json!({}));
+        assert_ne!(
+            said.get("isError"),
+            Some(&Value::Bool(true)),
+            "a caller placed in a pane was refused: {}",
+            text_of(&said)
+        );
     }
 
     /// A pane with no host id reports `null` rather than dropping the key.

@@ -2135,6 +2135,32 @@ pub(crate) fn peer_ancestry(pid: Option<u32>) -> impl Iterator<Item = u32> {
     std::iter::successors(pid, |at| ppid_of(*at).filter(|p| *p > 1 && p != at)).take(24)
 }
 
+/// Whether a process's command line (`/proc/<pid>/cmdline`, its arguments
+/// NUL-separated) is Claude Code's background-session host: the
+/// `claude-daemon` service runs a session there as
+/// `claude bg-pty-host … --bg-pty-host <socket> …`.
+///
+/// A session moved there keeps its conversation and loses its pane. Its
+/// processes descend from the daemon, not from the shell a Terminal Delight
+/// host forked, so `locate` finds no session and no pane for them (#1542).
+pub(crate) fn is_claude_background_host(cmdline: &[u8]) -> bool {
+    let mut args = cmdline.split(|b| *b == 0).filter(|a| !a.is_empty());
+    let Some(program) = args.next() else {
+        return false;
+    };
+    let name = program.rsplit(|b| *b == b'/').next().unwrap_or(program);
+    name.starts_with(b"claude") && args.any(|a| a == b"bg-pty-host" || a == b"--bg-pty-host")
+}
+
+/// Whether any process in `ancestry` is Claude Code's background-session
+/// host. A process whose command line cannot be read counts as not one.
+pub(crate) fn under_claude_background_host(ancestry: &[u32]) -> bool {
+    ancestry.iter().any(|pid| {
+        std::fs::read(format!("/proc/{pid}/cmdline"))
+            .is_ok_and(|cmdline| is_claude_background_host(&cmdline))
+    })
+}
+
 /// One process on the way up from a connection's peer: who owns it and what
 /// it is called (`/proc/<pid>/status` Uid, `/proc/<pid>/comm`).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -4409,6 +4435,66 @@ mod tests {
         assert_eq!(relay_target(&["--pid".into(), "4242".into()]), Ok(4242));
         assert!(relay_target(&["--pid".into()]).is_err());
         assert!(relay_target(&["--wat".into()]).is_err());
+    }
+
+    /// Claude Code's background-session host is recognised by its own
+    /// command line, as `claude-daemon` starts it, and by nothing short of
+    /// that (#1542).
+    #[test]
+    fn claude_daemons_background_host_is_recognised_by_its_command_line() {
+        for (cmdline, host) in [
+            (
+                &b"claude\0bg-pty-host\0--bg-pty-host\0/tmp/cc-daemon-1000/a/pty/b\0100\030\0--\0/bin/bash\0"[..],
+                true,
+            ),
+            (&b"/usr/lib/claude-code/claude\0--bg-pty-host\0/tmp/s\0"[..], true),
+            // The session's own claude under it, and the daemon itself.
+            (&b"/home/me/.local/share/claude/2.1.322/claude\0--session\0x\0"[..], false),
+            (&b"/usr/lib/claude-code/claude\0daemon\0run\0--origin\0service\0"[..], false),
+            // Another program that merely mentions it.
+            (&b"/usr/bin/bash\0-c\0echo bg-pty-host\0"[..], false),
+            (&b""[..], false),
+        ] {
+            assert_eq!(
+                is_claude_background_host(cmdline),
+                host,
+                "{:?}",
+                String::from_utf8_lossy(cmdline)
+            );
+        }
+    }
+
+    /// The same, read from a real process's `/proc/<pid>/cmdline`: one named
+    /// as the daemon names its background host is found among the ancestors
+    /// it is given, and this test's own process is not one.
+    #[test]
+    fn a_process_started_as_claude_bg_pty_host_is_found_in_an_ancestry() {
+        use std::os::unix::process::CommandExt;
+        let mut host = std::process::Command::new("/bin/sh")
+            .arg0("claude")
+            // Two commands, so the shell cannot exec `sleep` in its own
+            // place and take the command line under test with it.
+            .args([
+                "-c",
+                "sleep 30; :",
+                "bg-pty-host",
+                "--bg-pty-host",
+                "/tmp/s",
+            ])
+            .spawn()
+            .expect("start a stand-in");
+        let found = under_claude_background_host(&[std::process::id(), host.id()]);
+        let alone = under_claude_background_host(&[std::process::id()]);
+        let _ = host.kill();
+        let _ = host.wait();
+        assert!(
+            found,
+            "a process started as `claude bg-pty-host` was not recognised"
+        );
+        assert!(
+            !alone,
+            "the test's own process was taken for the daemon's host"
+        );
     }
 
     #[test]
