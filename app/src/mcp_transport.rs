@@ -274,6 +274,7 @@ fn scoped_snapshot(
         caller: None,
         peer_in_pane: false,
         peer_over_ssh: None,
+        peer_under_claude_daemon: false,
         far_door_local: far_door_local(),
         engineering: if matches!(need, Engineering) && ws.coordination_full_scope() {
             ws.eng_reports()
@@ -383,6 +384,13 @@ pub(crate) fn respond_as(
                     pane: verified.pane,
                 }
             });
+            // A caller with no verified pane may be a Claude session that
+            // claude-daemon moved out of its pane (issue 1542). Asked only
+            // then, so a placed caller never pays for the /proc reads, and it
+            // changes the refusal's words, not what is refused.
+            snap.peer_under_claude_daemon = !snap.peer_in_pane
+                && snap.caller.as_ref().and_then(|c| c.pane).is_none()
+                && crate::ctl::under_claude_bg_pty_host(&ancestry);
             let home = session::home_dir();
             if mcp::names_agents(line) {
                 let bound = paneident::resolve(&fleet_facts(&snap.panes), &home);
@@ -690,6 +698,7 @@ mod tests {
             caller: None,
             peer_in_pane: false,
             peer_over_ssh: None,
+            peer_under_claude_daemon: false,
             far_door_local: false,
             engineering: vec![],
             coordination: None,
