@@ -9,9 +9,8 @@
 # directories laid side by side, the way brief.py looks for them:
 #
 #   briefing/           the whole skill an agent follows
-#   decision-brief/     only the look, the notes engine and the wallpaper
-#                       (brief-wall and theme-rolodex.txt, the list of chosen
-#                       wallpapers it reads one directory above its own);
+#   decision-brief/     only the look, the notes engine and the wallpaper (with
+#                       its rolodex) that briefing builds with;
 #                       not its SKILL.md, which TD no longer asks agents to follow
 #   fancy-pants-brief/  only the section rail and the glass gate; not its SKILL.md
 #

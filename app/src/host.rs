@@ -50,8 +50,8 @@ use crate::vt::{self, Event as TermEvent, Listener, Msg, Notifier, TermMode, Win
 use crate::gridwire;
 use crate::hostproto::{
     host_socket_path, parse_stream_greeting, ClosedPane, GridCheck, Outcome, PaneGeom, PaneId,
-    PaneInfo, Persisted, Push, Reply, Request, WireMode, ENV_PANE_ID, ENV_SESSION, ENV_TAG,
-    LAYOUT_SCHEMA, PROTO_VERSION,
+    PaneInfo, Persisted, Push, Reply, Request, WireMode, DESKTOP_KEYS, ENV_PANE_ID, ENV_SESSION,
+    ENV_TAG, LAYOUT_SCHEMA, PROTO_VERSION,
 };
 use crate::session::PaneRuntime;
 
@@ -208,11 +208,29 @@ fn term_size(geom: PaneGeom) -> vt::TermSize {
 
 /// Ships terminal events off the reader thread. The host answers some of them
 /// (a program asking what the terminal is gets an answer) and records others.
-struct HostProxy(Sender<TermEvent>);
+///
+/// The title is recorded here, on the reader thread, rather than by the thread
+/// the events are shipped to. The core calls this while it parses a chunk,
+/// under the terminal's lock, so the title and the grid an attach snapshots
+/// under that lock describe the same moment. Recorded on the far side of the
+/// channel, a title set in the last chunk before an attach could still be in
+/// flight: the window would miss it in the snapshot and, the chunk being
+/// parsed already, never see it live either.
+struct HostProxy {
+    events: Sender<TermEvent>,
+    title: Arc<Mutex<Option<String>>>,
+}
 
 impl Listener for HostProxy {
     fn send_event(&self, event: TermEvent) {
-        let _ = self.0.send(event);
+        match &event {
+            TermEvent::Title(title) => {
+                *self.title.lock().expect("title lock") = Some(title.clone());
+            }
+            TermEvent::ResetTitle => *self.title.lock().expect("title lock") = None,
+            _ => {}
+        }
+        let _ = self.events.send(event);
     }
 }
 
@@ -249,6 +267,14 @@ struct HostPane {
     /// can read — so its scrollback starts empty behind it, and the moment the
     /// program exits is the moment that has to be repaired.
     on_alt: AtomicBool,
+    /// The title the program in this pane set last (OSC 0 or 2), and `None`
+    /// until it sets one or after it resets it. Written by [`HostProxy`] as the
+    /// core parses, read by [`HostPane::snapshot`].
+    ///
+    /// A window that attaches starts every pane at the placeholder title, and
+    /// a program sets its title when something changes, not on a clock: an
+    /// idle agent's pane read `shell` for hours after a window swap (#1117).
+    title: Arc<Mutex<Option<String>>>,
 }
 
 /// What a spawn did.
@@ -278,6 +304,20 @@ impl HostPane {
         crate::session::resume_session_id(recipe).is_some()
             && !self.ended.load(Ordering::SeqCst)
             && self.runtime.lock().expect("runtime lock").resume.as_deref() == Some(recipe)
+    }
+
+    /// What a window attaching now is sent first: the title the program set
+    /// last, then the grid. Call under the terminal's lock, as `term` proves.
+    ///
+    /// The title goes in front of the paint rather than after it, so the
+    /// snapshot still ends with its modes and its tail stays recognisable.
+    fn snapshot(&self, term: &vt::Term) -> Vec<u8> {
+        let mut out = match self.title.lock().expect("title lock").as_deref() {
+            Some(title) => gridwire::title_sequence(title).into_bytes(),
+            None => Vec::new(),
+        };
+        out.extend(gridwire::encode_snapshot(term));
+        out
     }
 
     fn info(&self, pane: PaneId) -> PaneInfo {
@@ -562,13 +602,34 @@ impl Host {
         })
     }
 
-    /// Start a terminal: a real pseudoterminal, a real child, and an emulator
-    /// whose grid is the truth every client will be shown.
+    /// [`Host::spawn_pane_on`] on the host's own desktop: what a test means by
+    /// a pane. A window's request always says which desktop it is on.
+    #[cfg(test)]
     pub fn spawn_pane(
         &self,
         cwd: Option<String>,
         resume: Option<String>,
         geom: PaneGeom,
+    ) -> io::Result<Spawn> {
+        self.spawn_pane_on(cwd, resume, geom, None)
+    }
+
+    /// Start a terminal: a real pseudoterminal, a real child, and an emulator
+    /// whose grid is the truth every client will be shown.
+    ///
+    /// It starts on the desktop of the window asking. `desktop`
+    /// is that window's display connection; the new terminal gets it in place
+    /// of the host's own, which can be from a desktop long gone or from before
+    /// there was one (issue 1043). An agent resumed here is typed into that
+    /// terminal, so it inherits the same. Only [`DESKTOP_KEYS`] are taken
+    /// from it, and a variable the window did not send is left as the host
+    /// has it rather than cleared or invented.
+    pub fn spawn_pane_on(
+        &self,
+        cwd: Option<String>,
+        resume: Option<String>,
+        geom: PaneGeom,
+        desktop: Option<&std::collections::BTreeMap<String, String>>,
     ) -> io::Result<Spawn> {
         // The pane table is held from the check to the insert, and that is the
         // whole of the fix rather than an implementation detail. A client
@@ -626,6 +687,11 @@ impl Host {
             ENV_TAG.to_string(),
             crate::hostproto::session_tag(&self.key),
         );
+        for (key, value) in desktop.into_iter().flatten() {
+            if DESKTOP_KEYS.contains(&key.as_str()) && !value.is_empty() && !value.contains('\0') {
+                options.env.insert(key.clone(), value.clone());
+            }
+        }
         if self.shell.is_none() {
             if let Err(error) = crate::skills::shell_environment(&mut options.env) {
                 eprintln!("TD skill command bridge unavailable: {error}");
@@ -649,7 +715,11 @@ impl Host {
             fed: None,
         };
 
-        let proxy: Arc<dyn Listener> = Arc::new(HostProxy(events));
+        let title = Arc::new(Mutex::new(None));
+        let proxy: Arc<dyn Listener> = Arc::new(HostProxy {
+            events,
+            title: title.clone(),
+        });
         let term = vt::shared(vt::Term::new(term_size(geom), proxy.clone()));
         let (input, _thread) =
             vt::pump::spawn(term.clone(), proxy, Box::new(pty), Some(Box::new(tap)))?;
@@ -726,6 +796,7 @@ impl Host {
             }),
             mode: Mutex::new(None),
             on_alt: AtomicBool::new(false),
+            title,
         });
         // Typed here rather than by the window, because the host is what
         // decided not to type it a second time. It goes into the same input
@@ -819,7 +890,7 @@ impl Host {
         let mut term = p.term.lock();
         term.flush_sync();
 
-        let snapshot = gridwire::encode_snapshot(&term);
+        let snapshot = p.snapshot(&term);
         let serial = self.next_serial.fetch_add(1, Ordering::SeqCst);
         let sink = Sink::new(stream, serial);
         // The snapshot is queued before the stream is installed, so it cannot
@@ -1281,7 +1352,7 @@ impl Host {
         let Some(sink) = held.as_ref() else {
             return;
         };
-        if !sink.send(&gridwire::encode_snapshot(&term)) {
+        if !sink.send(&pane.snapshot(&term)) {
             *held = None;
         }
     }
@@ -1818,7 +1889,12 @@ fn handle_control_line(host: &Arc<Host>, line: &str, conn: Option<&Arc<Conn>>) -
         Request::ListPanes => Reply::Panes {
             panes: host.list_panes(),
         },
-        Request::SpawnPane { cwd, resume, geom } => match host.spawn_pane(cwd, resume, geom) {
+        Request::SpawnPane {
+            cwd,
+            resume,
+            geom,
+            desktop,
+        } => match host.spawn_pane_on(cwd, resume, geom, desktop.as_ref()) {
             Ok(spawn) => Reply::Spawned {
                 outcome: Outcome::Ok(spawn.info),
                 started: spawn.started,
@@ -2430,6 +2506,71 @@ mod owning {
         );
     }
 
+    /// A window that attaches is told the title the pane's program set last,
+    /// with nothing asked of the program (#1117).
+    ///
+    /// Before, a new window started every pane at `shell`, and an idle agent's
+    /// pane read `shell` for hours after a window swap, until its program
+    /// happened to set a title again. The window's side is played by a core
+    /// fed the attached stream, as a replica is; what it hears is what the
+    /// pane's header is set from (`TerminalView`'s `TermEvent::Title` arm).
+    /// `cat` prints the sequence back, which is how it reaches the terminal as
+    /// output; the line discipline's own echo of it is `^[`, which sets nothing.
+    #[test]
+    fn a_window_that_attaches_is_told_the_title_the_program_set_last() {
+        let (host, pane) = host_with_cat_pane();
+        host.write_to(pane, b"\x1b]2;an older title\x07\n".to_vec());
+        host.write_to(pane, b"\x1b]2;my title\x07\n".to_vec());
+        let recorded = host.pane(pane).expect("pane").title.clone();
+        assert!(
+            within(Duration::from_secs(5), || {
+                recorded.lock().unwrap().as_deref() == Some("my title")
+            }),
+            "the host never recorded the title: {:?}",
+            recorded.lock().unwrap()
+        );
+
+        let (client, server) = UnixStream::pair().expect("socket pair");
+        assert!(host.attach(pane, server).is_ok());
+        // Nothing more is written, so a title the window hears came in the
+        // snapshot, not live.
+        let heard = Arc::new(Heard::default());
+        let listener: Arc<dyn vt::Listener> = heard.clone();
+        let mut window = vt::Term::new(vt::TermSize::new(100, 28, 8, 16), listener);
+        let mut client = client;
+        client
+            .set_read_timeout(Some(Duration::from_millis(100)))
+            .unwrap();
+        let mut buf = [0u8; 8192];
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline && heard.titles().is_empty() {
+            if let Ok(read) = client.read(&mut buf) {
+                window.advance(&buf[..read]);
+            }
+        }
+        assert_eq!(
+            heard.titles(),
+            vec!["my title".to_string()],
+            "the attaching window was not told the pane's last title"
+        );
+    }
+
+    /// The titles a window's core heard, in order.
+    #[derive(Default)]
+    struct Heard(Mutex<Vec<String>>);
+    impl Heard {
+        fn titles(&self) -> Vec<String> {
+            self.0.lock().unwrap().clone()
+        }
+    }
+    impl vt::Listener for Heard {
+        fn send_event(&self, event: TermEvent) {
+            if let TermEvent::Title(title) = event {
+                self.0.lock().unwrap().push(title);
+            }
+        }
+    }
+
     /// A picture a program sends as a temporary file reaches an attached
     /// window as a picture.
     ///
@@ -2613,6 +2754,62 @@ mod owning {
                 (unsafe { libc::kill(pid as i32, 0) }) != 0
             }),
             "the child outlived the close"
+        );
+    }
+
+    #[test]
+    fn every_control_line_gets_exactly_one_answer_in_order() {
+        // The window matches a reply to its request by place: the n-th line
+        // back answers the n-th line sent (`hostctl::Conn::owed`). That holds
+        // only while the host answers every line once, nonsense and blank
+        // lines included, and never speaks unasked on a connection that has
+        // not asked to watch. A host that dropped one answer, or doubled one,
+        // would leave every later call reading the wrong reply (#1582).
+        let host = Host::with_shell("test", Some("/bin/cat".into()));
+        let (client, server) = UnixStream::pair().expect("pair");
+        let conn = Arc::new(Conn::new(1, server.try_clone().expect("clone"), None));
+        let asked = [
+            r#"{"verb":"list-panes"}"#,
+            "this is not a request",
+            "",
+            r#"{"verb":"grid-check","pane":99}"#,
+            r#"{"verb":"list-panes","an_unknown_field":true}"#,
+        ];
+        let mut writer = client.try_clone().expect("clone");
+        for line in &asked[1..] {
+            writer
+                .write_all(format!("{line}\n").as_bytes())
+                .expect("write a request");
+        }
+        drop(writer);
+        let _ = client.shutdown(std::net::Shutdown::Write);
+        let serving = host.clone();
+        let first = format!("{}\n", asked[0]);
+        let served = std::thread::spawn(move || {
+            control_loop(&serving, &conn, first, BufReader::new(server));
+        });
+        let _ = client.set_read_timeout(Some(Duration::from_secs(5)));
+        let mut answers = Vec::new();
+        let mut reader = BufReader::new(client);
+        loop {
+            let mut line = String::new();
+            match reader.read_line(&mut line) {
+                Ok(0) | Err(_) => break,
+                Ok(_) => answers.push(line),
+            }
+        }
+        served.join().expect("the conversation");
+        let shapes: Vec<String> = answers
+            .iter()
+            .map(|line| {
+                let value: serde_json::Value = serde_json::from_str(line.trim()).expect("json");
+                value["reply"].as_str().unwrap_or("?").to_string()
+            })
+            .collect();
+        assert_eq!(
+            shapes,
+            ["panes", "error", "error", "grid-checked", "panes"],
+            "one answer per line, in the order asked"
         );
     }
 
@@ -3083,6 +3280,105 @@ mod owning {
         assert!(
             environ.contains(&format!("TD_TAG={tag}")),
             "the child was not told the tag its bench signs with"
+        );
+    }
+
+    /// The environment a child process was started with, read once it has
+    /// exec'd `program` (until then /proc shows the test parent's).
+    fn environ_after_exec(pid: u32, program: &str) -> Vec<String> {
+        let executable = std::fs::canonicalize(program).expect("fixture executable");
+        assert!(
+            crate::testsync::soon(|| std::fs::read_link(format!("/proc/{pid}/exe"))
+                .is_ok_and(|path| path == executable)),
+            "the fixture child did not exec"
+        );
+        let environ = std::fs::read(format!("/proc/{pid}/environ")).expect("read the environment");
+        environ
+            .split(|b| *b == 0)
+            .map(|item| String::from_utf8_lossy(item).into_owned())
+            .collect()
+    }
+
+    #[test]
+    fn a_pane_is_started_on_the_desktop_of_the_window_asking() {
+        // Issue 1043. A host outlives windows and can start before the
+        // desktop does, so what it inherited says nothing about the desktop
+        // the person is on. The window asking for the terminal says, and its
+        // answer is the one the child gets: a synthetic display here, which no
+        // test runner has, so it can only have come from the request.
+        let host = Host::with_shell("desktop-under-test", Some("/bin/cat".into()));
+        let desktop: std::collections::BTreeMap<String, String> = [
+            ("DISPLAY", ":1043"),
+            ("WAYLAND_DISPLAY", "wayland-issue-1043"),
+            ("XAUTHORITY", "/tmp/xauth-issue-1043"),
+            // Not a desktop variable: a client cannot set this in a terminal.
+            ("LD_PRELOAD", "/tmp/not-a-desktop-variable.so"),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect();
+        let info = {
+            let _guard = crate::testsync::forks_and_locks();
+            host.spawn_pane_on(None, None, PaneGeom::default(), Some(&desktop))
+                .expect("start a pane")
+                .info
+        };
+        let environ = environ_after_exec(info.shell_pid, "/bin/cat");
+        for want in [
+            "DISPLAY=:1043",
+            "WAYLAND_DISPLAY=wayland-issue-1043",
+            "XAUTHORITY=/tmp/xauth-issue-1043",
+        ] {
+            assert!(
+                environ.iter().any(|item| item == want),
+                "the child was not started on the window's desktop: {want} missing"
+            );
+        }
+        assert!(
+            !environ.iter().any(|item| item.starts_with("LD_PRELOAD=")),
+            "a variable that is not a desktop variable reached the child"
+        );
+    }
+
+    #[test]
+    fn an_agent_resumed_by_the_host_reaches_the_window_s_desktop() {
+        // Issue 1043, the restored half. The recipe arrives on the wire
+        // beside the window's desktop and the host types it into the new
+        // shell, so what the recipe runs sees the window's display. The
+        // recipe here writes the display it sees to a file, standing in for an
+        // agent that needs it to paste an image.
+        let host = Host::with_shell("resume-desktop", Some("/bin/sh".into()));
+        let out = std::env::temp_dir().join(format!("td-desktop-1043-{}", std::process::id()));
+        let _ = std::fs::remove_file(&out);
+        let recipe = format!(
+            "printf '%s|%s' \"$WAYLAND_DISPLAY\" \"$DISPLAY\" > {}",
+            out.display()
+        );
+        let request = serde_json::json!({
+            "verb": "spawn-pane",
+            "resume": recipe,
+            "geom": PaneGeom::default(),
+            "desktop": {"WAYLAND_DISPLAY": "wayland-issue-1043", "DISPLAY": ":1043"},
+        })
+        .to_string();
+        let reply = {
+            let _guard = crate::testsync::forks_and_locks();
+            answer(&host, &request)
+        };
+        assert!(
+            matches!(reply, Reply::Spawned { started: true, .. }),
+            "the host did not start the terminal: {reply:?}"
+        );
+        assert!(
+            within(Duration::from_secs(10), || std::fs::read_to_string(&out)
+                .is_ok_and(|s| s.contains('|'))),
+            "the resumed command never ran"
+        );
+        let seen = std::fs::read_to_string(&out).unwrap();
+        let _ = std::fs::remove_file(&out);
+        assert_eq!(
+            seen, "wayland-issue-1043|:1043",
+            "the resumed command saw another desktop"
         );
     }
 

@@ -435,7 +435,12 @@ worker is ready, by these rules (`app/src/prompt.rs`):
   between: a streaming agent's screen can look at rest between two chunks. A
   working worker is waited for, up to ten minutes; a resting or asleep one is woken first, without taking the person's
   focus. A pane showing a permission prompt, a question, a dialog, an error, or a
-  screen nobody can read is never typed into. A
+  screen nobody can read is never typed into. Claude Code puts its empty input box
+  away while it asks anything, so a question's words above that box are the
+  agent's own prose and do not count as a question. Behind another sender's
+  prompt, the ten minutes stand still while the worker takes that prompt's turn,
+  however long it runs; while the prompt ahead is itself still waiting for rest,
+  they run. A
   worker woken from sleep is a new process holding its old conversation, and its
   prompt says so under the header: background shells, permissions granted for
   that session only, and running loops are gone (`prompt::WOKEN_NOTE`).

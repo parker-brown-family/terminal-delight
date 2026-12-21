@@ -35,6 +35,38 @@ pub const ENV_PANE_ID: &str = "TD_PANE_ID";
 /// merely read. Minted by [`session_tag`].
 pub const ENV_TAG: &str = "TD_TAG";
 
+/// The variables that say how to reach the desktop a window is on: its display
+/// servers, its runtime directory and its X authority. A host can outlive the
+/// desktop it started under, or start before there was one, so a shell it
+/// spawns gets these from the window asking for it (issue 1043), and the
+/// launcher puts the same four in front of an agent it types into a shell
+/// that already exists. Only these; a client cannot use them to set anything
+/// else in a host's terminal.
+pub const DESKTOP_KEYS: [&str; 4] = [
+    "DISPLAY",
+    "WAYLAND_DISPLAY",
+    "XDG_RUNTIME_DIR",
+    "XAUTHORITY",
+];
+
+/// The desktop variables `read` holds, by name. A variable that is unset or
+/// empty is left out rather than sent empty: a missing display is not an
+/// empty one, and the shell then keeps whatever its host started with. `None`
+/// when none of them is set, so a window with no desktop sends nothing.
+pub fn desktop_environment(
+    read: impl Fn(&str) -> Option<String>,
+) -> Option<std::collections::BTreeMap<String, String>> {
+    let found: std::collections::BTreeMap<_, _> = DESKTOP_KEYS
+        .into_iter()
+        .filter_map(|key| {
+            read(key)
+                .filter(|value| !value.is_empty() && !value.contains('\0'))
+                .map(|value| (key.to_string(), value))
+        })
+        .collect();
+    (!found.is_empty()).then_some(found)
+}
+
 /// A pane's durable name.
 ///
 /// Not a process id. A pid is the address of a thing that dies, gets recycled,
@@ -123,6 +155,14 @@ pub enum Request {
         #[serde(default)]
         resume: Option<String>,
         geom: PaneGeom,
+        /// The asking window's desktop connection ([`desktop_environment`]),
+        /// set in the new terminal so it, and an agent resumed in it, reach
+        /// the desktop the person is on rather than the one the host started
+        /// under. Only [`DESKTOP_KEYS`] are honoured. Absent from older
+        /// windows and from tools: the terminal then inherits the host's.
+        /// Left off the wire when absent, and an older host ignores it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        desktop: Option<std::collections::BTreeMap<String, String>>,
     },
     /// Declare intent to attach and set the size. The pane's bytes then flow
     /// on a second connection, which is where the actual handover happens.
@@ -629,6 +669,9 @@ fn every_request() -> Vec<Request> {
             cwd: Some("/home/me".into()),
             resume: Some("claude --resume 4a1c".into()),
             geom,
+            desktop: desktop_environment(|key| {
+                (key == "WAYLAND_DISPLAY").then(|| "wayland-1".into())
+            }),
         },
         Request::AttachPane {
             pane: PaneId(3),
@@ -848,6 +891,61 @@ mod wire {
                 "the wire grew an identity field: {banned}"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod desktop_tests {
+    use super::*;
+
+    #[test]
+    fn only_the_desktop_variables_that_are_set_are_carried() {
+        let read = |key: &str| match key {
+            "WAYLAND_DISPLAY" => Some("wayland-1".to_string()),
+            "DISPLAY" => Some(String::new()),
+            "XAUTHORITY" => None,
+            "XDG_RUNTIME_DIR" => Some("/run/user/1000".to_string()),
+            _ => Some("never asked for".to_string()),
+        };
+        let found = desktop_environment(read).expect("two are set");
+        assert_eq!(
+            found.into_iter().collect::<Vec<_>>(),
+            [
+                ("WAYLAND_DISPLAY".to_string(), "wayland-1".to_string()),
+                ("XDG_RUNTIME_DIR".to_string(), "/run/user/1000".to_string()),
+            ],
+            "an empty DISPLAY is not a display, and nothing else is read"
+        );
+        assert_eq!(
+            desktop_environment(|_| None),
+            None,
+            "no desktop, nothing sent"
+        );
+    }
+
+    #[test]
+    fn a_spawn_without_a_desktop_is_the_wire_it_always_was() {
+        // An older host reads what this writes, and this reads what an older
+        // window writes: absent in, absent out.
+        let old = r#"{"verb":"spawn-pane","cwd":null,"resume":null,"geom":{"cols":80,"rows":24,"cell_width":8,"cell_height":16}}"#;
+        let Request::SpawnPane { desktop, .. } = serde_json::from_str::<Request>(old).unwrap()
+        else {
+            panic!("not a spawn")
+        };
+        assert_eq!(desktop, None);
+        let written = serde_json::to_string(&Request::SpawnPane {
+            cwd: None,
+            resume: None,
+            geom: PaneGeom {
+                cols: 80,
+                rows: 24,
+                cell_width: 8,
+                cell_height: 16,
+            },
+            desktop: None,
+        })
+        .unwrap();
+        assert!(!written.contains("desktop"), "{written}");
     }
 }
 

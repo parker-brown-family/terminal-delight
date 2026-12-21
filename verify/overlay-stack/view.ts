@@ -4,8 +4,9 @@ const word: Record<string, string> = {
   palette: "design menu",
   book: "Settings",
   help: "keys sheet",
+  request: "a tab request",
 };
-const Z: Record<string, number> = { composer: 1, palette: 2, book: 3, help: 4 };
+const Z: Record<string, number> = { composer: 1, palette: 2, book: 3, help: 4, request: 5 };
 export const title = "What is on top, and what your keys reach";
 export const state = (v: any) => {
   const open: string[] = [...v.open].sort((a: string, b: string) => Z[a] - Z[b]);
@@ -25,4 +26,8 @@ export const step = (action: string, _from: any, to: any) =>
       ? "you type a letter"
       : action === "PressEsc"
         ? "you press Esc"
-        : action;
+        : action === "TabRequestArrives"
+          ? "a tab request arrives"
+          : action === "AnswerTheRequest"
+            ? "you press Enter on the request"
+            : action;
