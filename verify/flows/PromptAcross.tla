@@ -5,6 +5,10 @@
 (* Code: app/src/prompt.rs (PromptStage, the three rules in its module doc),*)
 (* app/src/mcp.rs prompt_agent / prompt_status, Workspace::prompt_tick.    *)
 (* Abstracted: the text, the reply, the waking of a sleeping worker, expiry.*)
+(* Modelled since 2026-12-14: a working worker's screen can read as        *)
+(* unreadable, and fifteen minutes of that ends the prompt (prompt.rs      *)
+(* UNREADABLE_ENDS_MS, step's `Seen::Unreadable && worked` arm), freeing   *)
+(* the line while the reading is still not a rest.                         *)
 EXTENDS Naturals
 CONSTANTS P
 VARIABLES line, worker, quiet, stage, shown, enters, bad
@@ -48,6 +52,14 @@ WorkerTakesIt(p) == /\ stage[p] = "delivered" /\ worker' = "busy"
 WorkerRests(p) == /\ stage[p] = "working" /\ worker' = "rest"
                   /\ stage' = [stage EXCEPT ![p] = "finished"]
                   /\ UNCHANGED <<line, quiet, shown, enters, bad>>
+\* The screen of a worker in its turn stops reading (and may read again).
+ScreenUnreadable(p) == /\ stage[p] = "working" /\ worker \in {"busy", "unreadable"}
+                       /\ worker' \in {"busy", "unreadable"}
+                       /\ UNCHANGED <<line, quiet, stage, shown, enters, bad>>
+\* Fifteen minutes unreadable ends the prompt; the reading stays unreadable.
+GiveUp(p) == /\ stage[p] = "working" /\ worker = "unreadable"
+             /\ stage' = [stage EXCEPT ![p] = "failed"]
+             /\ UNCHANGED <<line, worker, quiet, shown, enters, bad>>
 \* The world: a person types, time passes, a dialog appears and goes, the
 \* line is drawn or erased. Only while nothing is typed into the worker.
 World == /\ \A p \in P : stage[p] \notin Typed
@@ -58,6 +70,7 @@ World == /\ \A p \in P : stage[p] \notin Typed
 
 Next == World \/ \E p \in P : Send(p) \/ TypeIt(p) \/ LineErased(p) \/ PasteShows(p)
         \/ PressEnter(p) \/ NoProof(p) \/ WorkerTakesIt(p) \/ WorkerRests(p)
+        \/ ScreenUnreadable(p) \/ GiveUp(p)
 
 TypedOnlyAtRest == bad # "typed-not-at-rest"
 EnterOnlyOnProofAndOnce == \A p \in P : enters[p] <= 1 /\ (stage[p] \in {"delivered", "working", "finished"} => shown[p])
