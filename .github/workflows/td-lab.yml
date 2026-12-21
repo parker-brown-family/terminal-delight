@@ -13,6 +13,14 @@ name: Terminal Lab
 # A scheduled run starts from a fresh seed base each week (the week number
 # times 100,000), so every week explores 6,000 cases no run has tried; the
 # summary records the seed base, which is all a rerun needs.
+#
+# Thursday, 06:17 UTC, only reads the cache. The build fits fifteen minutes
+# only with CI's `rust` cache restored, and GitHub drops a cache nobody has
+# read for seven days. Main is pushed rarely, so the Monday run was its only
+# reader, and a schedule that starts late found it gone (run 49440063281,
+# 2026-12-15: no cache, cancelled at 15:00; issue 1532). The Thursday run
+# restores it in the `rust` job, about forty seconds, so it is never more than
+# about four days unread; it builds nothing, runs no shard and runs no case.
 
 on:
   workflow_dispatch:
@@ -23,8 +31,14 @@ on:
       seed_base:
         description: First seed (a seed names one case within a corpus version)
         default: "0"
+      read_cache_only:
+        description: Only restore CI's cache, so it stays read; build and run nothing
+        type: boolean
+        default: false
   schedule:
     - cron: "17 6 * * 1"
+    # Keeps CI's cache read; see the comment at the top.
+    - cron: "17 6 * * 4"
 
 permissions:
   contents: read
@@ -39,6 +53,10 @@ env:
   RUST_TOOLCHAIN: "1.99.1"
   CARGO_PROFILE_DEV_DEBUG: line-tables-only
   CARGO_PROFILE_TEST_DEBUG: line-tables-only
+  # The Thursday schedule, or a run by hand that asks for it: restore the
+  # cache and stop. The shard job repeats this test, as a job's `if` cannot
+  # read `env`.
+  READ_CACHE_ONLY: ${{ github.event.schedule == '17 6 * * 4' || inputs.read_cache_only == true }}
 
 jobs:
   # The job id is `rust` on purpose. Swatinem/rust-cache keys on the job id,
@@ -57,6 +75,7 @@ jobs:
       - uses: actions/checkout@v5
 
       - name: Install Linux build dependencies
+        if: env.READ_CACHE_ONLY != 'true'
         run: |
           sudo apt-get update
           sudo apt-get install -y \
@@ -69,6 +88,9 @@ jobs:
             libxkbcommon-x11-dev \
             pkg-config
 
+      # The toolchain and the patched gpui stay on a cache-only run: the
+      # cache key holds the compiler's version, and reading the workspace's
+      # manifests to compute it needs gpui's path.
       - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master, 2026-11
         with:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
@@ -77,12 +99,24 @@ jobs:
         run: ../scripts/prepare-gpui.sh
 
       - name: Restore CI's cargo cache
+        id: cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: app
           save-if: false
 
+      # A cache-only run that found nothing has nothing to keep warm, and the
+      # next Monday will build cold: fail, so the run says so.
+      - name: Say whether the cache was there
+        if: env.READ_CACHE_ONLY == 'true'
+        env:
+          HIT: ${{ steps.cache.outputs.cache-hit }}
+        run: |
+          echo "### CI's cache: ${HIT:-not found}" >> "$GITHUB_STEP_SUMMARY"
+          ls -d target/debug/deps >/dev/null
+
       - name: Build the two test binaries
+        if: env.READ_CACHE_ONLY != 'true'
         run: |
           mkdir -p ../lab-bin
           for core in rio alacritty; do
@@ -99,6 +133,7 @@ jobs:
           ls -la ../lab-bin
 
       - uses: actions/upload-artifact@v4
+        if: env.READ_CACHE_ONLY != 'true'
         with:
           name: lab-bin
           path: lab-bin
@@ -108,6 +143,7 @@ jobs:
   shard:
     name: Shard ${{ matrix.shard }}/3
     needs: rust
+    if: github.event.schedule != '17 6 * * 4' && inputs.read_cache_only != true
     runs-on: ubuntu-latest
     timeout-minutes: 15
     strategy:
