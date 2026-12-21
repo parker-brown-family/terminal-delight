@@ -28377,20 +28377,24 @@ impl Workspace {
             // named by its model (Parker: "it's the fable sub-element that makes
             // me happy"). Its clock shows only when it resets at a different
             // time from the week. A muted record has no extras: its limits are
-            // not readings.
-            let extras: Vec<(String, Option<f32>, Option<String>)> = if row.week.is_unknown() {
-                Vec::new()
-            } else {
-                rec.limits
-                    .iter()
-                    .filter(|l| l.label != row.week_label && l.label != row.session_label)
-                    .map(|l| {
-                        let clock = usage::until_in(&l.resets_at, now, self.lang)
-                            .filter(|t| Some(t) != week_clock.as_ref());
-                        (slot::model_of(&l.label), l.percent, clock)
-                    })
-                    .collect()
-            };
+            // not readings. A muted record, or one with no week at all, reads
+            // an unknown week with no label; a week the collector named but
+            // sent no number for keeps its label, and its record's model
+            // limits are still readings.
+            let extras: Vec<(String, Option<f32>, Option<String>)> =
+                if row.week.is_unknown() && row.week_label.is_empty() {
+                    Vec::new()
+                } else {
+                    rec.limits
+                        .iter()
+                        .filter(|l| l.label != row.week_label && l.label != row.session_label)
+                        .map(|l| {
+                            let clock = usage::until_in(&l.resets_at, now, self.lang)
+                                .filter(|t| Some(t) != week_clock.as_ref());
+                            (slot::model_of(&l.label), l.percent, clock)
+                        })
+                        .collect()
+                };
 
             // The mark is a shorthand for the vendor's own words, never a
             // replacement for them, so the hover spells out each window's
