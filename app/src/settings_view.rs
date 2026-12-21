@@ -1837,7 +1837,7 @@ impl Workspace {
     }
 
     /// A read-only value on the right of a row.
-    fn st_value(th: &theme::Theme, sk: &skin::Skin, text: String) -> Ctl {
+    pub(super) fn st_value(th: &theme::Theme, sk: &skin::Skin, text: String) -> Ctl {
         div()
             .flex_shrink_0()
             .max_w(px(320.))
@@ -4154,5 +4154,79 @@ mod tests {
             cx.debug_bounds("local-open-0").is_none(),
             "no button while a window is on its way"
         );
+    }
+
+    /// A machine can hold any number of saved sessions (Parker's held 75 when
+    /// this was written), and a Settings page never scrolls. So the list stops
+    /// at a height of its own and scrolls inside it: the page still fits, in
+    /// both skins the other pages are held to, and the last session's button
+    /// is reached with the wheel.
+    ///
+    /// Mutation-tested: without the box's height the page overruns its
+    /// viewport; with the height and no scrolling the last button stays below
+    /// the box.
+    #[gpui::test]
+    fn eighty_sessions_leave_the_page_unscrolled_and_every_one_reachable(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let _warp = crate::warp::WARP_SERIAL
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        fn eighty() -> Vec<instance::OtherSession> {
+            (0..80)
+                .map(|i| instance::OtherSession {
+                    id: format!("saved-{i}"),
+                    saved: Some(std::time::SystemTime::now()),
+                    panes: Some(3),
+                    workspace: Some("4".into()),
+                    state: instance::SessionState::Saved,
+                })
+                .collect()
+        }
+        let (ws, cx) = book_window(cx);
+        ws.update(cx, |ws, _| ws.far_floor.local_lister = Some(eighty));
+        for skin in [None, Some("terminimalist")] {
+            if let Some(name) = skin {
+                cx.update(|_, cx| skin::select(cx, name).unwrap());
+            }
+            ws.update(cx, |ws, cx| ws.open_settings(Some(Page::Environments), cx));
+            redraw(cx);
+            let viewport = cx.debug_bounds("st-page").expect("page viewport");
+            let content = cx.debug_bounds("st-column").expect("page content");
+            assert!(
+                content.bottom() <= viewport.bottom() + px(2.),
+                "{skin:?}: 80 sessions overrun the page: content {content:?}, viewport {viewport:?}"
+            );
+            let list = cx.debug_bounds("local-sessions").expect("the list");
+            let first = cx.debug_bounds("local-open-0").expect("the first session");
+            assert!(
+                first.top() >= list.top() && first.bottom() <= list.bottom(),
+                "{skin:?}: the first session shows: {first:?} in {list:?}"
+            );
+            let last = cx.debug_bounds("local-open-79").expect("the last session");
+            assert!(
+                last.top() > list.bottom(),
+                "{skin:?}: the last one starts below the fold: {last:?} in {list:?}"
+            );
+            cx.simulate_event(gpui::ScrollWheelEvent {
+                position: list.center(),
+                delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(-100_000.))),
+                modifiers: Default::default(),
+                touch_phase: gpui::TouchPhase::Moved,
+            });
+            redraw(cx);
+            let last = cx.debug_bounds("local-open-79").expect("the last session");
+            assert!(
+                last.top() >= list.top() && last.bottom() <= list.bottom(),
+                "{skin:?}: the wheel reaches the last session: {last:?} in {list:?}"
+            );
+            cx.simulate_event(gpui::ScrollWheelEvent {
+                position: list.center(),
+                delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(100_000.))),
+                modifiers: Default::default(),
+                touch_phase: gpui::TouchPhase::Moved,
+            });
+            redraw(cx);
+        }
     }
 }

@@ -93,10 +93,16 @@ pub(crate) struct FarFloor {
     pub(crate) local_asking: bool,
     /// The session a window was just asked to open on, and when.
     pub(crate) local_opening: Option<(String, Instant)>,
-    /// What lists them. `None` is [`instance::other_sessions`]; a test puts
-    /// its own here so no test reads the machine's real sessions.
+    /// What lists them. `None` is [`instance::other_sessions`], and in a test
+    /// build an empty list: a test that wants sessions puts its own lister
+    /// here, and no test can read the machine's real ones by forgetting to.
     pub(crate) local_lister: Option<fn() -> Vec<instance::OtherSession>>,
 }
+
+/// The tallest the list of this machine's other sessions gets in Settings
+/// before it scrolls inside its own box: about four sessions, the last one cut
+/// so it is plain there are more.
+const LOCAL_LIST_H: f32 = 250.;
 
 /// How long a machine's answer is good for while the Floor is open on it.
 const CENSUS_OPEN_SECS: u64 = 8;
@@ -1615,10 +1621,11 @@ impl Workspace {
         if !self.local_sessions_due() {
             return;
         }
-        let lister = self
-            .far_floor
-            .local_lister
-            .unwrap_or(instance::other_sessions);
+        let lister = self.far_floor.local_lister.unwrap_or(if cfg!(test) {
+            Vec::new
+        } else {
+            instance::other_sessions
+        });
         cx.spawn(async move |this, cx| {
             let list = cx.background_spawn(async move { lister() }).await;
             this.update(cx, |ws, cx| {
@@ -1707,7 +1714,9 @@ impl Workspace {
     /// The rows under This machine for its other sessions: one that says how
     /// many there are (or that there are none, or that they are being looked
     /// for), then one per session, with an open button on each one nobody is
-    /// showing.
+    /// showing. The sessions sit in a box of their own that stops at
+    /// [`LOCAL_LIST_H`] and scrolls inside: a machine can hold any number of
+    /// saved sessions, and a Settings page never scrolls.
     pub(crate) fn local_session_rows(
         &self,
         th: &theme::Theme,
@@ -1727,7 +1736,12 @@ impl Workspace {
             head.push('\n');
             head.push_str(&s.st_local_opening.replace("{key}", key));
         }
-        let mut rows = vec![Self::st_row(th, sk, s.st_local, Some(head), None)];
+        // How many there are, since the box may show only the first few.
+        let count = list
+            .filter(|l| !l.is_empty())
+            .map(|l| Self::st_value(th, sk, l.len().to_string()));
+        let mut rows = vec![Self::st_row(th, sk, s.st_local, Some(head), count)];
+        let mut sessions = Vec::new();
         let now = std::time::SystemTime::now();
         for (i, o) in list.into_iter().flatten().enumerate() {
             let state = match o.state {
@@ -1782,13 +1796,35 @@ impl Workspace {
                     .into_any_element()
                     .into()
             });
-            rows.push(Self::st_row(
+            let mut row = Self::st_row(
                 th,
                 sk,
                 &s.st_session.replace("{key}", &o.id),
                 Some(sub),
                 open,
-            ));
+            );
+            // A row the book's filter hid leaves no gap in the box, and a box
+            // with nothing left in it is not drawn.
+            if row.style().display != Some(gpui::Display::None) {
+                sessions.push(row.flex_none());
+            }
+        }
+        if !sessions.is_empty() {
+            let rule = px(sk.m.hairline.max(1.));
+            rows.push(
+                div().child(
+                    div()
+                        .id("local-sessions")
+                        .debug_selector(|| "local-sessions".into())
+                        .max_h(px(LOCAL_LIST_H))
+                        .overflow_y_scroll()
+                        .flex()
+                        .flex_col()
+                        .children(sessions.into_iter().enumerate().map(move |(i, r)| {
+                            r.when(i > 0, |d| d.border_t(rule).border_color(sk.ink.rule))
+                        })),
+                ),
+            );
         }
         rows
     }
