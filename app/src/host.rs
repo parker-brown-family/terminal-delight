@@ -208,11 +208,29 @@ fn term_size(geom: PaneGeom) -> vt::TermSize {
 
 /// Ships terminal events off the reader thread. The host answers some of them
 /// (a program asking what the terminal is gets an answer) and records others.
-struct HostProxy(Sender<TermEvent>);
+///
+/// The title is recorded here, on the reader thread, rather than by the thread
+/// the events are shipped to. The core calls this while it parses a chunk,
+/// under the terminal's lock, so the title and the grid an attach snapshots
+/// under that lock describe the same moment. Recorded on the far side of the
+/// channel, a title set in the last chunk before an attach could still be in
+/// flight: the window would miss it in the snapshot and, the chunk being
+/// parsed already, never see it live either.
+struct HostProxy {
+    events: Sender<TermEvent>,
+    title: Arc<Mutex<Option<String>>>,
+}
 
 impl Listener for HostProxy {
     fn send_event(&self, event: TermEvent) {
-        let _ = self.0.send(event);
+        match &event {
+            TermEvent::Title(title) => {
+                *self.title.lock().expect("title lock") = Some(title.clone());
+            }
+            TermEvent::ResetTitle => *self.title.lock().expect("title lock") = None,
+            _ => {}
+        }
+        let _ = self.events.send(event);
     }
 }
 
@@ -249,6 +267,14 @@ struct HostPane {
     /// can read — so its scrollback starts empty behind it, and the moment the
     /// program exits is the moment that has to be repaired.
     on_alt: AtomicBool,
+    /// The title the program in this pane set last (OSC 0 or 2), and `None`
+    /// until it sets one or after it resets it. Written by [`HostProxy`] as the
+    /// core parses, read by [`HostPane::snapshot`].
+    ///
+    /// A window that attaches starts every pane at the placeholder title, and
+    /// a program sets its title when something changes, not on a clock: an
+    /// idle agent's pane read `shell` for hours after a window swap (#1117).
+    title: Arc<Mutex<Option<String>>>,
 }
 
 /// What a spawn did.
@@ -278,6 +304,20 @@ impl HostPane {
         crate::session::resume_session_id(recipe).is_some()
             && !self.ended.load(Ordering::SeqCst)
             && self.runtime.lock().expect("runtime lock").resume.as_deref() == Some(recipe)
+    }
+
+    /// What a window attaching now is sent first: the title the program set
+    /// last, then the grid. Call under the terminal's lock, as `term` proves.
+    ///
+    /// The title goes in front of the paint rather than after it, so the
+    /// snapshot still ends with its modes and its tail stays recognisable.
+    fn snapshot(&self, term: &vt::Term) -> Vec<u8> {
+        let mut out = match self.title.lock().expect("title lock").as_deref() {
+            Some(title) => gridwire::title_sequence(title).into_bytes(),
+            None => Vec::new(),
+        };
+        out.extend(gridwire::encode_snapshot(term));
+        out
     }
 
     fn info(&self, pane: PaneId) -> PaneInfo {
@@ -649,7 +689,11 @@ impl Host {
             fed: None,
         };
 
-        let proxy: Arc<dyn Listener> = Arc::new(HostProxy(events));
+        let title = Arc::new(Mutex::new(None));
+        let proxy: Arc<dyn Listener> = Arc::new(HostProxy {
+            events,
+            title: title.clone(),
+        });
         let term = vt::shared(vt::Term::new(term_size(geom), proxy.clone()));
         let (input, _thread) =
             vt::pump::spawn(term.clone(), proxy, Box::new(pty), Some(Box::new(tap)))?;
@@ -726,6 +770,7 @@ impl Host {
             }),
             mode: Mutex::new(None),
             on_alt: AtomicBool::new(false),
+            title,
         });
         // Typed here rather than by the window, because the host is what
         // decided not to type it a second time. It goes into the same input
@@ -819,7 +864,7 @@ impl Host {
         let mut term = p.term.lock();
         term.flush_sync();
 
-        let snapshot = gridwire::encode_snapshot(&term);
+        let snapshot = p.snapshot(&term);
         let serial = self.next_serial.fetch_add(1, Ordering::SeqCst);
         let sink = Sink::new(stream, serial);
         // The snapshot is queued before the stream is installed, so it cannot
@@ -1281,7 +1326,7 @@ impl Host {
         let Some(sink) = held.as_ref() else {
             return;
         };
-        if !sink.send(&gridwire::encode_snapshot(&term)) {
+        if !sink.send(&pane.snapshot(&term)) {
             *held = None;
         }
     }
@@ -2428,6 +2473,71 @@ mod owning {
             !live.contains("before you arrived"),
             "output already in the snapshot was sent live as well: {live:?}"
         );
+    }
+
+    /// A window that attaches is told the title the pane's program set last,
+    /// with nothing asked of the program (#1117).
+    ///
+    /// Before, a new window started every pane at `shell`, and an idle agent's
+    /// pane read `shell` for hours after a window swap, until its program
+    /// happened to set a title again. The window's side is played by a core
+    /// fed the attached stream, as a replica is; what it hears is what the
+    /// pane's header is set from (`TerminalView`'s `TermEvent::Title` arm).
+    /// `cat` prints the sequence back, which is how it reaches the terminal as
+    /// output; the line discipline's own echo of it is `^[`, which sets nothing.
+    #[test]
+    fn a_window_that_attaches_is_told_the_title_the_program_set_last() {
+        let (host, pane) = host_with_cat_pane();
+        host.write_to(pane, b"\x1b]2;an older title\x07\n".to_vec());
+        host.write_to(pane, b"\x1b]2;my title\x07\n".to_vec());
+        let recorded = host.pane(pane).expect("pane").title.clone();
+        assert!(
+            within(Duration::from_secs(5), || {
+                recorded.lock().unwrap().as_deref() == Some("my title")
+            }),
+            "the host never recorded the title: {:?}",
+            recorded.lock().unwrap()
+        );
+
+        let (client, server) = UnixStream::pair().expect("socket pair");
+        assert!(host.attach(pane, server).is_ok());
+        // Nothing more is written, so a title the window hears came in the
+        // snapshot, not live.
+        let heard = Arc::new(Heard::default());
+        let listener: Arc<dyn vt::Listener> = heard.clone();
+        let mut window = vt::Term::new(vt::TermSize::new(100, 28, 8, 16), listener);
+        let mut client = client;
+        client
+            .set_read_timeout(Some(Duration::from_millis(100)))
+            .unwrap();
+        let mut buf = [0u8; 8192];
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline && heard.titles().is_empty() {
+            if let Ok(read) = client.read(&mut buf) {
+                window.advance(&buf[..read]);
+            }
+        }
+        assert_eq!(
+            heard.titles(),
+            vec!["my title".to_string()],
+            "the attaching window was not told the pane's last title"
+        );
+    }
+
+    /// The titles a window's core heard, in order.
+    #[derive(Default)]
+    struct Heard(Mutex<Vec<String>>);
+    impl Heard {
+        fn titles(&self) -> Vec<String> {
+            self.0.lock().unwrap().clone()
+        }
+    }
+    impl vt::Listener for Heard {
+        fn send_event(&self, event: TermEvent) {
+            if let TermEvent::Title(title) = event {
+                self.0.lock().unwrap().push(title);
+            }
+        }
     }
 
     /// A picture a program sends as a temporary file reaches an attached
