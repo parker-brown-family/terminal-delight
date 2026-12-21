@@ -11967,8 +11967,10 @@ impl Workspace {
         // slot reads the same gauge and a second set of thresholds beside this
         // one is how two surfaces start disagreeing about what 87% looks like.
         let track = th.text.alpha(0.10);
-        let meter = |frac: f32, col: gpui::Hsla, h: f32| {
-            sk.meter(Some(frac), col, track, th.faint.alpha(0.70), h)
+        // `None` is no reading: the skin draws it as an unknown rail with a
+        // dash, never as an empty bar.
+        let meter = |frac: Option<f32>, col: gpui::Hsla, h: f32| {
+            sk.meter(frac, col, track, th.faint.alpha(0.70), h)
         };
 
         // ---- one chip per subscription --------------------------------------
@@ -11979,7 +11981,8 @@ impl Workspace {
             let txt = th.text;
             let dot = r
                 .worst_limit()
-                .map(|l| pressure(l.percent))
+                .and_then(|l| l.percent)
+                .map(pressure)
                 .unwrap_or(th.text.alpha(0.35));
             chips = chips.child(
                 div()
@@ -12066,24 +12069,24 @@ impl Workspace {
                 .limits
                 .iter()
                 .find(|l| l.label.contains("7-day") || l.label == "Weekly");
-            let pace_info = pace_limit.and_then(|l| usage::pace(l, now)).map(|p| {
-                // How much room is left to adjust: whichever constraint binds
-                // tighter, time or tokens. Far from the reset AND plenty of
-                // plan left, both slack — wide. Close to either, narrow. Not
-                // an average: being flush with tokens doesn't buy back a
-                // clock that's nearly out, and the reverse.
-                let margin = (1.0 - p.elapsed)
-                    .min(1.0 - pace_limit.unwrap().percent)
-                    .clamp(0.0, 1.0);
-                // Parker, 2026-10-14: blue running cool (banked), green
-                // running optimal (within ~15 points), red running hot.
-                // A dedicated banding for the bar/flame's colour — coarser
-                // than PaceVerdict's own four-way text (which a reader sees
-                // written out and can afford more nuance in); the bar is read
-                // at a glance and three colours is the whole point of it.
-                let band = pace_band(p.delta);
-                (p, margin, band)
-            });
+            let pace_info = pace_limit
+                .and_then(|l| Some((usage::pace(l, now)?, l.percent?)))
+                .map(|(p, spent)| {
+                    // How much room is left to adjust: whichever constraint binds
+                    // tighter, time or tokens. Far from the reset AND plenty of
+                    // plan left, both slack — wide. Close to either, narrow. Not
+                    // an average: being flush with tokens doesn't buy back a
+                    // clock that's nearly out, and the reverse.
+                    let margin = (1.0 - p.elapsed).min(1.0 - spent).clamp(0.0, 1.0);
+                    // Parker, 2026-10-14: blue running cool (banked), green
+                    // running optimal (within ~15 points), red running hot.
+                    // A dedicated banding for the bar/flame's colour — coarser
+                    // than PaceVerdict's own four-way text (which a reader sees
+                    // written out and can afford more nuance in); the bar is read
+                    // at a glance and three colours is the whole point of it.
+                    let band = pace_band(p.delta);
+                    (p, margin, band)
+                });
 
             // The flame glyph, drawn once and parameterised by size and
             // colour — a shared helper rather than inlined at its one call
@@ -12208,7 +12211,9 @@ impl Workspace {
 
             let mut list = div().flex().flex_col().gap_1p5();
             for l in &rec.limits {
-                let col = pressure(l.percent);
+                // A window with no number is drawn in the muted text colour
+                // with a dash, and its rail is the meter's unknown rail.
+                let col = l.percent.map(pressure).unwrap_or(th.text.alpha(0.35));
                 // Said once, in the card above, when it is the same clock.
                 let resets = usage::until_in(&l.resets_at, now, self.lang)
                     .filter(|t| Some(t) != headline_t.as_ref())
@@ -12231,7 +12236,11 @@ impl Workspace {
                                     div()
                                         .font_weight(gpui::FontWeight::EXTRA_BOLD)
                                         .text_color(col)
-                                        .child(format!("{:.0}%", l.percent * 100.)),
+                                        .child(
+                                            l.percent
+                                                .map(|p| format!("{:.0}%", p * 100.))
+                                                .unwrap_or_else(|| "\u{2014}".to_string()),
+                                        ),
                                 )
                                 .child(div().flex_1().min_w(px(0.)))
                                 .child(
@@ -12312,13 +12321,27 @@ impl Workspace {
 
         // ---- prepaid credit, for the subscriptions that drain instead of reset
         if let Some(b) = &rec.balance {
-            let frac = if b.funded > 0. {
-                (b.remaining / b.funded).clamp(0., 1.) as f32
-            } else {
-                0.
+            // The share left needs both what is left and what was funded. With
+            // either missing, or nothing funded, there is no share to draw: the
+            // meter shows its unknown rail, never an empty, drained one.
+            let frac = match (b.remaining, b.funded) {
+                (Some(r), Some(f)) if f > 0. => Some((r / f).clamp(0., 1.) as f32),
+                _ => None,
             };
             // the gauge DRAINS, so the pressure ramp reads the spent share
-            let col = pressure(1. - frac);
+            let col = frac.map(|f| pressure(1. - f)).unwrap_or(th.text.alpha(0.6));
+            let money = |v: Option<f64>| {
+                v.map(|v| format!("{v:.2}"))
+                    .unwrap_or_else(|| "\u{2014}".to_string())
+            };
+            // The spent-of-funded line is said only when one of its figures
+            // was sent; the one that was not reads as a dash.
+            let spent_of_funded = (b.spent.is_some() || b.funded.is_some()).then(|| {
+                lang::fill(
+                    ui.use_spent_of_funded,
+                    &[("spent", &money(b.spent)), ("funded", &money(b.funded))],
+                )
+            });
             body = body.child(
                 div()
                     .flex()
@@ -12335,7 +12358,7 @@ impl Workspace {
                                     .font_weight(gpui::FontWeight::EXTRA_BOLD)
                                     .text_size(sk.text_px(16.))
                                     .text_color(col)
-                                    .child(format!("{} {:.2}", b.currency, b.remaining)),
+                                    .child(format!("{} {}", b.currency, money(b.remaining))),
                             )
                             .child(
                                 div()
@@ -12348,18 +12371,14 @@ impl Workspace {
                                     }),
                             )
                             .child(div().flex_1().min_w(px(0.)))
-                            .child(
-                                div()
-                                    .text_size(sk.text_px(9.))
-                                    .text_color(th.text.alpha(0.5))
-                                    .child(lang::fill(
-                                        ui.use_spent_of_funded,
-                                        &[
-                                            ("spent", &format!("{:.2}", b.spent)),
-                                            ("funded", &format!("{:.2}", b.funded)),
-                                        ],
-                                    )),
-                            ),
+                            .when_some(spent_of_funded, |d, line| {
+                                d.child(
+                                    div()
+                                        .text_size(sk.text_px(9.))
+                                        .text_color(th.text.alpha(0.5))
+                                        .child(line),
+                                )
+                            }),
                     )
                     .child(meter(frac, col, 6.)),
             );
@@ -12470,7 +12489,12 @@ impl Workspace {
                                 .text_color(th.text.alpha(if is_today { 0.9 } else { 0.5 }))
                                 .child(usage::weekday_in(&d.date, self.lang)),
                         )
-                        .child(div().flex_1().min_w(px(0.)).child(meter(frac, col, 5.)))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w(px(0.))
+                                .child(meter(Some(frac), col, 5.)),
+                        )
                         .child(
                             div()
                                 .w(px(58.))
@@ -12518,7 +12542,7 @@ impl Workspace {
                                 .child(m.model.clone()),
                         )
                         .child(div().flex_1().min_w(px(0.)).child(meter(
-                            frac,
+                            Some(frac),
                             th.complement.alpha(0.75),
                             5.,
                         )))
@@ -28354,7 +28378,7 @@ impl Workspace {
             // me happy"). Its clock shows only when it resets at a different
             // time from the week. A muted record has no extras: its limits are
             // not readings.
-            let extras: Vec<(String, f32, Option<String>)> = if row.week.is_unknown() {
+            let extras: Vec<(String, Option<f32>, Option<String>)> = if row.week.is_unknown() {
                 Vec::new()
             } else {
                 rec.limits
@@ -28495,7 +28519,6 @@ impl Workspace {
                         }),
                 );
             for (name, frac, t) in &extras {
-                let col = pressure(*frac).alpha(slot::intensity(*frac) * dim);
                 lines = lines.child(
                     div()
                         .flex()
@@ -28514,8 +28537,14 @@ impl Workspace {
                                 .text_color(text.alpha(0.55))
                                 .child(name.clone()),
                         )
-                        .child(
-                            div()
+                        // A model limit with no number is hatched like any
+                        // other window with no reading, never an empty bar.
+                        .child(match *frac {
+                            None => div()
+                                .flex_1()
+                                .min_w(px(0.))
+                                .child(hatch(2.0 * SLOT_RAIL_GROWTH * s)),
+                            Some(frac) => div()
                                 .flex_1()
                                 .min_w(px(0.))
                                 .h(px(2.0 * SLOT_RAIL_GROWTH * s))
@@ -28525,15 +28554,15 @@ impl Workspace {
                                 .child(
                                     div()
                                         .h_full()
-                                        .w(gpui::relative(if *frac > 0.0 {
+                                        .w(gpui::relative(if frac > 0.0 {
                                             frac.max(0.02)
                                         } else {
                                             0.0
                                         }))
                                         .rounded(pill)
-                                        .bg(col),
+                                        .bg(pressure(frac).alpha(slot::intensity(frac) * dim)),
                                 ),
-                        )
+                        })
                         // A model limit that resets with the week has no clock of
                         // its own: the cell stays, blank, so the bars still line
                         // up. A dash here would say "reset unknown", which is
@@ -34447,12 +34476,12 @@ impl Render for Workspace {
                     limits: vec![
                         usage::Limit {
                             label: "Session (5-hour)".into(),
-                            percent: 0.41,
+                            percent: Some(0.41),
                             resets_at: String::new(),
                         },
                         usage::Limit {
                             label: "Weekly (7-day)".into(),
-                            percent: 0.88,
+                            percent: Some(0.88),
                             resets_at: String::new(),
                         },
                     ],
@@ -34508,9 +34537,9 @@ impl Render for Workspace {
                     ready: true,
                     has_prompt_stats: false,
                     balance: Some(usage::Balance {
-                        remaining: 6.40,
-                        funded: 20.0,
-                        spent: 13.60,
+                        remaining: Some(6.40),
+                        funded: Some(20.0),
+                        spent: Some(13.60),
                         currency: "USD".into(),
                         estimated: true,
                     }),
@@ -34523,7 +34552,7 @@ impl Render for Workspace {
             self.usage_pick = 0;
             self.launch_defaults_open = std::env::var("TD_USAGE_DEMO").as_deref() == Ok("choices");
             match std::env::var("TD_USAGE_DEMO").as_deref() {
-                Ok("zero") => self.usage_records[0].limits[0].percent = 0.,
+                Ok("zero") => self.usage_records[0].limits[0].percent = Some(0.),
                 Ok("unknown") => self.usage_pick = 1,
                 _ => {}
             }
@@ -50474,7 +50503,7 @@ mod tests {
             ready: true,
             limits: vec![usage::Limit {
                 label: "Weekly (7-day)".into(),
-                percent: 0.87,
+                percent: Some(0.87),
                 resets_at: String::new(),
             }],
             ..Default::default()
@@ -50483,7 +50512,7 @@ mod tests {
         // Read as remaining...
         assert_eq!(row.week.remaining(), Some(0.13));
         // ...and the record still says what it said.
-        assert_eq!(rec.limits[0].percent, 0.87);
+        assert_eq!(rec.limits[0].percent, Some(0.87));
         assert_eq!(row.week.spent(), Some(0.87));
     }
 
