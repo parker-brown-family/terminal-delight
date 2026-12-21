@@ -544,19 +544,14 @@ fn argument(value: &str) -> String {
 }
 
 fn with_desktop_environment(line: &str, read: impl Fn(&str) -> Option<String>) -> String {
-    let assignments: Vec<_> = [
-        "DISPLAY",
-        "WAYLAND_DISPLAY",
-        "XDG_RUNTIME_DIR",
-        "XAUTHORITY",
-    ]
-    .into_iter()
-    .filter_map(|key| {
-        read(key)
-            .filter(|value| !value.is_empty())
-            .map(|value| format!("{key}={}", shell_quote(&value)))
-    })
-    .collect();
+    let assignments: Vec<_> = crate::hostproto::DESKTOP_KEYS
+        .into_iter()
+        .filter_map(|key| {
+            read(key)
+                .filter(|value| !value.is_empty())
+                .map(|value| format!("{key}={}", shell_quote(&value)))
+        })
+        .collect();
     if assignments.is_empty() {
         line.to_string()
     } else {

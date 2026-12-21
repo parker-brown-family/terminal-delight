@@ -16,6 +16,19 @@ reaches 1.0. Until then, `0.x` minor bumps may include breaking changes.
 
 ### Agents
 
+- **An orchestrator can close the team it started.** With High trust agentic on,
+  the agent that started a team can call `close_team` to close its agents that
+  are at rest: idle at their prompt, asleep, or back at their shell. Each goes to
+  the trash, where you can bring it back, and stops counting toward the window's
+  limit, so finished teams no longer block new ones until you close every pane
+  by hand. An agent that is working, waiting on you, or that you typed in during
+  the last minute stays open. When the limit refuses a team, it now names the
+  panes holding it.
+- **`start_team` no longer says a team did not start when it did.** A window slow
+  to answer, as in the first seconds after an update, could tell the agent "not
+  in this window" and start the team a moment later. Now either the window
+  answers with what it did, or nothing is done and the agent is told that asking
+  again is safe.
 - **A resting agent's pane no longer comes back cut off on the right.** Opening a
   panel or a second pane beside an agent that had gone to rest, or closing one,
   cropped its screen while the agent was frozen and could not redraw. The right

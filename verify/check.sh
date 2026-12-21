@@ -3,8 +3,12 @@
 #
 #   verify/check.sh verify/rest-sleep/RestSleep.tla [CONFIG.cfg]
 #
-# Each INVARIANT in the config is checked by itself with TLC 1.7.4 (pinned:
-# mise http:tla2tools@1.7.4, or TLA2TOOLS=/path/to/tla2tools.jar), one worker.
+# Checked with TLC 1.7.4 (pinned: mise http:tla2tools@1.7.4, or
+# TLA2TOOLS=/path/to/tla2tools.jar), one worker. A config none of whose rules
+# is a listed finding is first checked in one run with all its rules; only if
+# that run does not hold is each INVARIANT checked by itself, so the result
+# still names every rule. A config with a listed finding is checked one rule
+# at a run from the start, since TLC stops at the first rule that breaks.
 # The model's folder may hold `findings.txt`: one rule per line that the code
 # as it stands is KNOWN to break. The result per rule is one of
 #   holds             as promised
@@ -33,11 +37,25 @@ cp "$dir"/*.tla "$work"/
 base=$(grep -vE '^\s*INVARIANT' "$cfg")
 rules=$(grep -E '^\s*INVARIANT' "$cfg" | awk '{print $2}')
 bad=0
+tlc() {
+  (cd "$work" && "$java" -XX:+UseParallelGC -cp "$jar" tlc2.TLC -workers 1 -deadlock \
+     -config "$1" "$name.tla" 2>&1)
+}
 printf '%s (%s)\n' "$name" "$(basename "$cfg")"
+# One run for every rule, when none is expected to break.
+listed=no
+for rule in $rules; do grep -qx "$rule" "$findings" && listed=yes; done
+if [ "$listed" = no ]; then
+  printf '%s\n' "$base" > "$work/all.cfg"
+  for rule in $rules; do printf 'INVARIANT %s\n' "$rule" >> "$work/all.cfg"; done
+  if grep -q "Model checking completed. No error has been found" <<<"$(tlc all.cfg)"; then
+    for rule in $rules; do printf '  %-28s %s\n' "$rule" holds; done
+    exit 0
+  fi
+fi
 for rule in $rules; do
   printf '%s\nINVARIANT %s\n' "$base" "$rule" > "$work/one.cfg"
-  out=$(cd "$work" && "$java" -XX:+UseParallelGC -cp "$jar" tlc2.TLC -workers 1 -deadlock \
-        -config one.cfg "$name.tla" 2>&1)
+  out=$(tlc one.cfg)
   known=$(grep -qx "$rule" "$findings" && echo yes || echo no)
   if grep -q "Invariant $rule is violated" <<<"$out"; then
     if [ "$known" = yes ]; then res="breaks (finding)"; else res="BREAKS"; bad=1; fi

@@ -9,9 +9,14 @@
 # format nobody writes any more. That can go unnoticed for as long as nobody
 # runs the comparison, so this runs it on a timer.
 #
-# Never fails the build — like collector-drift-watch, this is a smoke detector.
-# A difference is often legitimate for a while (the skill lands first, TD
-# follows); what is not legitimate is nobody knowing about it.
+# Never fails a pull request: a difference is often legitimate for a while (the
+# skill lands first, TD follows), and an unrelated change should not go red for
+# it. What is not legitimate is nobody knowing about it. This run raises the
+# issue and then FAILS, so a drifted week is a red run in Actions, not one more
+# comment on an issue nobody reads: #1403 collected six of those over six weeks
+# before anyone synced. When both copies are level again, the run closes the
+# issue. The PR gate (ci.yml, "Vendored brief skill") holds the other half:
+# TD's copy is exactly the commit its SOURCE names.
 name: brief-fixtures-drift-watch
 
 on:
@@ -32,6 +37,19 @@ jobs:
       ISSUE_TITLE: "the vendored brief notes fixtures have drifted from the skill"
     steps:
       - uses: actions/checkout@v4
+
+      # A scheduled run checks out the default branch, but work lands on the
+      # newest dev/* integration branch first, so main's copy can lag a sync
+      # by a whole release. Compare the copy that is going to ship next.
+      - name: Use the newest integration branch
+        id: branch
+        run: |
+          set -euo pipefail
+          branch=$(git ls-remote --heads origin 'refs/heads/dev/*' | sed 's|.*refs/heads/||' | sort -V | tail -1)
+          branch=${branch:-main}
+          git fetch -q origin "$branch"
+          git checkout -q FETCH_HEAD
+          echo "name=$branch" >>"$GITHUB_OUTPUT"
 
       - name: Compare TD's copy with the skill's main
         id: cmp
@@ -73,7 +91,7 @@ jobs:
         if: ${{ steps.cmp.outputs.drifted != '' || steps.cmp.outputs.kit_drifted != '' }}
         run: |
           set -euo pipefail
-          body="TD's copy of the decision-brief notes fixtures, or of the briefing kit, differs from \`$UPSTREAM@${{ steps.cmp.outputs.head }}\`:
+          body="TD's copy of the decision-brief notes fixtures, or of the briefing kit, on \`${{ steps.branch.outputs.name }}\` differs from \`$UPSTREAM@${{ steps.cmp.outputs.head }}\`:
 
           \`\`\`
           $(head -60 "$RUNNER_TEMP/drift.txt")
@@ -85,4 +103,19 @@ jobs:
             gh issue comment "$existing" --body "$body"
           else
             gh issue create --title "$ISSUE_TITLE" --label follow-up --body "$body"
+          fi
+
+      - name: Fail the run while TD's copy has drifted
+        if: ${{ steps.cmp.outputs.drifted != '' || steps.cmp.outputs.kit_drifted != '' }}
+        run: |
+          echo "::error::TD's brief fixtures or briefing kit differ from $UPSTREAM@${{ steps.cmp.outputs.head }}; run scripts/sync-brief-fixtures and scripts/sync-brief-skill (see the issue)"
+          exit 1
+
+      - name: Close the drift issue once both copies are level
+        if: ${{ steps.cmp.outputs.drifted == '' && steps.cmp.outputs.kit_drifted == '' }}
+        run: |
+          set -euo pipefail
+          existing=$(gh issue list --state open --search "in:title \"$ISSUE_TITLE\"" --json number --jq '.[0].number // empty')
+          if [ -n "$existing" ]; then
+            gh issue close "$existing" --comment "TD's brief fixtures and briefing kit on \`${{ steps.branch.outputs.name }}\` are byte-identical to \`$UPSTREAM@${{ steps.cmp.outputs.head }}\` again. Closed by brief-fixtures-drift-watch."
           fi

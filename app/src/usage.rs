@@ -30,8 +30,10 @@ use serde_json::Value;
 pub struct Limit {
     /// The vendor's own words — "Session (5-hour)", "Weekly (7-day)".
     pub label: String,
-    /// Fraction used, 0.0..=1.0 as published (NOT a percentage).
-    pub percent: f32,
+    /// Fraction used, 0.0..=1.0 as published (NOT a percentage). `None` when
+    /// the collector named the window but sent no number for it: that is no
+    /// reading, and reading it as 0.0 would draw the window as untouched.
+    pub percent: Option<f32>,
     /// RFC3339 instant the window rolls over, or empty if the vendor didn't say.
     pub resets_at: String,
 }
@@ -40,13 +42,29 @@ pub struct Limit {
 /// resetting a window. `estimated` is the honest half: Fireworks' real ledger
 /// endpoint is permission-gated, so the number is usually funding-minus-spend
 /// rather than a figure the vendor stands behind.
+///
+/// Each figure is `None` when the collector did not send it. A balance with no
+/// `funded` has no ceiling to measure a drain against, and filling it with 0.0
+/// drew money that is still there as fully spent.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Balance {
-    pub remaining: f64,
-    pub funded: f64,
-    pub spent: f64,
+    pub remaining: Option<f64>,
+    pub funded: Option<f64>,
+    pub spent: Option<f64>,
     pub currency: String,
     pub estimated: bool,
+}
+
+/// Free full resets the account holds — Codex grants "Full reset (Weekly + 5
+/// hr)" credits that wipe its rate limits on demand and lapse after a month.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ResetCredits {
+    /// How many are available now. Zero is a real answer: the vendor listed
+    /// the account's credits and none is left.
+    pub available: u64,
+    /// RFC3339 instant the soonest-expiring available credit lapses; `None`
+    /// when none is available or the vendor gave no expiry.
+    pub next_expires_at: Option<String>,
 }
 
 /// One day's token total.
@@ -97,6 +115,9 @@ pub struct Record {
     pub has_prompt_stats: bool,
     pub limits: Vec<Limit>,
     pub balance: Option<Balance>,
+    /// `None` when the collector could not say — the vendor's reply lacked the
+    /// field, or the collector predates it. Unknown, never zero.
+    pub reset_credits: Option<ResetCredits>,
     pub today_prompts: u64,
     pub today_sessions: u64,
     pub today_tokens: u64,
@@ -141,7 +162,7 @@ impl Record {
                             .to_string();
                         Some(Limit {
                             label,
-                            percent: x.get("percent").and_then(Value::as_f64).unwrap_or(0.0) as f32,
+                            percent: x.get("percent").and_then(Value::as_f64).map(|p| p as f32),
                             resets_at: x
                                 .get("resetsAt")
                                 .and_then(Value::as_str)
@@ -154,7 +175,7 @@ impl Record {
             .unwrap_or_default();
 
         let balance = v.get("balance").and_then(Value::as_object).map(|o| {
-            let f = |k: &str| o.get(k).and_then(Value::as_f64).unwrap_or(0.0);
+            let f = |k: &str| o.get(k).and_then(Value::as_f64);
             Balance {
                 remaining: f("remaining"),
                 funded: f("funded"),
@@ -167,6 +188,20 @@ impl Record {
                 estimated: o.get("estimated").and_then(Value::as_bool).unwrap_or(true),
             }
         });
+
+        let reset_credits = v
+            .get("resetCredits")
+            .and_then(Value::as_object)
+            .and_then(|o| {
+                Some(ResetCredits {
+                    available: o.get("available")?.as_u64()?,
+                    next_expires_at: o
+                        .get("nextExpiresAt")
+                        .and_then(Value::as_str)
+                        .filter(|t| !t.is_empty())
+                        .map(str::to_string),
+                })
+            });
 
         // `messageCount` is the upstream key and it does NOT hold a message
         // count — every collector puts that day's TOKEN total in it, which is
@@ -230,6 +265,7 @@ impl Record {
             has_prompt_stats: b("hasPromptStats", true),
             limits,
             balance,
+            reset_credits,
             today_prompts: u("todayPrompts"),
             today_sessions: u("todaySessions"),
             today_tokens: u("todayTotalTokens"),
@@ -250,11 +286,14 @@ impl Record {
     }
 
     /// The limit under the most pressure, which is the one worth showing when
-    /// there is only room for one number.
+    /// there is only room for one number. Only a limit with a reading can be
+    /// under pressure, so one without a number is never picked; `None` when no
+    /// limit carries a number.
     pub fn worst_limit(&self) -> Option<&Limit> {
         self.limits
             .iter()
-            .max_by(|a, b| a.percent.total_cmp(&b.percent))
+            .filter(|l| l.percent.is_some())
+            .max_by(|a, b| by_spent(a.percent, b.percent))
     }
 
     /// Does this record have anything to draw? `ready` is the collector's own
@@ -346,15 +385,16 @@ pub fn read_all(home: &Path) -> Vec<Record> {
 // the collectors, compiled in
 // ----------------------------------------------------------------------------
 
-/// The vendored collectors: `(id, source)`. Byte-identical copies of Omarchy's,
-/// carried inside the binary so that a machine with neither Omarchy nor a plugin
-/// still has something that can write a record — see `vendor/README.md` for the
-/// provenance and the re-sync recipe.
+/// The vendored collectors: `(id, source)`. Copies of Omarchy's, carried inside
+/// the binary so that a machine with neither Omarchy nor a plugin still has
+/// something that can write a record — see `vendor/README.md` for the
+/// provenance, the one marked edit (Codex's limit buckets and reset credits)
+/// and how to check for drift.
 ///
-/// They are Python because they are upstream's, unedited, and that is the whole
-/// maintenance plan: `cmp` is the audit and `cp` is the upgrade. Rewriting them
-/// in Rust would buy a dropped `python3` requirement and cost every future
-/// upstream fix — a trade worth making only when TD leaves Linux.
+/// They are Python because they are upstream's. They were byte-identical so a
+/// re-sync was a `cp`; upstream's now import a shared module from the Omarchy
+/// shell and no longer run alone, so fixes are ported by hand until issue 1402
+/// settles whether to vendor that module or own the collectors.
 pub const COLLECTORS: &[(&str, &str)] = &[
     ("claude", include_str!("vendor/omarchy-agent-usage-claude")),
     ("codex", include_str!("vendor/omarchy-agent-usage-codex")),
@@ -678,7 +718,20 @@ pub fn headline_reset(
     limits
         .iter()
         .filter_map(|x| until_in(&x.resets_at, now, l).map(|t| (x, t)))
-        .max_by(|a, b| a.0.percent.total_cmp(&b.0.percent))
+        .max_by(|a, b| by_spent(a.0.percent, b.0.percent))
+}
+
+/// Orders two spend readings, a known one above an unknown one: a window with
+/// no number cannot be the one closest to full, but its reset clock is still
+/// worth showing when it is the only clock there is.
+fn by_spent(a: Option<f32>, b: Option<f32>) -> std::cmp::Ordering {
+    use std::cmp::Ordering;
+    match (a, b) {
+        (Some(a), Some(b)) => a.total_cmp(&b),
+        (Some(_), None) => Ordering::Greater,
+        (None, Some(_)) => Ordering::Less,
+        (None, None) => Ordering::Equal,
+    }
 }
 
 /// A reset countdown at the precision a person plans with. Parker,
@@ -853,15 +906,16 @@ fn window_seconds(label: &str) -> Option<i64> {
     None
 }
 
-/// `None` when the window's length or reset instant cannot be read — a limit
-/// a collector published without a `resetsAt`, for instance — rather than a
-/// pace computed against a guess.
+/// `None` when the window's length, its reset instant or its spend cannot be
+/// read — a limit a collector published without a `resetsAt` or a `percent`,
+/// for instance — rather than a pace computed against a guess.
 pub fn pace(limit: &Limit, now: i64) -> Option<Pace> {
+    let spent = limit.percent?;
     let secs = window_seconds(&limit.label)?;
     let reset = parse_epoch(&limit.resets_at)?;
     let start = reset - secs;
     let elapsed = ((now - start) as f32 / secs as f32).clamp(0.0, 1.0);
-    let delta = limit.percent - elapsed;
+    let delta = spent - elapsed;
     Some(Pace {
         elapsed,
         delta,
@@ -994,9 +1048,51 @@ mod tests {
     fn prepaid_balance_parses_and_defaults_to_estimated() {
         let r = parse(r#"{"id":"fireworks","balance":{"remaining":12.5,"funded":20,"spent":7.5}}"#);
         let b = r.balance.unwrap();
-        assert_eq!(b.remaining, 12.5);
+        assert_eq!(b.remaining, Some(12.5));
+        assert_eq!(b.funded, Some(20.0));
+        assert_eq!(b.spent, Some(7.5));
         assert_eq!(b.currency, "USD");
         assert!(b.estimated);
+    }
+
+    /// Issue 1571: a balance that sends only what is left has no funded figure
+    /// and no spend. Both stay unknown; neither becomes 0.00, which drew the
+    /// money still there as fully drained.
+    #[test]
+    fn a_balance_without_funded_or_spent_reads_them_as_unknown() {
+        let r = parse(r#"{"id":"fireworks","balance":{"remaining":4.5,"currency":"USD"}}"#);
+        let b = r.balance.unwrap();
+        assert_eq!(b.remaining, Some(4.5));
+        assert_eq!(b.funded, None);
+        assert_eq!(b.spent, None);
+    }
+
+    /// Issue 799: a limit that names its window and sends no `percent` is no
+    /// reading. It is not 0% spent, it is not the limit under the most
+    /// pressure, and no pace is computed from it.
+    #[test]
+    fn a_limit_without_a_percent_is_no_reading() {
+        let now = 1_800_000_000i64;
+        let reset = fmt_rfc3339(now + 86_400);
+        let r = parse(&format!(
+            r#"{{"id":"x","ready":true,"limits":[
+                {{"label":"Weekly (7-day)","resetsAt":"{reset}"}},
+                {{"label":"Session (5-hour)","percent":0.2}}]}}"#
+        ));
+        assert_eq!(r.limits[0].label, "Weekly (7-day)");
+        assert_eq!(r.limits[0].percent, None);
+        assert_eq!(pace(&r.limits[0], now), None, "no spend, no pace");
+        assert_eq!(
+            r.worst_limit().map(|l| l.label.as_str()),
+            Some("Session (5-hour)"),
+            "a window with no number is never the one under the most pressure"
+        );
+        // Its reset clock is still known, and is the only clock there is.
+        let (hl, _) = headline_reset(&r.limits, now, crate::lang::Lang::En).unwrap();
+        assert_eq!(hl.label, "Weekly (7-day)");
+
+        let none = parse(r#"{"id":"x","limits":[{"label":"Weekly (7-day)"}]}"#);
+        assert_eq!(none.worst_limit(), None, "no number anywhere, no worst");
     }
 
     #[test]
@@ -1128,7 +1224,7 @@ mod tests {
         let now = 1_800_000_000;
         let lim = |label: &str, percent: f32, resets_at: String| Limit {
             label: label.into(),
-            percent,
+            percent: Some(percent),
             resets_at,
         };
         let limits = vec![
@@ -1204,7 +1300,7 @@ mod tests {
         let reset = now + (7 * 86_400 - hours_into_week * 3600);
         Limit {
             label: "Weekly (7-day)".into(),
-            percent,
+            percent: Some(percent),
             resets_at: fmt_rfc3339(reset),
         }
     }
@@ -1241,7 +1337,7 @@ mod tests {
         let now = 1_800_000_000i64;
         let l = Limit {
             label: "Mystery".into(),
-            percent: 0.5,
+            percent: Some(0.5),
             resets_at: fmt_rfc3339(now + 3600),
         };
         assert_eq!(
@@ -1252,7 +1348,7 @@ mod tests {
 
         let l2 = Limit {
             label: "Weekly (7-day)".into(),
-            percent: 0.5,
+            percent: Some(0.5),
             resets_at: String::new(),
         };
         assert_eq!(pace(&l2, now), None, "no resetsAt to anchor the window to");
@@ -1288,7 +1384,7 @@ mod tests {
         let now = 1_800_000_000i64;
         let l = Limit {
             label: "Weekly (7-day)".into(),
-            percent: 0.3,
+            percent: Some(0.3),
             resets_at: fmt_rfc3339(now - 86_400), // reset already happened
         };
         let p = pace(&l, now).unwrap();
@@ -1302,5 +1398,192 @@ mod tests {
         assert_eq!(window_seconds("Weekly"), Some(7 * 86_400)); // Grok's shape
         assert_eq!(window_seconds("Fable Weekly"), Some(7 * 86_400));
         assert_eq!(window_seconds("Prepaid"), None);
+    }
+
+    #[test]
+    fn reset_credits_parse_and_stay_unknown_when_absent() {
+        let r = parse(
+            r#"{"id":"codex","resetCredits":{"available":3,"nextExpiresAt":"2026-12-12T18:26:40+00:00"}}"#,
+        );
+        assert_eq!(
+            r.reset_credits,
+            Some(ResetCredits {
+                available: 3,
+                next_expires_at: Some("2026-12-12T18:26:40+00:00".into()),
+            })
+        );
+        // A listed zero is a zero; it has no expiry to name.
+        let r = parse(r#"{"id":"codex","resetCredits":{"available":0}}"#);
+        assert_eq!(
+            r.reset_credits,
+            Some(ResetCredits {
+                available: 0,
+                next_expires_at: None,
+            })
+        );
+        // No field, or a field without a count, is unknown, never zero.
+        assert_eq!(parse(r#"{"id":"codex"}"#).reset_credits, None);
+        assert_eq!(
+            parse(r#"{"id":"codex","resetCredits":{"nextExpiresAt":"x"}}"#).reset_credits,
+            None
+        );
+    }
+
+    /// A stand-in for `codex app-server`: answers each JSON-RPC request on
+    /// stdin and replays, for `account/rateLimits/read`, the result in the file
+    /// `FAKE_CODEX_REPLY` names. It reaches nobody and holds no account.
+    const FAKE_CODEX: &str = r#"#!/usr/bin/env python3
+import json, os, sys
+reply = json.load(open(os.environ["FAKE_CODEX_REPLY"]))
+for line in sys.stdin:
+    try:
+        msg = json.loads(line)
+    except Exception:
+        continue
+    if "id" not in msg:
+        continue
+    method = msg.get("method")
+    if method == "account/rateLimits/read":
+        result = reply
+    elif method == "account/read":
+        result = {"account": {"type": "chatgpt", "planType": "plus"}}
+    else:
+        result = {}
+    sys.stdout.write(json.dumps({"id": msg["id"], "result": result}) + "\n")
+    sys.stdout.flush()
+"#;
+
+    /// Run the compiled-in Codex collector against [`FAKE_CODEX`] replaying
+    /// `reply`, in an empty home so the local session scans find nothing, and
+    /// return what it printed.
+    fn run_codex_collector(tag: &str, reply: &str) -> Value {
+        use std::os::unix::fs::PermissionsExt;
+        let root =
+            std::env::temp_dir().join(format!("td-codex-usage-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let bin = root.join("bin");
+        let home = root.join("home");
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::create_dir_all(&home).unwrap();
+        let fake = bin.join("codex");
+        std::fs::write(&fake, FAKE_CODEX).unwrap();
+        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let reply_path = root.join("reply.json");
+        std::fs::write(&reply_path, reply).unwrap();
+        let collector = root.join("omarchy-agent-usage-codex");
+        let src = COLLECTORS.iter().find(|(id, _)| *id == "codex").unwrap().1;
+        std::fs::write(&collector, src).unwrap();
+
+        let out = std::process::Command::new("python3")
+            .arg(&collector)
+            .env_clear()
+            .env(
+                "PATH",
+                format!("{}:/usr/local/bin:/usr/bin:/bin", bin.display()),
+            )
+            .env("HOME", &home)
+            .env("XDG_CACHE_HOME", home.join(".cache"))
+            .env("XDG_DATA_HOME", home.join(".local/share"))
+            .env("FAKE_CODEX_REPLY", &reply_path)
+            .stdin(std::process::Stdio::null())
+            .output()
+            .expect("python3 runs the Codex collector");
+        let _ = std::fs::remove_dir_all(&root);
+        assert!(
+            out.status.success(),
+            "collector failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        serde_json::from_slice(&out.stdout).expect("the collector prints one JSON record")
+    }
+
+    fn labels(r: &Record) -> Vec<&str> {
+        r.limits.iter().map(|l| l.label.as_str()).collect()
+    }
+
+    #[test]
+    fn the_codex_collector_reads_a_model_limit_beside_the_main_one() {
+        // Synthetic: no account has shown a second rateLimitsByLimitId entry
+        // yet (issue 1543), so this is the recorded reply with an "Astra"
+        // bucket added ahead of the general one.
+        let v = run_codex_collector(
+            "model",
+            include_str!("../tests/fixtures/codex-usage/synthetic-model-bucket.json"),
+        );
+        let r = Record::from_json(&v).unwrap();
+        assert_eq!(
+            labels(&r),
+            [
+                "5h window",
+                "Weekly (7-day)",
+                "Astra Session (5-hour)",
+                "Astra Weekly (7-day)"
+            ],
+            "the general bucket first, then the model's, each window once"
+        );
+        assert_eq!(r.tier_label, "plus");
+        assert!(r.limits[2].percent.is_some_and(|p| (p - 0.42).abs() < 1e-6));
+        assert!(r.limits[3].percent.is_some_and(|p| (p - 0.63).abs() < 1e-6));
+        assert_eq!(r.limits[3].resets_at, "2026-12-27T15:33:40+00:00");
+        // The scoped label carries its span, so its pace is read, not guessed.
+        assert_eq!(window_seconds(&r.limits[2].label), Some(5 * 3600));
+        assert_eq!(window_seconds(&r.limits[3].label), Some(7 * 86_400));
+        // Three available of four granted; the used one's earlier expiry does
+        // not count.
+        assert_eq!(
+            r.reset_credits,
+            Some(ResetCredits {
+                available: 3,
+                next_expires_at: Some("2026-12-12T18:26:40+00:00".into()),
+            })
+        );
+    }
+
+    #[test]
+    fn the_codex_collector_counts_the_main_bucket_once_and_reads_the_credits() {
+        // Recorded from a Plus account on 2026-12-21 (account and credit ids
+        // scrubbed): rateLimitsByLimitId holds only "codex", which mirrors
+        // rateLimits, and one free reset is available.
+        let v = run_codex_collector(
+            "recorded",
+            include_str!("../tests/fixtures/codex-usage/recorded-2026-12-21-plus.json"),
+        );
+        let r = Record::from_json(&v).unwrap();
+        assert_eq!(labels(&r), ["5h window", "Weekly (7-day)"]);
+        assert!(r.limits[1].percent.is_some_and(|p| (p - 0.07).abs() < 1e-6));
+        assert_eq!(
+            r.reset_credits,
+            Some(ResetCredits {
+                available: 1,
+                next_expires_at: Some("2026-12-26T05:38:42+00:00".into()),
+            })
+        );
+    }
+
+    #[test]
+    fn codex_reset_credits_are_absent_not_zero_when_the_reply_lacks_them() {
+        // An older app-server: only rateLimits, nothing about credits.
+        let v = run_codex_collector(
+            "legacy",
+            include_str!("../tests/fixtures/codex-usage/synthetic-legacy-no-credits.json"),
+        );
+        assert!(v.get("resetCredits").is_none(), "{v}");
+        let r = Record::from_json(&v).unwrap();
+        assert_eq!(labels(&r), ["5h window", "Weekly (7-day)"]);
+        assert_eq!(r.reset_credits, None);
+
+        // Every credit spent: that zero is known, so it is published.
+        let v = run_codex_collector(
+            "spent",
+            include_str!("../tests/fixtures/codex-usage/synthetic-credits-all-used.json"),
+        );
+        let r = Record::from_json(&v).unwrap();
+        assert_eq!(
+            r.reset_credits,
+            Some(ResetCredits {
+                available: 0,
+                next_expires_at: None,
+            })
+        );
     }
 }
