@@ -16,7 +16,9 @@
 #   - the note count and the concur count the bar shows, against the counts
 #     a fresh browser's notebar showed (expect.json, shown_before/after);
 #   - for every written brief, the map copy map would put on the clipboard,
-#     against expected-map.txt: the text the brief's own exportNotes() gave;
+#     against expected-map.txt: the text the brief's own exportNotes() gave
+#     (for a note on an element the page lost, which the map handed over lists
+#     and exportNotes() only counts, against app/tests/fixtures/handed-over-map);
 #   - for every brief, the map `document_notes` hands an agent calling from
 #     the pane the square floats over, against `ctl doc notes`' byte for byte.
 #
@@ -29,7 +31,7 @@
 #     and the written copy held to the skill's expected.html byte for byte —
 #     once the times TD stamps (each note's minute, the island's revision) are
 #     set aside, since TD writes now and the fixtures a fixed moment. The map
-#     afterwards is expected-map.txt, the save's read-back says ✓, and the
+#     afterwards is that same map, the save's read-back says ✓, and the
 #     backup ring holds the copy's bytes from before. The four cases the skill
 #     refuses are refused, in words, and their copies are not touched.
 #   - on disk: a brief changed under an open window. Its notes alone changed:
@@ -104,6 +106,12 @@ notes_now() {
   done
   echo "timed out waiting for the page"; return 1
 }
+# The map TD hands over for a case: the skill's, or TD's own where it adds the
+# notes on elements the page lost (issue 1356).
+map_for() {
+  local own="$ROOT/app/tests/fixtures/handed-over-map/$1.txt"
+  if [ -f "$own" ]; then echo "$own"; else echo "$FIX/cases/$1/expected-map.txt"; fi
+}
 fingerprint() { echo "$(sha256sum "$1" | cut -d" " -f1) $(stat -c %y "$1")"; }
 
 # ── copies ───────────────────────────────────────────────────────────────────
@@ -173,7 +181,7 @@ for dir in "$OUT"/copies/*/; do
   fi
   if [ "$file" = expected ]; then
     jq -j .map <<< "$json" > "$dir/map.txt"
-    cmp -s "$dir/map.txt" "$case_dir/expected-map.txt" || problems="$problems map differs (see $dir/map.txt)"
+    cmp -s "$dir/map.txt" "$(map_for "$name")" || problems="$problems map differs (see $dir/map.txt)"
   fi
   # document_notes hands an agent ctl doc notes' map, byte for byte — null
   # where the page shows no notes — and says it found the square over its pane.
@@ -257,7 +265,7 @@ for case_dir in "$FIX"/cases/*/; do
       [ "$said" = "saved into brief.html ✓" ] || problems="$problems said '$said'"
       [ "$(jq -r .unsaved <<< "$json")" = 0 ] || problems="$problems $(jq -r .unsaved <<< "$json") still unsaved"
       jq -j .map <<< "$json" > "$dir/map.txt"
-      cmp -s "$dir/map.txt" "$case_dir/expected-map.txt" || problems="$problems map differs"
+      cmp -s "$dir/map.txt" "$(map_for "$name")" || problems="$problems map differs"
       norm "$dir/brief.html" > "$dir/written.norm"
       norm "$case_dir/expected.html" > "$dir/expected.norm"
       cmp -s "$dir/written.norm" "$dir/expected.norm" || problems="$problems bytes differ from expected.html (diff $dir/written.norm $dir/expected.norm)"

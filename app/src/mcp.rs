@@ -9082,7 +9082,13 @@ mod tests {
 
     /// The map `document_notes` hands over is byte for byte the map `ctl doc
     /// notes` prints, on every written case of the decision-brief skill's
-    /// shared fixtures — and both are the skill's own expected-map.txt.
+    /// shared fixtures — and both are the skill's own expected-map.txt, except
+    /// where a note sits on an element the page lost. notes.js counts that note
+    /// and never lists it, and `expected-map.txt` pins that for the mirror a
+    /// save writes into the file. The map handed over lists it at the end
+    /// (issue 1356), so for such a case the whole map is written out in
+    /// `tests/fixtures/handed-over-map/`, outside the vendored folder, and it
+    /// must begin with the skill's map unchanged.
     ///
     /// `ctl doc notes` prints the notes layer's report (`DocumentView::
     /// notes_report` → `NotesLayer::report`); the snapshot carries that same
@@ -9100,10 +9106,12 @@ mod tests {
         };
         let mut cases: Vec<_> = std::fs::read_dir(&fixtures).unwrap().flatten().collect();
         cases.sort_by_key(|e| e.file_name());
-        let mut checked = 0;
+        let handed_over =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/handed-over-map");
+        let (mut checked, mut longer) = (0, 0);
         for case in cases {
             let dir = case.path();
-            let (Ok(bytes), Ok(want)) = (
+            let (Ok(bytes), Ok(skills)) = (
                 std::fs::read(dir.join("expected.html")),
                 std::fs::read_to_string(dir.join("expected-map.txt")),
             ) else {
@@ -9159,7 +9167,19 @@ mod tests {
                 ctl["map"].as_str(),
                 "{name:?}: not ctl doc notes' map"
             );
-            assert_eq!(got, want, "{name:?}: not the skill's expected-map.txt");
+            let own = handed_over.join(format!("{}.txt", name.to_string_lossy()));
+            let want = if own.exists() {
+                let own = std::fs::read_to_string(own).unwrap();
+                assert!(
+                    own.len() > skills.len() && own.starts_with(&skills),
+                    "{name:?}: the handed-over map does not add to the skill's"
+                );
+                longer += 1;
+                own
+            } else {
+                skills
+            };
+            assert_eq!(got, want, "{name:?}: not the map an agent is to be given");
             assert!(
                 text_of(&out).contains(&want),
                 "{name:?}: the text a model reads lost bytes of the map"
@@ -9167,6 +9187,7 @@ mod tests {
             checked += 1;
         }
         assert_eq!(checked, 11, "every written case of the fixtures has a map");
+        assert_eq!(longer, 1, "only orphan-note holds a note on a lost element");
     }
 
     /// Call set_pane_config with a fake gpui-thread `apply`: pid 100 succeeds
