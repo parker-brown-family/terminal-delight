@@ -33,6 +33,12 @@ pub(crate) struct TeamState {
 }
 
 impl TeamState {
+    /// How many teams are allowed and waiting for the next pass to start.
+    #[cfg(test)]
+    pub(crate) fn queued(&self) -> usize {
+        self.pending.len()
+    }
+
     pub(crate) fn from_saved(
         saved: Vec<team::Record>,
         orchestrators: Vec<threshing_floor::SeatId>,
