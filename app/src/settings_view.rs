@@ -202,6 +202,11 @@ impl Workspace {
         {
             self.wt_look(cx);
         }
+        // Issue 196: this machine's other sessions are looked for as the
+        // Environments page lands, in any window, scratch ones included.
+        if self.settings.as_ref().map(|b| b.page) == Some(Page::Environments) {
+            self.local_look(cx);
+        }
     }
 
     fn wt_cwds(&self, cx: &App) -> Vec<PathBuf> {
@@ -4094,6 +4099,60 @@ mod tests {
             ws.read_with(cx, |ws, _| (ws.settings.is_some(), ws.help_open)),
             (false, false),
             "and the second Esc puts the book away"
+        );
+    }
+
+    /// Issue 196: Settings › Environments lists this machine's other sessions
+    /// under This machine, with an open button on one nobody is showing and
+    /// none on one a window holds (a second window would take its panes). The
+    /// list is looked for as the page lands, in a scratch window too (the one
+    /// `book_window` makes, which runs no poller). While a window is on its way
+    /// no button is offered, so a second press cannot open the session twice.
+    #[gpui::test]
+    fn this_machine_lists_its_other_sessions_and_offers_the_free_ones(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let _warp = crate::warp::WARP_SERIAL
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        fn two() -> Vec<instance::OtherSession> {
+            let other = |id: &str, state| instance::OtherSession {
+                id: id.to_string(),
+                saved: Some(std::time::SystemTime::now()),
+                panes: Some(3),
+                workspace: Some("4".into()),
+                state,
+            };
+            vec![
+                other("3", instance::SessionState::Idle),
+                other("2", instance::SessionState::InWindow),
+            ]
+        }
+        let (ws, cx) = book_window(cx);
+        redraw(cx);
+        ws.update(cx, |ws, _| ws.far_floor.local_lister = Some(two));
+        ws.update(cx, |ws, cx| ws.open_settings(Some(Page::Environments), cx));
+        redraw(cx);
+        assert!(
+            ws.read_with(cx, |ws, _| ws.far_floor.local.is_some()),
+            "landing on the page lists the sessions"
+        );
+        assert!(
+            cx.debug_bounds("local-open-0").is_some(),
+            "a session nobody is showing gets an open button"
+        );
+        assert!(
+            cx.debug_bounds("local-open-1").is_none(),
+            "a session a window shows gets none"
+        );
+        ws.update(cx, |ws, cx| {
+            ws.far_floor.local_opening = Some(("3".into(), std::time::Instant::now()));
+            cx.notify();
+        });
+        redraw(cx);
+        assert!(
+            cx.debug_bounds("local-open-0").is_none(),
+            "no button while a window is on its way"
         );
     }
 }
