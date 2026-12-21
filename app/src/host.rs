@@ -2617,6 +2617,62 @@ mod owning {
     }
 
     #[test]
+    fn every_control_line_gets_exactly_one_answer_in_order() {
+        // The window matches a reply to its request by place: the n-th line
+        // back answers the n-th line sent (`hostctl::Conn::owed`). That holds
+        // only while the host answers every line once, nonsense and blank
+        // lines included, and never speaks unasked on a connection that has
+        // not asked to watch. A host that dropped one answer, or doubled one,
+        // would leave every later call reading the wrong reply (#1582).
+        let host = Host::with_shell("test", Some("/bin/cat".into()));
+        let (client, server) = UnixStream::pair().expect("pair");
+        let conn = Arc::new(Conn::new(1, server.try_clone().expect("clone"), None));
+        let asked = [
+            r#"{"verb":"list-panes"}"#,
+            "this is not a request",
+            "",
+            r#"{"verb":"grid-check","pane":99}"#,
+            r#"{"verb":"list-panes","an_unknown_field":true}"#,
+        ];
+        let mut writer = client.try_clone().expect("clone");
+        for line in &asked[1..] {
+            writer
+                .write_all(format!("{line}\n").as_bytes())
+                .expect("write a request");
+        }
+        drop(writer);
+        let _ = client.shutdown(std::net::Shutdown::Write);
+        let serving = host.clone();
+        let first = format!("{}\n", asked[0]);
+        let served = std::thread::spawn(move || {
+            control_loop(&serving, &conn, first, BufReader::new(server));
+        });
+        let _ = client.set_read_timeout(Some(Duration::from_secs(5)));
+        let mut answers = Vec::new();
+        let mut reader = BufReader::new(client);
+        loop {
+            let mut line = String::new();
+            match reader.read_line(&mut line) {
+                Ok(0) | Err(_) => break,
+                Ok(_) => answers.push(line),
+            }
+        }
+        served.join().expect("the conversation");
+        let shapes: Vec<String> = answers
+            .iter()
+            .map(|line| {
+                let value: serde_json::Value = serde_json::from_str(line.trim()).expect("json");
+                value["reply"].as_str().unwrap_or("?").to_string()
+            })
+            .collect();
+        assert_eq!(
+            shapes,
+            ["panes", "error", "error", "grid-checked", "panes"],
+            "one answer per line, in the order asked"
+        );
+    }
+
+    #[test]
     fn the_wire_answers_every_verb_and_refuses_nonsense() {
         let (host, pane) = host_with_cat_pane();
 
