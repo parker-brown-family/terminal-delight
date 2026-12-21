@@ -310,6 +310,40 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    /// brief-wall works down a list of chosen wallpapers it finds one directory
+    /// above its own (`decision-brief/theme-rolodex.txt`), and without the list
+    /// picks any installed theme at random, stock ones included. The written
+    /// kit has to put the list where the written script looks for it, and the
+    /// list has to hold at least one wallpaper.
+    #[test]
+    fn brief_wall_finds_its_wallpaper_list_in_the_written_kit() {
+        let wall = text("decision-brief/scripts/brief-wall");
+        assert!(
+            wall.contains(
+                "os.path.dirname(os.path.dirname(os.path.realpath(__file__))), 'theme-rolodex.txt'"
+            ),
+            "brief-wall no longer looks for theme-rolodex.txt one directory above its own; \
+             move the list in FILES to where it looks now"
+        );
+        let root = scratch("rolodex");
+        write(&root).expect("written");
+        let script = root.join("decision-brief/scripts/brief-wall");
+        let list = script
+            .parent()
+            .and_then(Path::parent)
+            .expect("two levels up")
+            .join("theme-rolodex.txt");
+        let body =
+            std::fs::read_to_string(&list).expect("the wallpaper list is written beside scripts/");
+        let wallpapers = body
+            .lines()
+            .map(|l| l.split('#').next().unwrap_or("").trim())
+            .filter(|l| !l.is_empty())
+            .count();
+        assert!(wallpapers > 0, "the wallpaper list names no wallpaper");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     /// A second launch with nothing new rewrites nothing: the same inode, so a
     /// reader holding the file open is never handed a replacement.
     #[test]
