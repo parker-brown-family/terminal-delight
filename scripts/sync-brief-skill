@@ -9,7 +9,9 @@
 # directories laid side by side, the way brief.py looks for them:
 #
 #   briefing/           the whole skill an agent follows
-#   decision-brief/     only the look and the notes engine briefing builds with;
+#   decision-brief/     only the look, the notes engine and the wallpaper
+#                       (brief-wall and theme-rolodex.txt, the list of chosen
+#                       wallpapers it reads one directory above its own);
 #                       not its SKILL.md, which TD no longer asks agents to follow
 #   fancy-pants-brief/  only the section rail and the glass gate; not its SKILL.md
 #
@@ -34,7 +36,7 @@ DEST="$ROOT/app/skills"
 # What the kit carries, per skill directory. Nothing else is copied.
 PARTS="briefing/SKILL.md briefing/LICENSE briefing/README.md briefing/assets briefing/reference briefing/scripts
 briefing/examples briefing/tests/browser.mjs
-decision-brief/LICENSE decision-brief/assets decision-brief/reference decision-brief/scripts/brief-wall
+decision-brief/LICENSE decision-brief/assets decision-brief/reference decision-brief/scripts/brief-wall decision-brief/theme-rolodex.txt
 fancy-pants-brief/LICENSE fancy-pants-brief/assets fancy-pants-brief/scripts/fancy-pants"
 SKILLS="briefing decision-brief fancy-pants-brief"
 REPO="parker-brown-family/agent-skills"
