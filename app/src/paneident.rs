@@ -996,15 +996,22 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("td-agentunder-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let fake = dir.join("claude");
-        // `comm` comes from the executable name, so a copy of `sleep` called
-        // `claude` is indistinguishable from one to every reader here.
+        // `comm` comes from the executable name, so a copy of the shell called
+        // `claude` is indistinguishable from one to every reader here. The
+        // shell, because it runs under any name: a copy of `sleep` did not on
+        // Ubuntu 26.04, whose `sleep` is one of many programs in one file
+        // ("coreutils: unknown program 'claude'"), and this test then passed
+        // on the dead stand-in nobody had reaped.
         // Copied so this process never holds it open for writing: a copy a
         // fork on another thread still held was refused as "Text file busy",
         // and this test used to return quietly on that, proving nothing.
-        crate::testsync::copy_program(std::path::Path::new("/usr/bin/sleep"), &fake);
+        crate::testsync::copy_program(std::path::Path::new("/bin/sh"), &fake);
+        // The stand-in lives until its input ends. `<&3`, because a shell gives
+        // a background command no input of its own.
         let mut parent = std::process::Command::new("/bin/sh")
-            .args(["-c", r#""$0" 30 & echo $!; wait"#])
+            .args(["-c", r#"exec 3<&0; "$0" -c 'read _' <&3 & echo $!; wait"#])
             .arg(&fake)
+            .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
             .spawn()
             .expect("a shell to be the parent");
@@ -1022,12 +1029,18 @@ mod tests {
             got = vitals::agent_under(parent.id());
             got == Some(child)
         });
-        // SAFETY: the child is unreaped while its parent waits for it, so its
-        // pid is still its own.
-        unsafe { libc::kill(child as i32, libc::SIGKILL) };
+        // Alive when it was found, and not a corpse with the right name.
+        let state = std::fs::read_to_string(format!("/proc/{child}/stat"))
+            .ok()
+            .and_then(|s| s.rsplit(") ").next()?.chars().next());
+        drop(parent.stdin.take());
         let _ = parent.wait();
         std::fs::remove_dir_all(&dir).ok();
         assert_eq!(got, Some(child), "the walk did not find the agent");
+        assert!(
+            state.is_some_and(|s| s != 'Z'),
+            "the stand-in was not running: {state:?}"
+        );
     }
 
     /// An empty project directory is not a directory full of possibilities.
