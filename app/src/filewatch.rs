@@ -146,9 +146,25 @@ mod tests {
         unsafe { libc::poll(&mut fd, 1, 2000) > 0 }
     }
 
+    /// The names on every event waiting in the queue, which this empties. An
+    /// event about a watched directory itself carries none, and reads as "".
+    fn queued(watch: &Watch) -> Vec<OsString> {
+        let mut buf = [MaybeUninit::uninit(); 8192];
+        let mut reader = Reader::new(watch.fd.get_ref(), &mut buf);
+        let mut names = Vec::new();
+        loop {
+            match reader.next() {
+                Ok(event) => names.push(event.file_name().map_or_else(OsString::new, |name| {
+                    std::ffi::OsStr::from_bytes(name.to_bytes()).to_owned()
+                })),
+                Err(rustix::io::Errno::AGAIN) => return names,
+                Err(err) => panic!("reading the watch: {err}"),
+            }
+        }
+    }
+
     #[test]
     fn idle_file_watch_leaves_sibling_traffic_in_the_kernel() {
-        use std::os::fd::AsRawFd;
         let root = std::env::temp_dir().join(format!("td-watch-ancestor-{}", std::process::id()));
         let child = root.join("active");
         std::fs::create_dir_all(&child).unwrap();
@@ -156,15 +172,16 @@ mod tests {
         std::fs::write(&path, "one").unwrap();
         let watch = Watch::new(&[path]).unwrap();
         std::fs::write(root.join("other-window"), "noise").unwrap();
-        let mut fd = libc::pollfd {
-            fd: watch.fd.get_ref().as_raw_fd(),
-            events: libc::POLLIN,
-            revents: 0,
-        };
-        // SAFETY: one initialized pollfd; timeout zero only samples readiness.
+        // What arrived, not whether anything did: a process another test starts
+        // can hold skin.toml open for writing until it execs, and its close
+        // then lands after the watch began (#1625). The create and the write of
+        // `other-window` are queued before `write` returns if they are at all.
         assert_eq!(
-            unsafe { libc::poll(&mut fd, 1, 0) },
-            0,
+            queued(&watch)
+                .iter()
+                .filter(|name| *name != "skin.toml")
+                .collect::<Vec<_>>(),
+            Vec::<&OsString>::new(),
             "ancestor delivered an unrelated child event"
         );
         std::fs::rename(&child, root.join("retired")).unwrap();

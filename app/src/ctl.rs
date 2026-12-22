@@ -3043,21 +3043,20 @@ mod tests {
             .arg("30")
             .spawn()
             .expect("spawn sleep");
-        let cmdline = format!("/proc/{}/cmdline", host.id());
-        let deadline = std::time::Instant::now() + Duration::from_secs(5);
-        while !std::fs::read(&cmdline).is_ok_and(|b| !b.is_empty())
-            && std::time::Instant::now() < deadline
-        {
-            thread::sleep(Duration::from_millis(5));
-        }
         let me = std::process::id();
         assert!(!under_claude_bg_pty_host(&[me]));
+        // The question itself is what is waited on, so nothing can change
+        // between a wait that passed and the assertion after it (#1625). A
+        // stand-in that ended early also reads as an empty command line, so a
+        // failure says which of the two it was.
+        let found = crate::testsync::soon(|| under_claude_bg_pty_host(&[me, host.id()]));
         assert!(
-            under_claude_bg_pty_host(&[me, host.id()]),
-            "cmdline of {}: {:?}",
+            found,
+            "cmdline of {}: {:?}, ended: {:?}",
             host.id(),
             std::fs::read(format!("/proc/{}/cmdline", host.id()))
-                .map(|b| String::from_utf8_lossy(&b).into_owned())
+                .map(|b| String::from_utf8_lossy(&b).into_owned()),
+            host.try_wait()
         );
         let _ = host.kill();
         let _ = host.wait();
@@ -3155,8 +3154,36 @@ mod tests {
             "a detached process came through no ssh"
         );
         let here = arrived_over_ssh(std::process::id());
-        let in_ssh = std::env::var_os("SSH_CONNECTION").is_some();
-        assert_eq!(here, Some(in_ssh), "SSH_CONNECTION set: {in_ssh}");
+        let in_ssh = ps_finds_roots_sshd_above(std::process::id());
+        assert_eq!(here, Some(in_ssh), "root's sshd above this test: {in_ssh}");
+    }
+
+    /// Whether a root-owned sshd is among `pid`'s parents, as `ps` tells it: a
+    /// second reading of the same chain that shares no code with the one under
+    /// test. `SSH_CONNECTION` is not that. A tmux server keeps it in every
+    /// window's environment after leaving the login that started it, so a test
+    /// run in one was told ssh was above it when it was not (#1618).
+    fn ps_finds_roots_sshd_above(pid: u32) -> bool {
+        let mut at = pid;
+        for _ in 0..64 {
+            let out = std::process::Command::new("ps")
+                .args(["-o", "ppid=,uid=,comm=", "-p", &at.to_string()])
+                .output()
+                .expect("ps");
+            let row = String::from_utf8_lossy(&out.stdout).into_owned();
+            let mut words = row.split_whitespace();
+            let parent: u32 = words.next().and_then(|w| w.parse().ok()).expect("a parent");
+            let uid = words.next().expect("an owner");
+            let comm = words.next().expect("a name");
+            if uid == "0" && matches!(comm, "sshd" | "sshd-session") {
+                return true;
+            }
+            if parent <= 1 {
+                return false;
+            }
+            at = parent;
+        }
+        panic!("more than 64 parents");
     }
 
     #[test]

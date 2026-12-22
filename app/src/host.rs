@@ -2937,9 +2937,19 @@ mod owning {
 
         // The next spawn is where the table is swept — the one place every
         // pane this host will ever hold passes through.
-        host.spawn_pane(None, None, PaneGeom::default())
-            .expect("start a terminal");
-        let held = host.list_panes();
+        let newest = host
+            .spawn_pane(None, None, PaneGeom::default())
+            .expect("start a terminal")
+            .info
+            .pane;
+        // Without the newest: the sweep ran before it existed, and its
+        // `/bin/true` may or may not have ended by the time the table is read,
+        // which made this 17 on a busy machine (#1625).
+        let held: Vec<_> = host
+            .list_panes()
+            .into_iter()
+            .filter(|p| p.pane != newest)
+            .collect();
         let dead = held.iter().filter(|p| p.ended).count();
         assert!(
             dead <= EXITED_KEEP,
@@ -3254,55 +3264,47 @@ mod owning {
         let host = Host::with_shell("session-under-test", Some("/bin/cat".into()));
         let info = spawn_guarded(&host);
 
-        // Until exec, /proc still exposes the test parent's environment, so
-        // wait for the executable transition. And then for the environment
-        // itself: the kernel points `exe` at the new program when it swaps in
-        // the new address space, but records where that space keeps its
-        // environment only later, after mapping the program, and
-        // `/proc/<pid>/environ` reads empty until then. On a busy machine
-        // the child can be preempted in between (#1595). Both waits are
-        // independent of the identity assertions below: an environment that
-        // arrives without the session still fails them.
-        let executable = std::fs::canonicalize("/bin/cat").expect("fixture executable");
-        let mut environ = Vec::new();
+        let environ = environ_after_exec(info.shell_pid, "/bin/cat");
+        let told = |want: String| environ.contains(&want);
         assert!(
-            crate::testsync::soon(|| {
-                let exec_done = std::fs::read_link(format!("/proc/{}/exe", info.shell_pid))
-                    .is_ok_and(|path| path == executable);
-                if exec_done {
-                    environ = std::fs::read(format!("/proc/{}/environ", info.shell_pid))
-                        .expect("read the child's environment");
-                }
-                !environ.is_empty()
-            }),
-            "the fixture child did not exec with an environment"
-        );
-        let environ = String::from_utf8_lossy(&environ);
-        assert!(
-            environ.contains("TD_SESSION=session-under-test"),
+            told("TD_SESSION=session-under-test".into()),
             "the child was not told its session"
         );
         assert!(
-            environ.contains(&format!("TD_PANE_ID={}", info.pane)),
+            told(format!("TD_PANE_ID={}", info.pane)),
             "the child was not told its pane"
         );
         let tag = crate::hostproto::session_tag("session-under-test");
         assert!(
-            environ.contains(&format!("TD_TAG={tag}")),
+            told(format!("TD_TAG={tag}")),
             "the child was not told the tag its bench signs with"
         );
     }
 
     /// The environment a child process was started with, read once it has
     /// exec'd `program` (until then /proc shows the test parent's).
+    ///
+    /// Two waits, because the kernel points `exe` at the new program when it
+    /// swaps in the new address space and records where that space keeps its
+    /// environment only later: `environ` reads empty in between, and on a busy
+    /// machine the child can be preempted right there (#1595, #1646). An
+    /// environment that arrives without what the caller wants still fails the
+    /// caller's own assertions.
     fn environ_after_exec(pid: u32, program: &str) -> Vec<String> {
         let executable = std::fs::canonicalize(program).expect("fixture executable");
+        let mut environ = Vec::new();
         assert!(
-            crate::testsync::soon(|| std::fs::read_link(format!("/proc/{pid}/exe"))
-                .is_ok_and(|path| path == executable)),
-            "the fixture child did not exec"
+            crate::testsync::soon(|| {
+                let exec_done = std::fs::read_link(format!("/proc/{pid}/exe"))
+                    .is_ok_and(|path| path == executable);
+                if exec_done {
+                    environ = std::fs::read(format!("/proc/{pid}/environ"))
+                        .expect("read the child's environment");
+                }
+                !environ.is_empty()
+            }),
+            "the fixture child did not exec with an environment"
         );
-        let environ = std::fs::read(format!("/proc/{pid}/environ")).expect("read the environment");
         environ
             .split(|b| *b == 0)
             .map(|item| String::from_utf8_lossy(item).into_owned())

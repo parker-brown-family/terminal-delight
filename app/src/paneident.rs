@@ -988,6 +988,10 @@ mod tests {
     fn a_real_child_named_like_an_agent_is_found_under_its_parent() {
         // Spawning a process called `claude` changes what every other test in
         // this file sees under its own pid — see the note on the ledger test.
+        // And theirs change what this one sees, guard or no guard (the skills
+        // tests start a stand-in through a wake script), so the walk starts
+        // from a shell of this test's own and not from the shared test process
+        // (#1629).
         let _guard = crate::testsync::forks_and_locks();
         let dir = std::env::temp_dir().join(format!("td-agentunder-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -998,25 +1002,32 @@ mod tests {
         // fork on another thread still held was refused as "Text file busy",
         // and this test used to return quietly on that, proving nothing.
         crate::testsync::copy_program(std::path::Path::new("/usr/bin/sleep"), &fake);
-        let mut child = std::process::Command::new(&fake)
-            .arg("30")
+        let mut parent = std::process::Command::new("/bin/sh")
+            .args(["-c", r#""$0" 30 & echo $!; wait"#])
+            .arg(&fake)
+            .stdout(std::process::Stdio::piped())
             .spawn()
-            .expect("the copy of sleep runs");
+            .expect("a shell to be the parent");
+        let mut line = String::new();
+        std::io::BufRead::read_line(
+            &mut std::io::BufReader::new(parent.stdout.take().expect("its output")),
+            &mut line,
+        )
+        .expect("the child's pid");
+        let child: u32 = line.trim().parse().expect("a pid");
         // The child's comm is set by exec, which has not necessarily happened
-        // the instant spawn returns.
-        let mut found = None;
-        for _ in 0..50 {
-            found = vitals::agent_under(std::process::id());
-            if found == Some(child.id()) {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        let got = found;
-        let _ = child.kill();
-        let _ = child.wait();
+        // the instant the shell names it.
+        let mut got = None;
+        crate::testsync::soon(|| {
+            got = vitals::agent_under(parent.id());
+            got == Some(child)
+        });
+        // SAFETY: the child is unreaped while its parent waits for it, so its
+        // pid is still its own.
+        unsafe { libc::kill(child as i32, libc::SIGKILL) };
+        let _ = parent.wait();
         std::fs::remove_dir_all(&dir).ok();
-        assert_eq!(got, Some(child.id()), "the walk did not find the agent");
+        assert_eq!(got, Some(child), "the walk did not find the agent");
     }
 
     /// An empty project directory is not a directory full of possibilities.

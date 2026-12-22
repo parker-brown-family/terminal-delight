@@ -363,7 +363,19 @@ pub fn identity(bytes: &[u8]) -> Result<(String, String), String> {
 
 /// Stable lock inode shared with Python's fcntl.flock, never the atomically replaced HTML inode.
 pub struct ReviewLock {
-    _file: File,
+    file: File,
+}
+
+/// Let go by name, not by closing the file. A `flock` belongs to the open file,
+/// and a process started on another thread holds a copy of that until it
+/// execs, so a lock that was only closed stays taken for that moment. The
+/// retry in [`persist_in`] asks without waiting, so it took a finished session
+/// for one still being written and left its reading time behind (#1625).
+impl Drop for ReviewLock {
+    fn drop(&mut self) {
+        // SAFETY: file owns a live descriptor until this returns.
+        unsafe { libc::flock(self.file.as_raw_fd(), libc::LOCK_UN) };
+    }
 }
 
 pub fn review_lock(path: &Path) -> Result<ReviewLock, String> {
@@ -407,7 +419,7 @@ fn review_lock_mode(path: &Path, blocking: bool) -> Result<Option<ReviewLock>, S
         }
         return Err(error.to_string());
     }
-    Ok(Some(ReviewLock { _file: file }))
+    Ok(Some(ReviewLock { file }))
 }
 
 pub fn save(
@@ -809,6 +821,37 @@ mod tests {
         assert_eq!(recovered, 2);
         assert!(!pending.join(format!("{}.json", first.session)).exists());
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// A lock that has been dropped is free at once, even while a copy of its
+    /// descriptor is still open, which is what a child process holds between
+    /// fork and exec. The `dup` stands in for that child. Fails when
+    /// [`ReviewLock`]'s drop only closes the file.
+    #[test]
+    fn a_dropped_review_lock_is_free_while_a_copy_of_its_descriptor_is_open() {
+        let dir = crate_free_scratch("review-lock");
+        let page = dir.join("page.html");
+        let held = review_lock(&page).unwrap();
+        let copy = held.file.try_clone().unwrap();
+        assert!(
+            review_lock_mode(&page, false).unwrap().is_none(),
+            "a held lock was handed out twice"
+        );
+        drop(held);
+        assert!(
+            review_lock_mode(&page, false).unwrap().is_some(),
+            "a dropped lock is still taken"
+        );
+        drop(copy);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// This module is also compiled into an integration test, where
+    /// `crate::testsync` does not exist.
+    fn crate_free_scratch(tag: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("td-reading-{tag}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
     }
 
     #[test]
