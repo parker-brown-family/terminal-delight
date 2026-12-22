@@ -147,7 +147,7 @@ findings, every one answered:
 ## Second reading (2026-12-21)
 
 A later agent read the slice again before the pull request and changed five
-things, each with a test named above:
+things. The first four each have a test named above; the last has none:
 
 - The reader used to give up its terminal first and rebuild itself as an
   adopted one when nobody took it. That lost the exit status, left a zombie,
