@@ -833,7 +833,14 @@ pub fn build_map(
     concurs: &ConcurMap,
     anchors: &[(&str, &str)],
 ) -> String {
-    build_map_with(file_label, notes, concurs, anchors, &PictureLines::new())
+    map_of(
+        file_label,
+        notes,
+        concurs,
+        anchors,
+        &PictureLines::new(),
+        false,
+    )
 }
 
 /// The pictures pasted onto a document's elements, as a map lists them: for
@@ -847,16 +854,38 @@ pub type PictureLines = std::collections::BTreeMap<String, Vec<String>>;
 /// counts them, and one more line of legend says what they are. A picture on
 /// an element the page no longer has, which a rebuilt brief leaves behind, is
 /// listed at the end under its old id: the header counted it, and a picture
-/// counted and not listed is one nobody can find. With no pictures it is
-/// `build_map`, byte for byte, which the fixtures hold; and the mirror a save
-/// writes into the brief never passes any, so the file `notes.js` shares is
-/// the same with or without them.
+/// counted and not listed is one nobody can find.
+///
+/// A note or a concur on an element the page no longer has is listed there
+/// too, under its old id and the title it was written against (issue 1356).
+/// notes.js counts such a note in the header and never lists it, and the
+/// mirror a save writes into the brief still does exactly that, through
+/// [`build_map`]: the `orphan-note` fixture pins it, and the file is shared
+/// with the browser. Only the map Terminal Delight hands over, by ↪ and by
+/// copy map, carries the words, so an agent is not sent a count it cannot
+/// account for. `brief.py resolve` reads such a block as a comment whose
+/// target is missing. With no pictures and nothing on a missing element it
+/// is `build_map`, byte for byte, which the fixtures hold.
 pub fn build_map_with(
     file_label: &str,
     notes: &NoteMap,
     concurs: &ConcurMap,
     anchors: &[(&str, &str)],
     pictures: &PictureLines,
+) -> String {
+    map_of(file_label, notes, concurs, anchors, pictures, true)
+}
+
+/// The map, with what sits on elements the page lost listed at the end
+/// (`list_gone`) or, as notes.js does, only counted. Pictures are listed
+/// either way; the mirror never passes any.
+fn map_of(
+    file_label: &str,
+    notes: &NoteMap,
+    concurs: &ConcurMap,
+    anchors: &[(&str, &str)],
+    pictures: &PictureLines,
+    list_gone: bool,
 ) -> String {
     let (count, els, cc) = (notes.count(), notes.elements(), concurs.count());
     let pics: usize = pictures.values().map(Vec::len).sum();
@@ -896,18 +925,44 @@ pub fn build_map_with(
         }
         out.push(String::new());
     }
-    let gone: Vec<_> = pictures
-        .iter()
-        .filter(|(nid, lines)| {
-            !lines.is_empty() && !anchors.iter().any(|&(live, _)| live == nid.as_str())
-        })
-        .collect();
+    let live = |nid: &str| anchors.iter().any(|&(a, _)| a == nid);
+    // Notes and concurs in the order the file keeps them, then pictures on
+    // ids that hold neither, in the order their list keeps them.
+    let mut gone: Vec<&str> = Vec::new();
+    if list_gone {
+        for (nid, _) in notes.0.iter().chain(concurs.0.iter()) {
+            let held = !notes.on(nid).is_empty() || concurs.has(nid);
+            if held && !live(nid) && !gone.contains(&nid) {
+                gone.push(nid);
+            }
+        }
+    }
+    for (nid, lines) in pictures {
+        if !lines.is_empty() && !live(nid) && !gone.contains(&nid.as_str()) {
+            gone.push(nid.as_str());
+        }
+    }
     if !gone.is_empty() {
         out.push("On elements no longer in the page:".into());
         out.push(String::new());
-        for (nid, lines) in gone {
-            out.push(format!("[{nid}]"));
-            out.extend(lines.iter().map(|line| format!("  · {line}")));
+        for nid in gone {
+            let (list, agreed) = if list_gone {
+                (notes.on(nid), concurs.has(nid))
+            } else {
+                (Vec::new(), false)
+            };
+            let title = list.iter().find_map(|n| n.title).filter(|t| !t.is_empty());
+            out.push(format!(
+                "[{nid}]{}{}",
+                title.map(|t| format!(" {t}")).unwrap_or_default(),
+                if agreed { "  ✓ concur" } else { "" }
+            ));
+            for n in &list {
+                out.push(format!("  · {}", one_line(n.text)));
+            }
+            if let Some(lines) = pictures.get(nid) {
+                out.extend(lines.iter().map(|line| format!("  · {line}")));
+            }
             out.push(String::new());
         }
     }
@@ -2139,6 +2194,88 @@ mod tests {
         assert!(map.contains("\n4 notes on 3 elements.\n"), "{map}");
         assert!(!map.contains("finding-a-passage-since-cut"), "{map}");
         assert!(!map.contains("This passage was cut"), "{map}");
+    }
+
+    /// Issue 1356. The same fixture, as ↪ and copy map hand it over: the note
+    /// the header counts is listed at the end under its old id and the title
+    /// it was written against, as a picture on a lost element is, so the
+    /// agent can account for every note the header counts. The mirror above
+    /// stays as notes.js writes it.
+    ///
+    /// Mutation: with `list_gone` ignored (only pictures listed), this fails
+    /// on the missing `[finding-a-passage-since-cut]` block.
+    #[test]
+    fn a_note_whose_anchor_is_gone_is_listed_in_the_map_td_hands_over() {
+        let case = fixtures().join("cases/orphan-note");
+        let bytes = std::fs::read(case.join("brief.html")).unwrap();
+        let read = read(&bytes);
+        let notes = read.notes.unwrap().unwrap();
+        let concurs = read.concurs.unwrap();
+        let a = anchors(&case);
+        let mirror = build_map("brief.html", &notes, &concurs, &pairs(&a));
+        let map = build_map_with(
+            "brief.html",
+            &notes,
+            &concurs,
+            &pairs(&a),
+            &PictureLines::new(),
+        );
+        assert!(
+            map.starts_with(&mirror),
+            "the anchored blocks are notes.js's:\n{map}"
+        );
+        let gone = notes.on("finding-a-passage-since-cut");
+        assert_eq!(gone.len(), 1, "the fixture holds one orphan note");
+        let title = gone[0].title.map(|t| format!(" {t}")).unwrap_or_default();
+        let want = format!(
+            "On elements no longer in the page:\n\n\
+             [finding-a-passage-since-cut]{title}\n  · {}\n",
+            gone[0].text
+        );
+        assert!(map.ends_with(&want), "{map}");
+        let listed = map.lines().filter(|l| l.starts_with("  · ")).count();
+        assert_eq!(
+            listed,
+            notes.count(),
+            "every counted note is listed:\n{map}"
+        );
+    }
+
+    /// A concur on a lost decision is counted in the header too, so it is
+    /// listed with it; a picture on the same lost id shares its block.
+    #[test]
+    fn a_concur_and_a_picture_on_a_lost_element_share_one_block() {
+        let mut notes = NoteMap::default();
+        notes.append("sec-cut", "Cut section", "Keep this", "2026-11-04 10:00");
+        let mut concurs = ConcurMap::default();
+        concurs
+            .0
+            .insert("ask-cut".into(), Json::Str("2026-11-04 10:01".into()));
+        concurs
+            .0
+            .insert("sec-cut".into(), Json::Str("2026-11-04 10:02".into()));
+        let mut pictures = PictureLines::new();
+        pictures.insert("sec-cut".into(), vec!["[doc-image #1] (/s/1.png)".into()]);
+        let map = build_map_with(
+            "b.html",
+            &notes,
+            &concurs,
+            &[("sec-live", "Here")],
+            &pictures,
+        );
+        assert!(
+            map.ends_with(
+                "On elements no longer in the page:\n\n\
+                 [sec-cut] Cut section  ✓ concur\n  · Keep this\n  · [doc-image #1] (/s/1.png)\n\n\
+                 [ask-cut]  ✓ concur\n"
+            ),
+            "{map}"
+        );
+        let mirror = build_map("b.html", &notes, &concurs, &[("sec-live", "Here")]);
+        assert!(
+            !mirror.contains("sec-cut"),
+            "the mirror stays notes.js's: {mirror}"
+        );
     }
 
     #[test]
