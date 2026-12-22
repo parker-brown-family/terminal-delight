@@ -128,6 +128,11 @@ reaches 1.0. Until then, `0.x` minor bumps may include breaking changes.
   past 64 resize frames does not desync the next RPC; and `fresh_hosted_id`
   skips IDs that already have a live or unresponsive host socket without a
   `.toml` file yet.
+- **Reading time saved after an interruption is no longer passed over.** When a
+  brief changed under you, the time you had spent reading it waited in a journal
+  for the next save. That save skipped the journal if Terminal Delight was
+  starting another program at the same moment, because the journal's lock still
+  looked taken (#1625).
 - `serde_json` is 1.0.157, which fixes RUSTSEC-2026-0649 and RUSTSEC-2026-0650.
 
 ## [0.5.5] — 2026-11-25

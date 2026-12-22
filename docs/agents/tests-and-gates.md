@@ -124,6 +124,16 @@ tests. Both have traps. CI's gates and how to run them locally are in
   module brings the strays, loop the flaky module beside each suspect
   (`cargo test --bin terminal-delight -- instance:: engstate::`); a full suite needs
   about forty runs to show one failure, the pairing shows it in ten.
+- **A lock another thread will ask for without waiting is unlocked by name.** The same fork
+  means a `flock` that is only closed stays taken for a moment, in the product and not only
+  in tests: the reading journal skipped a finished session because its lock looked held, so
+  that session's time stayed unsaved. Call `flock(fd, LOCK_UN)` in the guard's `Drop`
+  (`ReviewLock` in `app/src/docview/reading.rs`), which frees it whoever holds a copy.
+- **Assert what arrived, not that nothing did.** A fork can hold a file open for writing past
+  the write, so its close-write event lands in a watch opened later. Read the events and
+  check their names (`queued` in `app/src/filewatch.rs`).
+- **A process test starts from a parent of its own.** The whole suite is one process, so a
+  walk from `std::process::id()` finds other tests' children. Start a shell and walk from it.
 - **A script written and run at once can fail with ETXTBSY** for the same reason: another
   test's fork holds the written file open until it execs. Write it with
   `testsync::write_program` and copy a binary with `testsync::copy_program`, so a child
@@ -185,6 +195,10 @@ tests. Both have traps. CI's gates and how to run them locally are in
   gate fails and a local run passes, diff the two environments, then run one binary under
   both. Never clear Parker's clipboard to pass a gate. A loop that counts passes must
   require `test result: ok. 1 passed` and pick the binary with `--list`.
+- **A scheduled workflow is read from its log, not its colour.** GitHub runs main's copy of a
+  schedule, and a name written into it goes stale in silence: the nightly AppImage was green
+  for four weeks on a branch nobody was working on (#1605). Look a branch up (`git ls-remote`,
+  newest `dev/*`), and when checking on a schedule read which commit it built.
 - **`cargo test` stops at the first failing target.** A known flake in the unit suite hides
   every integration target after it. Gates run `--no-fail-fast` (`scripts/land.sh`'s merged
   suite does; `scripts/lib/merged-suite.test.sh` pins it) and print every target's

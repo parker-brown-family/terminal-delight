@@ -304,6 +304,7 @@
     /* What was playing before the note was opened, and still is, plays on. */
     s.media.forEach(function (m) { if (s.playing.indexOf(m) < 0) m.pause(); });
     (s.undo || []).forEach(function (f) { f(); });
+    (s.going || []).forEach(function (a) { a.cancel(); });
     [s.el, s.d].forEach(function (e) { e.getAnimations().forEach(function (a) { if (!a.animationName && !a.transitionProperty) a.cancel(); }); });
     tidy(document);
     if (s.d.open) s.d.close();
@@ -342,10 +343,12 @@
     s.shade.style.pointerEvents = s.d.style.pointerEvents = 'none';
     freed(document);
     var r = s.space.getBoundingClientRect(), slow = still.matches ? 0 : 1;
-    s.d.animate(zip(s).reverse(), { duration: 170 * slow, easing: 'ease-in', fill: 'forwards' });
-    s.shade.animate([{}, { opacity: 0 }], { duration: 270 * slow, delay: 60 * slow, easing: 'ease-in', fill: 'forwards' });
-    s.el.animate([{}, { transform: 'translate(' + r.left + 'px,' + r.top + 'px) scale(' + (r.width / s.w || 1) + ')', height: s.h + 'px' }], { duration: 270 * slow, delay: 60 * slow, easing: EASE, fill: 'forwards' })
-      .finished.catch(function () {}).then(function () { back(s); });
+    /* Kept, and let go by name in back(). A finished animation that nothing holds can be cleared from memory while
+       what it did stays: getAnimations() no longer finds it, and the note box stays clipped away until the page reloads. */
+    s.going = [s.d.animate(zip(s).reverse(), { duration: 170 * slow, easing: 'ease-in', fill: 'forwards' }),
+      s.shade.animate([{}, { opacity: 0 }], { duration: 270 * slow, delay: 60 * slow, easing: 'ease-in', fill: 'forwards' }),
+      s.el.animate([{}, { transform: 'translate(' + r.left + 'px,' + r.top + 'px) scale(' + (r.width / s.w || 1) + ')', height: s.h + 'px' }], { duration: 270 * slow, delay: 60 * slow, easing: EASE, fill: 'forwards' })];
+    s.going[2].finished.catch(function () {}).then(function () { back(s); });
   }
 
   /* ---- sound and video ---- */

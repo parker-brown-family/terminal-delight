@@ -1,0 +1,10 @@
+# Omarchy's usage collectors as somebody here last read them: the git blob of
+# each file at v4.6.1, read on 2026-12-22. .github/workflows/collector-drift-watch.yml
+# compares upstream with these and raises an issue when one has changed.
+# After reading a change, and porting what applies, put the new blob here:
+#   gh api repos/basecamp/omarchy/contents/<path> --jq .sha
+4bedb9752ec7eceec77914323ba3e960dc9a7c43 bin/omarchy-agent-usage-claude
+7e8c1ccaa6848795023b9348e3f15f260dcf1d17 bin/omarchy-agent-usage-codex
+96202fcbca9af9fb1979f228991973e09c8b467d bin/omarchy-agent-usage-fireworks
+4bf3cd424325ae2f4ec0652c2edf7e611a036653 bin/omarchy-agent-usage-grok
+57cebf5bb2d0c2939a4a87b05180b77a84d32850 shell/plugins/agents/collectors.py

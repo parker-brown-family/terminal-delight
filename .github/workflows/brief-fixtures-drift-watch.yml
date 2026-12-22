@@ -36,7 +36,7 @@ jobs:
       UPSTREAM: parker-brown-family/agent-skills
       ISSUE_TITLE: "the vendored brief notes fixtures have drifted from the skill"
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       # A scheduled run checks out the default branch, but work lands on the
       # newest dev/* integration branch first, so main's copy can lag a sync

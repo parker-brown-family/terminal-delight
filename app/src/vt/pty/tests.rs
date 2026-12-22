@@ -34,12 +34,25 @@ fn ready(program: &str, script: &str) -> PtySource {
     pty
 }
 
+/// Whether `pid`, a child of this process, is dead and collected soon. A close
+/// waits 250 ms for what it killed to end and then says it has not seen it
+/// (`exit_observed: false`), leaving a thread to collect it. On a machine at
+/// load 70 a killed child was often not scheduled to die in that time
+/// (#1620), so these tests ask for the death and not for the close's
+/// patience. The children sleep for 30 s, so one never killed still fails.
+fn dies_and_is_reaped(pid: u32) -> bool {
+    // SAFETY: signal 0 delivers nothing; it only asks whether the pid is taken.
+    crate::testsync::soon(|| unsafe { libc::kill(pid as i32, 0) } == -1)
+}
+
 #[test]
 fn closing_a_stubborn_child_finishes_without_waiting_for_its_natural_exit() {
     let pty = stubborn();
     let pid = pty.child().id();
     let thread = std::thread::spawn(move || drop(pty));
-    let deadline = Instant::now() + Duration::from_secs(2);
+    // The child would end by itself after 30 s; the close needs about half a
+    // second of its own, and a busy machine stretches that.
+    let deadline = Instant::now() + Duration::from_secs(10);
     while !thread.is_finished() && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(10));
     }
@@ -55,11 +68,7 @@ fn closing_a_stubborn_child_finishes_without_waiting_for_its_natural_exit() {
         finished,
         "PTY cleanup waited indefinitely for a child ignoring HUP"
     );
-    assert_eq!(
-        unsafe { libc::kill(pid as i32, 0) },
-        -1,
-        "child must be reaped"
-    );
+    assert!(dies_and_is_reaped(pid), "child must be reaped");
 }
 
 #[test]
@@ -67,9 +76,10 @@ fn a_monitor_does_not_keep_a_closed_terminal_alive() {
     let mut pty = stubborn();
     let monitor = pty.monitor();
     assert!(monitor.file().is_some());
+    let pid = pty.child().id();
     let report = pty.close().unwrap();
-    assert!(report.exit_observed, "{report:?}");
     assert!(report.kill_sent);
+    assert!(dies_and_is_reaped(pid), "{report:?}");
     assert!(monitor.file().is_none());
     assert!(pty.close().is_none(), "close is idempotent");
 }
@@ -181,6 +191,7 @@ fn dropping_notifiers_leaves_the_child_running_and_a_late_close_has_no_target() 
     .unwrap();
     let monitor = session.master.clone().unwrap();
     let close = session.notifier.clone();
+    let pid = session.shell_pid.expect("the child's pid");
     drop(session);
     std::thread::sleep(Duration::from_millis(25));
     assert!(
@@ -190,7 +201,7 @@ fn dropping_notifiers_leaves_the_child_running_and_a_late_close_has_no_target() 
     let report = close
         .close()
         .expect("the owner acknowledges explicit close");
-    assert!(report.exit_observed, "{report:?}");
+    assert!(dies_and_is_reaped(pid), "{report:?}");
     assert!(monitor.file().is_none());
     let mut replacement = stubborn();
     assert!(

@@ -25,12 +25,13 @@ Omarchy was the entire audit and a re-sync was a `cp`. That plan stopped working
 upstream: by Omarchy `4.6.1` every one of these collectors imports a shared
 module, `shell/plugins/agents/collectors.py` (about 3,900 lines), from
 `$OMARCHY_PATH`, and none runs on its own any more. A plain `cp` of a current
-upstream collector would fail on a machine without Omarchy. Issue #1402
-("vendored usage collectors have drifted from Omarchy") holds the choice between
-vendoring that module too and owning the collectors outright.
+upstream collector would fail on a machine without Omarchy.
 
-Until that is settled, a fix upstream has made is ported by hand, as a marked
-edit, rather than by copying the file:
+So these four are ours now (decided 2026-12-22, for issue #1402, "vendored usage
+collectors have drifted from Omarchy"). The other choice was vendoring the shared
+module as well: 3,900 lines, most of them about seating several accounts, for
+four scripts that already run. A fix upstream has made is ported by hand, as a
+marked edit, rather than by copying the file:
 
 - **`omarchy-agent-usage-codex`** reads every bucket in the app-server's
   `rateLimitsByLimitId` rather than only `rateLimits` (a model's own allowance,
@@ -59,14 +60,15 @@ agent's own files and ask the vendor for the authoritative limits. See
 
 ## Checking for drift
 
-```
-cmp app/src/vendor/omarchy-agent-usage-claude /usr/share/omarchy/bin/omarchy-agent-usage-claude
-```
+Our files differ from upstream's for good, so comparing the two says nothing.
+[`UPSTREAM`](UPSTREAM) records instead which version of each upstream file
+somebody here last read, as a git blob, and the weekly
+`collector-drift-watch` workflow raises an issue when upstream has moved past it.
 
-A difference is now expected for every file. Read the upstream diff for fixes
-to the parts that talk to a vendor (an app-server method, an endpoint, a
-response field), port what applies, run `cargo test usage::`, and record the
-edit in the table above. The record contract is the thing to watch:
+Then read the upstream commits for fixes to the parts that talk to a vendor (an
+app-server method, an endpoint, a response field), port what applies, run
+`cargo test usage::`, record the edit in the table above, and put the new blobs
+in `UPSTREAM`. The record contract is the thing to watch:
 `crate::usage::Record::from_json` parses what these print, and a field that
 changes name upstream goes quiet here rather than loud.
 
