@@ -509,6 +509,141 @@ fn asking_from(rows: &[String]) -> usize {
     empty_claude_composer_at(rows).map_or(0, |i| i + 1)
 }
 
+/// Claude Code's input box, words in it or not: a rule of `─`, a `❯` row that
+/// is not a menu's numbered option, and the closing rule under it. The first
+/// and last rows of the lowest one on screen. Claude Code draws it only while
+/// nothing is asking the person (see [`asking_from`]), so a box is evidence
+/// that no dialog has taken its place.
+fn claude_box_at(rows: &[String]) -> Option<(usize, usize)> {
+    let rule = |r: &String| {
+        let t = r.trim();
+        t.chars().count() >= 4 && t.chars().all(|c| c == '\u{2500}')
+    };
+    let top = rows.windows(2).rposition(|w| {
+        rule(&w[0]) && w[1].starts_with('\u{276f}') && !cursor_on_an_option(&w[1])
+    })?;
+    let end = rows.iter().skip(top + 2).position(rule)?;
+    Some((top, top + 2 + end))
+}
+
+/// The row of Codex's composer: the lowest `› ` row that is not a menu's
+/// numbered option and has Codex's footer somewhere under it. Words pasted
+/// into it can push that footer down, so unlike [`has_codex_composer`] this
+/// does not count the rows between.
+fn codex_composer_at(rows: &[String]) -> Option<usize> {
+    let at = rows
+        .iter()
+        .rposition(|r| r.starts_with("\u{203a} ") && !cursor_on_an_option(r))?;
+    rows[at + 1..]
+        .iter()
+        .any(|f| {
+            let l = f.to_ascii_lowercase();
+            l.contains("gpt-") || l.contains("\u{2190} for agents") || l.contains("context left")
+        })
+        .then_some(at)
+}
+
+/// A menu's cursor sitting on one of its numbered options, `❯ 2. No` in Claude
+/// Code and `› 1. Yes, proceed` in Codex. Any number, not only the first: a
+/// person can move the cursor and walk away.
+fn cursor_on_an_option(row: &str) -> bool {
+    let t = row.trim_start();
+    let Some(rest) = t
+        .strip_prefix('\u{276f}')
+        .or_else(|| t.strip_prefix('\u{203a}'))
+    else {
+        return false;
+    };
+    let rest = rest.trim_start();
+    let digits = rest.chars().take_while(char::is_ascii_digit).count();
+    digits > 0 && rest[digits..].starts_with('.')
+}
+
+/// Is something on this screen asking the person? Read apart from the state,
+/// because [`parse_status_line`] decides working first and rest without
+/// knowing every picker, and a prompt typed on either word alone could land in
+/// a permission question (pull request 1643).
+///
+/// Every sign the readers know is counted: the questions [`is_blocked_prompt`]
+/// looks for, the pickers `screenread::row_wants_human` does, and a cursor on
+/// any numbered option. Where the agent's own input box is on screen, only
+/// what is drawn under it counts; the same words above it are the agent's
+/// prose, or another screen quoted. With no box, any sign anywhere counts.
+pub fn asks_the_person(rows: &[String]) -> bool {
+    let from = [
+        claude_box_at(rows).map(|(_, end)| end + 1),
+        empty_claude_composer_at(rows).map(|i| i + 1),
+        codex_composer_at(rows).map(|i| i + 1),
+    ]
+    .into_iter()
+    .flatten()
+    .max()
+    .unwrap_or(0);
+    rows[from..].iter().any(|r| {
+        is_blocked_prompt(&r.to_ascii_lowercase())
+            || crate::screenread::row_wants_human(r)
+            || cursor_on_an_option(r)
+    })
+}
+
+/// Does this screen show, beyond doubt, a turn that is running NOW? For the one
+/// caller that types into a running turn, a steer. [`rows_say_working`] is
+/// looser on purpose: it takes any row anywhere that reads like a status line,
+/// which an old row, or one quoted in the agent's prose, also does.
+///
+/// Three things must hold together, and a screen that shows less is not proof:
+/// nothing is asking; the agent's own input box is up; and the running turn is
+/// said where the program says it. For Claude Code that is `esc to interrupt`
+/// in the footer under the box, or the spinner line above it with nothing newer
+/// between (layout read off a live pane, 2026-12-21). For Codex it is the
+/// `• Working (` row, the last thing above its composer.
+pub fn turn_is_running(rows: &[String]) -> bool {
+    if asks_the_person(rows) {
+        return false;
+    }
+    // What the program last drew at the left edge above its box. Its tips,
+    // to-do rows and tool results are indented; a new message, a finished
+    // turn's line and a person's words are not.
+    let last_above = |top: usize| {
+        rows[..top]
+            .iter()
+            .rev()
+            .find(|r| r.starts_with(|c: char| !c.is_whitespace()))
+    };
+    if let Some((top, end)) = claude_box_at(rows) {
+        return rows[end + 1..]
+            .iter()
+            .any(|r| r.to_ascii_lowercase().contains("esc to interrupt"))
+            || last_above(top).is_some_and(|r| is_running_spinner(r));
+    }
+    codex_composer_at(rows)
+        .and_then(last_above)
+        .is_some_and(|r| crate::screenread::codex_working_row(r))
+}
+
+/// The spinner line of a turn in flight, at the left edge: a frame, one word
+/// ending in `…`, then a bracket with an elapsed time in any of its fields. The
+/// clock is not always first: `✢ Skedaddling… (running PostToolUse hooks… 2/3 ·
+/// 1m 40s · ↓ 8.6k tokens)`, off a live pane on 2026-12-21.
+fn is_running_spinner(row: &str) -> bool {
+    let mut chars = row.chars();
+    if !chars.next().is_some_and(|c| SPINNER_FRAMES.contains(&c)) {
+        return false;
+    }
+    let rest = chars.as_str().trim_start();
+    let word: String = rest.chars().take_while(|c| c.is_alphabetic()).collect();
+    let Some(inner) = rest[word.len()..]
+        .strip_prefix('\u{2026}')
+        .and_then(|r| r.trim_start().strip_prefix('('))
+    else {
+        return false;
+    };
+    word.chars().count() >= 3
+        && inner
+            .split('\u{b7}')
+            .any(|f| is_time(&f.to_ascii_lowercase()))
+}
+
 fn is_blocked_prompt(l: &str) -> bool {
     const NEEDLES: [&str; 8] = [
         "do you want to proceed",

@@ -374,6 +374,7 @@ impl Workspace {
                 brief_len,
                 brief_sha256: entry.question_sha256.clone(),
                 now_ms: now,
+                steer: false,
             },
             &self.prompt_key_path,
         );

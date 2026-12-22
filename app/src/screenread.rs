@@ -386,7 +386,11 @@ pub fn row_is_working(text: &str) -> bool {
         let after = &rest[open + 1..];
         let close = after.find(')').unwrap_or(after.len());
         let group = &after[..close];
-        if group.contains("tokens") && has_elapsed(group) {
+        // `⎿  Done (15 tool uses · 72.1k tokens · 1m 20s)` is a subagent that
+        // has finished. It stays on screen, and read as a turn it hid whatever
+        // came up under it, a permission prompt included (pull request 1643).
+        let finished = rest[..open].trim_end().ends_with("done");
+        if !finished && group.contains("tokens") && has_elapsed(group) {
             return true;
         }
         rest = &after[close.min(after.len())..];
@@ -413,7 +417,7 @@ pub fn row_is_working(text: &str) -> bool {
 /// `• Working (12s` and longer: a bullet, a word ending in "ing", then a bracket
 /// opening on an elapsed time. History rows (`• Ran cargo test`, `• Explored`)
 /// carry no such bracket, so they never match.
-fn codex_working_row(text: &str) -> bool {
+pub(crate) fn codex_working_row(text: &str) -> bool {
     let Some(rest) = text.trim_start().strip_prefix('\u{2022}') else {
         return false;
     };
@@ -1573,6 +1577,11 @@ mod tests {
         ));
         // A bracket with tokens but no duration: a caption, not a spinner.
         assert!(!row_is_working("Prompt cache (main): 12k tokens"));
+        // A finished subagent has the time, the tokens and the bracket, and
+        // its row stays on screen under whatever comes next.
+        assert!(!row_is_working(
+            "  ⎿  Done (15 tool uses · 72.1k tokens · 1m 20s)"
+        ));
         // And a bracket with a duration but no tokens.
         assert!(!row_is_working("finished (49s)"));
         assert!(!row_is_working(""));

@@ -1586,6 +1586,9 @@ pub struct PromptRequest {
     pub target: u32,
     pub brief: String,
     pub key: Option<String>,
+    /// Typed into the worker's running turn rather than after it
+    /// (`prompt::Sent::steer`).
+    pub steer: bool,
 }
 
 /// What an agent wants of the window's asks and prompts: to ask, to read back
@@ -2343,7 +2346,7 @@ fn tool_defs() -> Value {
         },
         {
             "name": "prompt_agent",
-            "description": "Prompt another agent pane: your words typed into its own conversation as its next turn, the way its person would type them, so it works on them with everything it already knows. This is how a coordinating agent hands work to another agent in the same window. Only along a line a person drew from your seat at prompt in the Threshing Floor; an ask line, a bypass, a read-only pane and an off-limits pane are refused by name. The words go in only when the worker is at rest at its own prompt: a working worker is waited for (up to ten minutes; time it spends on another sender's prompt ahead of yours is not counted, but a prompt ahead that is itself still waiting spends your ten minutes too), a resting or asleep one is woken, and a pane whose person is typing or which shows a permission prompt or a dialog is never typed into. A header line names you as the sender. A key names one assignment, not a whole project: reuse it if the tool response was lost to read the original assignment without sending another turn. A failed attempt needs a new key to try again; inspect the worker first if text may have been pasted or sent. Choose a new key for each deliberate follow-up. Returns at once with a prompt_id; follow it with prompt_status. One prompt at a time from you to each pane. Only the length and fingerprint of your words are recorded. Slow is expected: the window waits for a settled worker and a quiet pane, and the work runs while its person is away. Write the prompt as a work order: what to make, how you will judge it done, what is not known yet, and where the work it builds on lives. Check the reply against that and prompt again if it falls short; after two or three tries on the same piece without it coming right, stop and hand it to your person.",
+            "description": "Prompt another agent pane: your words typed into its own conversation as its next turn, the way its person would type them, so it works on them with everything it already knows. This is how a coordinating agent hands work to another agent in the same window. Only along a line a person drew from your seat at prompt in the Threshing Floor; an ask line, a bypass, a read-only pane and an off-limits pane are refused by name. The words go in only when the worker is at rest at its own prompt: a working worker is waited for (up to ten minutes; time it spends on another sender's prompt ahead of yours is not counted, but a prompt ahead that is itself still waiting spends your ten minutes too), a resting or asleep one is woken, and a pane whose person is typing or which shows a permission prompt or a dialog is never typed into. With steer, a working worker is typed into at once, and takes your words at its next tool call, the way its person steers it. A header line names you as the sender. A key names one assignment, not a whole project: reuse it if the tool response was lost to read the original assignment without sending another turn. A failed attempt needs a new key to try again; inspect the worker first if text may have been pasted or sent. Choose a new key for each deliberate follow-up. Returns at once with a prompt_id; follow it with prompt_status. One prompt at a time from you to each pane, except that one steer may go beside it. Only the length and fingerprint of your words are recorded. Slow is expected: the window waits for a settled worker and a quiet pane, and the work runs while its person is away. Write the prompt as a work order: what to make, how you will judge it done, what is not known yet, and where the work it builds on lives. Check the reply against that and prompt again if it falls short; after two or three tries on the same piece without it coming right, stop and hand it to your person.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -2351,7 +2354,8 @@ fn tool_defs() -> Value {
                     "pid": { "type": "integer", "description": "The pane to prompt, from list_panes. A location: it changes when the agent sleeps and wakes. Give agent or pid, not both." },
     "machine": { "type": "string", "description": "For an agent on ANOTHER machine: that machine's name, as list_panes prints it under `On other machines`. Then `agent` is the far agent's own word from that listing (it starts with conv: or seat:). The prompt travels to that machine's Terminal Delight, which types it there only if its person lets this machine prompt. Omit for an agent in this window." },
                     "prompt": { "type": "string", "description": "What you want the agent to do, up to 32,000 characters. Every control character but newline and tab is removed; the window presses Enter." },
-                    "key": { "type": "string", "description": "Your own name for this one assignment, up to 64 characters. Reuse the same key to recover a lost response: it reports the original attempt and never types a second turn, even if that attempt failed. For a deliberate retry after failure or new work, choose a new key. Inspect the worker first if the attempt may have been pasted or sent." }
+                    "key": { "type": "string", "description": "Your own name for this one assignment, up to 64 characters. Reuse the same key to recover a lost response: it reports the original attempt and never types a second turn, even if that attempt failed. For a deliberate retry after failure or new work, choose a new key. Inspect the worker first if the attempt may have been pasted or sent." },
+                    "steer": { "type": "boolean", "description": "Urgent: type it into the worker's running turn instead of waiting for the turn to end. The worker takes it at its next tool call, as when its person types into a busy agent. Every other rule holds: never over its person, a picker, a permission prompt, a dialog or an error. Taken beside your own open prompt to that pane; one untyped steer at a time. Agents in this window only. Default false." }
                 },
                 "required": ["prompt"],
                 "additionalProperties": false
@@ -3724,7 +3728,18 @@ where
     if !snap.config.enabled {
         return tool_err("mcp_disabled", "MCP exposure is disabled.");
     }
+    let steer = match args.get("steer") {
+        None | Some(Value::Null) => false,
+        Some(Value::Bool(b)) => *b,
+        Some(_) => return tool_err("invalid_arguments", "`steer` is true or false."),
+    };
     if let Some(far) = far_target(args, "prompt_agent") {
+        if steer {
+            return tool_err(
+                "invalid_arguments",
+                "`steer` reaches agents in this window only. A prompt to another machine waits for its worker to come to rest.",
+            );
+        }
         let (machine, to) = match far {
             Ok(t) => t,
             Err(why) => return tool_err("target_unavailable", &why),
@@ -3789,6 +3804,7 @@ where
         target,
         brief: brief.to_string(),
         key,
+        steer,
     })) {
         AskReply::Prompt(status) => prompt_said(&status),
         AskReply::Refused(refusal) => prompt_refused(&refusal),
@@ -7233,6 +7249,54 @@ mod tests {
         assert!(text_of(&out).contains("(no_such_ask)"), "{}", text_of(&out));
         let out = run(line("ask_answer", json!({})));
         assert_eq!(out["isError"], true, "an ask id is required");
+    }
+
+    /// `steer` reaches the window as asked, and only a boolean for this
+    /// window's own agents is taken.
+    #[test]
+    fn prompt_agent_hands_the_window_a_steer_and_refuses_one_it_cannot_carry() {
+        use crate::prompt::{PromptStage, PromptStatus};
+        use crate::threshing_floor::AskId;
+        let s = asking_snap();
+        let calls = std::cell::RefCell::new(Vec::new());
+        let window = |call: &AskCall| -> AskReply {
+            calls.borrow_mut().push(call.clone());
+            AskReply::Prompt(PromptStatus {
+                prompt_id: AskId(5),
+                key: None,
+                pid: 200,
+                age_ms: 0,
+                stage: PromptStage::Waiting {
+                    worker: "working".into(),
+                },
+            })
+        };
+        let run = |args: Value| {
+            let l = json!({"id": 1, "method": "tools/call", "params": {"name": "prompt_agent", "arguments": args}})
+                .to_string();
+            resp(
+                &handle_line_asking(&l, &s, no_tail, no_apply, no_search, no_open, window).unwrap(),
+            )["result"]
+                .clone()
+        };
+        let out = run(json!({"pid": 200, "prompt": "stop and do X", "steer": true}));
+        assert_ne!(out["isError"], true, "{out}");
+        let out = run(json!({"pid": 200, "prompt": "later"}));
+        assert_ne!(out["isError"], true, "{out}");
+        assert!(
+            matches!(&calls.borrow()[..], [AskCall::Prompt(a), AskCall::Prompt(b)]
+                if a.steer && a.brief == "stop and do X" && !b.steer),
+            "{:?}",
+            calls.borrow()
+        );
+        // Not a boolean, or bound for another machine: refused before the
+        // window hears of it.
+        let out = run(json!({"pid": 200, "prompt": "x", "steer": "yes"}));
+        assert_eq!(out["isError"], true, "{out}");
+        let out = run(json!({"machine": "far", "agent": "conv:1", "prompt": "x", "steer": true}));
+        assert_eq!(out["isError"], true, "{out}");
+        assert!(out.to_string().contains("this window only"), "{out}");
+        assert_eq!(calls.borrow().len(), 2);
     }
 
     /// `prompt_agent` hands the window the verified caller, the pid, the
