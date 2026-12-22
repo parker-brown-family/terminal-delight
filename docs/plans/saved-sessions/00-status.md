@@ -20,3 +20,4 @@ Turned out to be: 5/10 was right. The review found five real holes, all in the s
 - A session shown in another window is listed without a button.
 - The launch strip is filed as issue 1637 for Parker to choose among drawn variants.
 - Opening re-checks the session off the UI thread just before starting the window; a small race remains between that check and the new window attaching, the same one two people launching at once already have.
+- The session list stops at 250 pixels and scrolls inside its own box, as the far floor's machine list does, so 75 saved sessions leave the Environments page unscrolled and every one is still reachable. The alternative, the newest few and "and N more", would have put old sessions out of reach again, which is what issue 196 is about.
