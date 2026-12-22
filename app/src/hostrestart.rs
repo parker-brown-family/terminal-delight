@@ -135,7 +135,8 @@ pub(crate) fn what_ends(key: &str, panes: Option<usize>, inside: bool) -> String
     let mut said = format!(
         "Restarting the session host for '{key}' ends {terminals}: their scrollback and the \
          programs running in them. The host saves the session first, so the next window brings \
-         the tabs back and resumes each agent from its saved line."
+         the tabs back and resumes each agent from its saved line. An agent that was asleep \
+         stays asleep."
     );
     if inside {
         said.push_str(" This terminal is in that session, so it ends too.");

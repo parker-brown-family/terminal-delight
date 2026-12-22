@@ -16,6 +16,11 @@ reaches 1.0. Until then, `0.x` minor bumps may include breaking changes.
 
 ### Agents
 
+- **Restarting the session host leaves sleeping agents asleep.** A new host
+  started every agent in the session, the sleeping ones too, and forgot which
+  tabs you had pinned awake. Each sleeper now comes back asleep on its own tab,
+  and a key in it wakes it as before. A sleeper whose wake script is gone is
+  started from its saved line, since nothing else could bring it back (#1653).
 - **An agent is told when a line from it no longer leads to anyone.** When a
   worker's pane closed, the agent that could prompt it was told nothing, and
   found out only when it next went to hand over work. Its next few answers from
