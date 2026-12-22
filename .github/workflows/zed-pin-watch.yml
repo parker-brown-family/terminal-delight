@@ -28,7 +28,7 @@ jobs:
       THRESHOLD_WEEKS: 16
       ISSUE_TITLE: "zed pin drift: scheduled bump is due"
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Measure drift
         id: drift

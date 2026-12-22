@@ -9,8 +9,13 @@ name: Nightly AppImage
 #
 # Nightly at 04:41 UTC, by hand, and on a pull request that edits this file or
 # the smoke script. GitHub runs a schedule only from the default branch, so the
-# nightly run starts once this file reaches main; it builds the branch named
-# in BRANCH, not main.
+# copy of this file on main is the one that runs each night; it builds the
+# newest dev/* branch, not main.
+#
+# The branch is looked up, never written down. Until 2026-12-22 this file named
+# it, with a comment asking whoever opened the next branch to move it. Nobody
+# did, and for four weeks a green run each night was the same dev/0.5.5 commit
+# built again while nothing on dev/0.5.6 was ever started (#1605).
 
 on:
   schedule:
@@ -18,8 +23,8 @@ on:
   workflow_dispatch:
     inputs:
       ref:
-        description: Branch, tag or commit to build
-        default: dev/0.5.5
+        description: Branch, tag or commit to build (empty for the newest dev/* branch)
+        default: ""
   pull_request:
     paths:
       - .github/workflows/nightly-appimage.yml
@@ -34,9 +39,6 @@ concurrency:
 
 env:
   RUST_TOOLCHAIN: "1.99.1"
-  # The integration branch the nightly build follows. Move it when the next
-  # dev/0.5.x branch opens.
-  BRANCH: dev/0.5.5
 
 jobs:
   smoke:
@@ -45,9 +47,24 @@ jobs:
     runs-on: ubuntu-22.04
     timeout-minutes: 60
     steps:
+      # The same rule ci.yml's dev-build job publishes by. No dev branch means
+      # the work is on main.
+      - name: Find what to build
+        id: what
+        env:
+          ASKED: ${{ github.event_name == 'pull_request' && github.sha || inputs.ref }}
+        run: |
+          set -euo pipefail
+          ref=$ASKED
+          if [ -z "$ref" ]; then
+            heads=$(git ls-remote --heads "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" 'refs/heads/dev/*')
+            ref=$(sed 's|.*refs/heads/||' <<<"$heads" | sort -V | tail -1)
+          fi
+          echo "ref=${ref:-main}" | tee -a "$GITHUB_OUTPUT"
+
       - uses: actions/checkout@v5
         with:
-          ref: ${{ github.event_name == 'pull_request' && github.sha || inputs.ref || env.BRANCH }}
+          ref: ${{ steps.what.outputs.ref }}
 
       - name: Install build, display and Vulkan dependencies
         run: |
@@ -80,16 +97,18 @@ jobs:
         run: ./scripts/build-appimage.sh
 
       - name: Start it on Xvfb and use it
+        env:
+          REF: ${{ steps.what.outputs.ref }}
         run: |
           bash scripts/appimage-smoke.sh dist/terminal-delight-x86_64.AppImage "$RUNNER_TEMP/smoke" | tee smoke.txt
           {
-            echo "### AppImage smoke, $(git rev-parse --short HEAD)"
+            echo "### AppImage smoke, $REF at $(git rev-parse --short HEAD)"
             echo '```'
             cat smoke.txt
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: appimage-smoke
