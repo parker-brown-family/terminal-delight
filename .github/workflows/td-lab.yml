@@ -138,7 +138,7 @@ jobs:
           done
           ls -la ../lab-bin
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: env.READ_CACHE_ONLY != 'true'
         with:
           name: lab-bin
@@ -170,7 +170,7 @@ jobs:
       # No packages to install: the test binary links only libc and libstdc++
       # (gpui opens its display libraries at run time, and the lab never draws).
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: lab-bin
           path: lab-bin
@@ -204,7 +204,7 @@ jobs:
 
       # Summaries always; reproducers only exist when something failed. The
       # run itself caps reproducers at 10 MB.
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: lab-shard-${{ matrix.shard }}

@@ -289,7 +289,7 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v5
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v6
         with:
           node-version: 22
       - name: Syntax check ES modules
@@ -324,7 +324,7 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v5
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: 21
@@ -534,7 +534,7 @@ jobs:
             bash "$e2e/scripts/tests/uninstall-e2e.sh" --account-home "$e2e/terminal-delight"
 
       - name: Upload AppImage (run artifact)
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: terminal-delight-x86_64.AppImage
           path: |
@@ -578,7 +578,7 @@ jobs:
         id: meta
         run: bash scripts/release-meta.sh "$GITHUB_REF_NAME" | tee -a "$GITHUB_OUTPUT"
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: terminal-delight-x86_64.AppImage
           path: dist
@@ -597,7 +597,7 @@ jobs:
           } >> release-body.md
 
       - name: Create the release
-        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
+        uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5 # v3.0.6
         with:
           name: Terminal Delight ${{ steps.meta.outputs.version }}
           body_path: ${{ steps.meta.outputs.body_path }}
@@ -656,7 +656,7 @@ jobs:
             echo "::notice::$GITHUB_REF_NAME is not the newest dev branch ($newest); the dev build is not replaced"
           fi
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         if: steps.newest.outputs.publish == 'true'
         with:
           name: terminal-delight-x86_64.AppImage

@@ -1,14 +1,20 @@
-# collector-drift-watch — weekly drift report for the vendored usage collectors.
+# collector-drift-watch — weekly check that somebody has read upstream's usage
+# collectors since they last changed.
 #
-# The three files in app/src/vendor/ are byte-identical copies of Omarchy's
-# agent usage collectors, and that policy is only as good as somebody running
-# the `cmp`. Nobody was: a renamed `codex` flag left the Codex bars blank for
-# weeks while upstream had already shipped the fix (see the re-sync commit that
-# added this file). This asks the question on a timer instead.
+# The collectors in app/src/vendor/ began as copies of Omarchy's. They are ours
+# now: from 4.6.1 upstream's import a module that ships with Omarchy, so a copy
+# of one no longer runs on a machine without it, and every file differs for
+# good (app/src/vendor/README.md). What still matters is upstream finding out
+# first that a vendor changed something: a renamed `codex` flag once left the
+# Codex bars blank here for weeks after Omarchy had shipped the fix.
 #
-# Never fails the build — like zed-pin-watch, this is a smoke detector. A
-# divergence is often legitimate for a while; what is not legitimate is nobody
-# knowing about it.
+# So this compares upstream today with the upstream somebody last read, which
+# app/src/vendor/UPSTREAM records as one git blob per file. It used to compare
+# upstream with our copies, and from 4.6.1 on that said "differs" every week
+# whatever upstream did (#1402), which is an alarm that cannot be cleared.
+#
+# Never fails the build: like zed-pin-watch, this is a smoke detector. Being
+# behind is often fine for a while; nobody knowing about it is not.
 name: collector-drift-watch
 
 on:
@@ -28,52 +34,73 @@ jobs:
       UPSTREAM: basecamp/omarchy
       ISSUE_TITLE: "vendored usage collectors have drifted from Omarchy"
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
-      - name: Compare each collector with upstream
+      # A scheduled run checks out main, and a reading is recorded on the
+      # newest dev/* branch first (as in brief-fixtures-drift-watch).
+      - name: Use the newest integration branch
+        run: |
+          set -euo pipefail
+          branch=$(git ls-remote --heads origin 'refs/heads/dev/*' | sed 's|.*refs/heads/||' | sort -V | tail -1)
+          git fetch -q origin "${branch:-main}"
+          git checkout -q FETCH_HEAD
+
+      - name: Compare upstream with what was last read
         id: cmp
         run: |
           set -euo pipefail
           branch=$(gh api "repos/$UPSTREAM" --jq '.default_branch')
-          drifted=()
+          moved=""
           rows=""
-          for agent in claude codex fireworks; do
-            ours="app/src/vendor/omarchy-agent-usage-$agent"
-            theirs="$RUNNER_TEMP/$agent.upstream"
-            gh api "repos/$UPSTREAM/contents/bin/omarchy-agent-usage-$agent?ref=$branch" \
-              --jq '.content' | base64 -d >"$theirs"
-            if cmp -s "$ours" "$theirs"; then
-              rows="$rows| \`$agent\` | identical |"$'\n'
+          while read -r seen path; do
+            case "$seen" in ''|'#'*) continue ;; esac
+            now=$(gh api "repos/$UPSTREAM/contents/$path?ref=$branch" --jq '.sha') || now=missing
+            if [ "$now" = "$seen" ]; then
+              rows="$rows| \`$path\` | read |"$'\n'
             else
-              drifted+=("$agent")
-              n=$(diff -u "$ours" "$theirs" | grep -c '^[-+][^-+]' || true)
-              rows="$rows| \`$agent\` | **differs** ($n changed lines) |"$'\n'
+              rows="$rows| \`$path\` | **changed since** (\`${seen:0:9}\` to \`${now:0:9}\`) |"$'\n'
+              moved="$moved- [\`$path\`](https://github.com/$UPSTREAM/commits/$branch/$path): \`${seen:0:9}\` to \`${now:0:9}\`"$'\n'
             fi
-          done
+          done <app/src/vendor/UPSTREAM
+          [ -n "$rows" ] || { echo "::error::app/src/vendor/UPSTREAM names no file"; exit 1; }
+          printf '%s' "$moved" >"$RUNNER_TEMP/moved.md"
+          echo "moved=${moved:+yes}" >>"$GITHUB_OUTPUT"
           {
-            echo "drifted=${drifted[*]:-}"
-            echo "branch=$branch"
-          } >>"$GITHUB_OUTPUT"
-          {
-            echo "## vendored collector drift"
+            echo "## Omarchy's usage collectors, $UPSTREAM@$branch"
             echo ""
-            echo "| Collector | Against $UPSTREAM@$branch |"
+            echo "| File | Since somebody last read it |"
             echo "|---|---|"
             printf '%s' "$rows"
           } >>"$GITHUB_STEP_SUMMARY"
 
+      # One comment per change upstream, not one per week: the same blobs are
+      # not reported twice.
       - name: Raise (or refresh) the drift issue
-        if: ${{ steps.cmp.outputs.drifted != '' }}
+        if: ${{ steps.cmp.outputs.moved != '' }}
         run: |
           set -euo pipefail
-          body="These vendored collectors differ from \`$UPSTREAM@${{ steps.cmp.outputs.branch }}\`: **${{ steps.cmp.outputs.drifted }}**.
+          body="Omarchy's usage collectors have changed since somebody here last read them:
 
-          Re-syncing is a \`cp\` — see \`app/src/vendor/README.md\`. Read the upstream diff first: these scripts shell out to each agent's own binary, so an upstream change is often a vendor CLI change that is already failing silently here, which is exactly how the Codex bars went blank.
+          $(cat "$RUNNER_TEMP/moved.md")
 
-          Then \`cargo test usage::\` and record in the README which version each file came from."
+          Read the commits for changes to what is asked of a vendor (a flag, an endpoint, a response field): that is usually a CLI change already failing quietly here, which is how the Codex bars once went blank. Port what applies by hand into \`app/src/vendor/\`; a \`cp\` no longer works, and \`app/src/vendor/README.md\` says why. Then run \`cargo test usage::\` and put the new blobs in \`app/src/vendor/UPSTREAM\`, which is what closes this."
+          existing=$(gh issue list --state open --search "in:title \"$ISSUE_TITLE\"" --json number --jq '.[0].number // empty')
+          if [ -z "$existing" ]; then
+            gh issue create --title "$ISSUE_TITLE" --label follow-up --body "$body"
+          else
+            gh issue view "$existing" --json body,comments --jq '.body, .comments[].body' >"$RUNNER_TEMP/said.md"
+            if grep -vxFf "$RUNNER_TEMP/said.md" "$RUNNER_TEMP/moved.md"; then
+              gh issue comment "$existing" --body "$body"
+            else
+              echo "#$existing already says all of it"
+            fi
+          fi
+
+      - name: Close the drift issue once upstream has been read
+        if: ${{ steps.cmp.outputs.moved == '' }}
+        run: |
+          set -euo pipefail
           existing=$(gh issue list --state open --search "in:title \"$ISSUE_TITLE\"" --json number --jq '.[0].number // empty')
           if [ -n "$existing" ]; then
-            gh issue comment "$existing" --body "$body"
-          else
-            gh issue create --title "$ISSUE_TITLE" --label follow-up --body "$body"
+            gh issue close "$existing" --comment "Upstream's collectors are the ones \`app/src/vendor/UPSTREAM\` says were last read. Closed by collector-drift-watch."
           fi

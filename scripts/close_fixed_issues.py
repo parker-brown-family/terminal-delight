@@ -23,15 +23,29 @@ KEYWORDS = re.compile(
     r"(?<![\w/])(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\s*:?\s+#(\d+)\b",
     re.IGNORECASE,
 )
+# The title written after a number, in brackets (which may hold a bracketed
+# aside of their own) or in quotes.
+TITLE = r"(?:\s*(?:\((?:[^()]|\([^()]*\))*\)|\"[^\"]*\"))?"
+# "Fixes #1 (title), #2 (title) and #3 (title)" fixes all three. GitHub's own
+# rule wants the keyword again before each number, and pull requests here do
+# not write it: #1595's fix also named #1379 and #1534, and both stayed open.
+# A number joined on counts only when the list ends or goes on after it, so
+# "Fixes #1, #2 is still open" fixes one.
+NEXT = re.compile(
+    TITLE + r"\s*(?:,\s*and|,|and|&)\s+#(\d+)\b(?=" + TITLE + r"\s*(?:[,.;:)]|and\b|&|\n|$))",
+    re.IGNORECASE,
+)
 
 
 def fixed_numbers(body):
     """The issue numbers a pull request body says it fixes, in order, once each."""
     seen = []
     for match in KEYWORDS.finditer(body or ""):
-        n = int(match.group(1))
-        if n not in seen:
-            seen.append(n)
+        while match:
+            n = int(match.group(1))
+            if n not in seen:
+                seen.append(n)
+            match = NEXT.match(body, match.end())
     return seen
 
 
