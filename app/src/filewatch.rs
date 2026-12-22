@@ -147,7 +147,8 @@ mod tests {
     }
 
     /// The names on every event waiting in the queue, which this empties. An
-    /// event about a watched directory itself carries none, and reads as "".
+    /// event about a watched file or directory itself carries none, and reads
+    /// as "".
     fn queued(watch: &Watch) -> Vec<OsString> {
         let mut buf = [MaybeUninit::uninit(); 8192];
         let mut reader = Reader::new(watch.fd.get_ref(), &mut buf);
@@ -174,15 +175,13 @@ mod tests {
         std::fs::write(root.join("other-window"), "noise").unwrap();
         // What arrived, not whether anything did: a process another test starts
         // can hold skin.toml open for writing until it execs, and its close
-        // then lands after the watch began (#1625). The create and the write of
-        // `other-window` are queued before `write` returns if they are at all.
-        assert_eq!(
-            queued(&watch)
-                .iter()
-                .filter(|name| *name != "skin.toml")
-                .collect::<Vec<_>>(),
-            Vec::<&OsString>::new(),
-            "ancestor delivered an unrelated child event"
+        // then lands after the watch began, once by name from the folder and
+        // once without from the file itself (#1625). The sibling's events are
+        // queued before `write` returns if they are at all.
+        let arrived = queued(&watch);
+        assert!(
+            !arrived.iter().any(|name| name == "other-window"),
+            "ancestor delivered an unrelated child event: {arrived:?}"
         );
         std::fs::rename(&child, root.join("retired")).unwrap();
         assert!(watch.changed().now_or_never().unwrap().is_ok());
