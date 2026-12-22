@@ -5045,6 +5045,11 @@ struct Workspace {
     /// The Threshing Floor's lines: which seat may reach which. Changed only by a
     /// person, in the Threshing Floor or by a Yes on the rail.
     chart: threshing_floor::Chart,
+    /// Which lines have lost their far pane, and when this window first saw it
+    /// (#1503), so an agent is told on its next few answers, not when it next
+    /// reaches for the worker. Never saved: a restart reads every lost line as
+    /// old.
+    floor_lost: threshing_floor::LostLines,
     floor_orgs: threshing_floor::Orgs,
     floor_org: Option<threshing_floor::OrgId>,
     floor_org_edit: Option<(Option<threshing_floor::OrgId>, EditBuffer)>,
@@ -7157,6 +7162,7 @@ impl Workspace {
             osd_groups: Vec::new(),
             mcp: saved.mcp.clone().unwrap_or_default(),
             chart: threshing_floor::Chart::from_saved(saved.lines.clone(), saved.org_lines.clone()),
+            floor_lost: threshing_floor::LostLines::default(),
             floor_orgs: threshing_floor::Orgs::default(),
             floor_org: None,
             floor_org_edit: None,
@@ -7525,6 +7531,9 @@ impl Workspace {
                 tab.root.leaves(&mut leaves);
                 seats.extend(leaves.into_iter().filter_map(|p| p.read(cx).seat));
             }
+            // Every line already lost as the window opens is old news.
+            let held = seats.iter().copied().collect();
+            ws.floor_lost = threshing_floor::LostLines::at_start(&ws.chart, &held);
             seats.extend(ws.chart.saved().iter().flat_map(|l| [l.from, l.to]));
             ws.floor_orgs = threshing_floor::Orgs::restore(saved.floor_orgs.clone(), &seats);
             ws.floor_org = saved
@@ -9844,6 +9853,24 @@ impl Workspace {
 
     fn mcp_snapshot(&self, cx: &App) -> Vec<mcp::PaneInfo> {
         self.mcp_panes(cx, true, false)
+    }
+
+    /// The seats the window's panes hold now, every tab included.
+    fn held_seats(&self, cx: &App) -> std::collections::BTreeSet<threshing_floor::SeatId> {
+        let mut leaves = vec![];
+        for tab in &self.tabs {
+            tab.root.leaves(&mut leaves);
+        }
+        leaves.into_iter().filter_map(|p| p.read(cx).seat).collect()
+    }
+
+    /// The window's record of lost lines (#1503), brought up to the chart and
+    /// panes as they are now, for one MCP request.
+    pub(crate) fn floor_lost_lines(&mut self, cx: &App) -> threshing_floor::LostLines {
+        let held = self.held_seats(cx);
+        self.floor_lost
+            .refresh(&self.chart, &held, prompt::now_ms());
+        self.floor_lost.clone()
     }
 
     fn mcp_panes(&self, cx: &App, runtime: bool, filter_facts: bool) -> Vec<mcp::PaneInfo> {

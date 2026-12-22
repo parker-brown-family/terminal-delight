@@ -16,6 +16,10 @@ reaches 1.0. Until then, `0.x` minor bumps may include breaking changes.
 
 ### Agents
 
+- **An agent is told when a line from it no longer leads to anyone.** When a
+  worker's pane closed, the agent that could prompt it was told nothing, and
+  found out only when it next went to hand over work. Its next few answers from
+  Terminal Delight now say so, and `floor_position` lists the lost lines.
 - **An orchestrator can close the team it started.** With High trust agentic on,
   the agent that started a team can call `close_team` to close its agents that
   are at rest: idle at their prompt, asleep, or back at their shell. Each goes to

@@ -502,6 +502,15 @@ goes back), and how to hand work out (a work order with how it will be judged
 done, prompt again when a reply falls short, and stop and tell the person after
 two or three tries).
 
+A line stays drawn when the pane at its far end closes, and then reaches nothing.
+`floor_position` lists such lines under `lines_lost` *(0.5.6 dev)*: the seat, the
+rung, and `noticed_ms`, when the window first saw the loss, or `null` if the pane
+had gone before the window started. When a line is lost while the window runs, the
+next three answers to the agent it runs from, whatever the tool, also carry a
+one-line note and `lines_lost_lately`. No other agent is told. A pane its person
+put off-limits is not listed here: it is still in the window, and off-limits
+hides it.
+
 **What it does not stop.** An agent with a shell runs as you. It can edit TD's
 state file, or put keystrokes into the window through the compositor. This is the
 front door: the one TD offers, labels and answers, so that an agent which behaves
