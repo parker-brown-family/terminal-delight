@@ -87,7 +87,22 @@ pub(crate) struct FarFloor {
     pub(crate) opening: Option<(String, Instant)>,
     /// The local seat whose far lines the section edits.
     pub(crate) from: Option<threshing_floor::SeatId>,
+    /// This machine's other sessions and when they were listed (issue 196).
+    /// `None` until the first listing arrives: not yet known, not none.
+    pub(crate) local: Option<(Instant, Vec<instance::OtherSession>)>,
+    pub(crate) local_asking: bool,
+    /// The session a window was just asked to open on, and when.
+    pub(crate) local_opening: Option<(String, Instant)>,
+    /// What lists them. `None` is [`instance::other_sessions`], and in a test
+    /// build an empty list: a test that wants sessions puts its own lister
+    /// here, and no test can read the machine's real ones by forgetting to.
+    pub(crate) local_lister: Option<fn() -> Vec<instance::OtherSession>>,
 }
+
+/// The tallest the list of this machine's other sessions gets in Settings
+/// before it scrolls inside its own box: about four sessions, the last one cut
+/// so it is plain there are more.
+const LOCAL_LIST_H: f32 = 250.;
 
 /// How long a machine's answer is good for while the Floor is open on it.
 const CENSUS_OPEN_SECS: u64 = 8;
@@ -888,6 +903,13 @@ impl Workspace {
             for p in probed {
                 p.await;
             }
+            // This machine's own sessions, kept fresh while the page shows them.
+            if this
+                .update(cx, |ws: &mut Workspace, cx| ws.local_look(cx))
+                .is_err()
+            {
+                break;
+            }
             for s in statuses_in {
                 s.await;
             }
@@ -1577,6 +1599,237 @@ impl Workspace {
         cx.notify();
     }
 
+    /// Whether this machine's other sessions should be listed again: the page
+    /// is open, nobody is listing them now, and the last list is stale.
+    pub(crate) fn local_sessions_due(&mut self) -> bool {
+        let stale = self
+            .far_floor
+            .local
+            .as_ref()
+            .is_none_or(|(at, _)| at.elapsed().as_secs() >= PROBE_SECS);
+        if !self.far_machines_page_open() || self.far_floor.local_asking || !stale {
+            return false;
+        }
+        self.far_floor.local_asking = true;
+        true
+    }
+
+    /// List this machine's other sessions again if they are due, off the
+    /// window's thread: each running host is asked who it is, and a slow one
+    /// takes a while. Called when Settings lands on the page, in any window,
+    /// and from the poller while it stays open.
+    pub(crate) fn local_look(&mut self, cx: &mut Context<Self>) {
+        if !self.local_sessions_due() {
+            return;
+        }
+        let lister = self.far_floor.local_lister.unwrap_or(if cfg!(test) {
+            Vec::new
+        } else {
+            instance::other_sessions
+        });
+        cx.spawn(async move |this, cx| {
+            let list = cx.background_spawn(async move { lister() }).await;
+            this.update(cx, |ws, cx| {
+                ws.far_floor.local_asking = false;
+                ws.far_floor.local = Some((Instant::now(), list));
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// The session this window was asked to open in the last few seconds,
+    /// while the new window is still on its way.
+    fn local_opening_now(&self) -> Option<&str> {
+        self.far_floor
+            .local_opening
+            .as_ref()
+            .filter(|(_, at)| at.elapsed().as_secs() < 8)
+            .map(|(id, _)| id.as_str())
+    }
+
+    /// Open one of this machine's sessions in a window of its own, the way
+    /// `TD_SESSION=<id> terminal-delight` does from a shell (issue 196). The
+    /// new window is its own process, in its own session, so closing this
+    /// one does not take it along.
+    ///
+    /// The list a person pressed may be seconds old, so the session is asked
+    /// again just before the window starts, and a second press while it is on
+    /// its way does nothing: opening a session a window already shows would
+    /// take that window's panes.
+    fn local_open(&mut self, id: &str, cx: &mut Context<Self>) {
+        if self.local_opening_now().is_some() {
+            return;
+        }
+        let Ok(exe) = std::env::current_exe() else {
+            return;
+        };
+        self.far_floor.local_opening = Some((id.to_string(), Instant::now()));
+        let id = id.to_string();
+        cx.spawn(async move |this, cx| {
+            let started = cx
+                .background_spawn({
+                    let id = id.clone();
+                    async move {
+                        use std::os::unix::process::CommandExt;
+                        if !instance::still_openable(&id) {
+                            return false;
+                        }
+                        let mut cmd = instance::open_session_command(&exe, &id);
+                        unsafe {
+                            cmd.pre_exec(|| {
+                                libc::setsid();
+                                Ok(())
+                            });
+                        }
+                        match cmd.spawn() {
+                            Ok(_) => true,
+                            Err(err) => {
+                                eprintln!("terminal-delight: could not open session {id}: {err}");
+                                false
+                            }
+                        }
+                    }
+                })
+                .await;
+            this.update(cx, |ws, cx| {
+                if !started {
+                    ws.far_floor.local_opening = None;
+                }
+                // Listed again at once, so the row soon says what the session
+                // is doing now.
+                if let Some((at, _)) = ws.far_floor.local.as_mut() {
+                    let due = Instant::now().checked_sub(Duration::from_secs(PROBE_SECS));
+                    *at = due.unwrap_or(*at);
+                }
+                ws.local_look(cx);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// The rows under This machine for its other sessions: one that says how
+    /// many there are (or that there are none, or that they are being looked
+    /// for), then one per session, with an open button on each one nobody is
+    /// showing. The sessions sit in a box of their own that stops at
+    /// [`LOCAL_LIST_H`] and scrolls inside: a machine can hold any number of
+    /// saved sessions, and a Settings page never scrolls.
+    pub(crate) fn local_session_rows(
+        &self,
+        th: &theme::Theme,
+        sk: &skin::Skin,
+        cx: &mut Context<Self>,
+    ) -> Vec<gpui::Div> {
+        let s = self.lang.strings().far;
+        let acc = th.accent;
+        let list = self.far_floor.local.as_ref().map(|(_, l)| l);
+        let mut head = match list {
+            None => s.st_asking.to_string(),
+            Some(l) if l.is_empty() => s.st_local_none.to_string(),
+            Some(_) => s.st_local_sub.to_string(),
+        };
+        let opening = self.local_opening_now();
+        if let Some(key) = opening {
+            head.push('\n');
+            head.push_str(&s.st_local_opening.replace("{key}", key));
+        }
+        // How many there are, since the box may show only the first few.
+        let count = list
+            .filter(|l| !l.is_empty())
+            .map(|l| Self::st_value(th, sk, l.len().to_string()));
+        let mut rows = vec![Self::st_row(th, sk, s.st_local, Some(head), count)];
+        let mut sessions = Vec::new();
+        let now = std::time::SystemTime::now();
+        for (i, o) in list.into_iter().flatten().enumerate() {
+            let state = match o.state {
+                instance::SessionState::Idle => s.st_local_idle,
+                instance::SessionState::Saved => s.st_local_saved,
+                instance::SessionState::InWindow => s.st_local_window,
+                instance::SessionState::Unreachable => s.st_local_unreachable,
+            };
+            let mut facts = vec![];
+            if let Some(saved) = o.saved {
+                let age = now.duration_since(saved).ok();
+                facts.push(
+                    s.st_local_saved_ago
+                        .replace("{age}", &crate::attention::age_label_in(self.lang, age)),
+                );
+            }
+            if let Some(n) = o.panes {
+                facts.push(s.st_local_panes.replace("{n}", &n.to_string()));
+            }
+            if let Some(w) = &o.workspace {
+                facts.push(s.st_local_workspace.replace("{name}", w));
+            }
+            let sub = if facts.is_empty() {
+                state.to_string()
+            } else {
+                format!("{state}\n{}", facts.join(" \u{b7} "))
+            };
+            let open = (o.openable() && opening.is_none()).then(|| {
+                let id = o.id.clone();
+                div()
+                    .id(("local-open", i))
+                    .debug_selector(move || format!("local-open-{i}"))
+                    .flex_none()
+                    .px_2()
+                    .py_0p5()
+                    .rounded(sk.radius())
+                    .border(sk.box_border(1.))
+                    .border_color(acc)
+                    .bg(acc.alpha(0.14))
+                    .text_size(sk.text_px(9.))
+                    .text_color(th.text)
+                    .cursor_pointer()
+                    .hover(move |st| st.bg(acc.alpha(0.28)))
+                    .child(SharedString::from(format!("{} \u{2197}", s.st_local_open)))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |ws, _: &MouseDownEvent, _w, cx| {
+                            cx.stop_propagation();
+                            ws.local_open(&id, cx);
+                        }),
+                    )
+                    .into_any_element()
+                    .into()
+            });
+            let mut row = Self::st_row(
+                th,
+                sk,
+                &s.st_session.replace("{key}", &o.id),
+                Some(sub),
+                open,
+            );
+            // A row the book's filter hid leaves no gap in the box, and a box
+            // with nothing left in it is not drawn.
+            if row.style().display != Some(gpui::Display::None) {
+                sessions.push(row.flex_none());
+            }
+        }
+        if !sessions.is_empty() {
+            let rule = px(sk.m.hairline.max(1.));
+            rows.push(
+                div().child(
+                    div()
+                        .id("local-sessions")
+                        .debug_selector(|| "local-sessions".into())
+                        .max_h(px(LOCAL_LIST_H))
+                        .overflow_y_scroll()
+                        .flex()
+                        .flex_col()
+                        .children(sessions.into_iter().enumerate().map(move |(i, r)| {
+                            r.when(i > 0, |d| d.border_t(rule).border_color(sk.ink.rule))
+                        })),
+                ),
+            );
+        }
+        rows
+    }
+
     /// Set how far `host`'s agents may reach into this machine, and write it.
     fn far_set_sharing(
         &mut self,
@@ -1866,6 +2119,7 @@ impl Workspace {
                 None,
             ));
         }
+        this_rows.extend(self.local_session_rows(th, sk, cx));
         sections.push(Self::st_section(
             th,
             sk,
