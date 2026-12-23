@@ -537,12 +537,10 @@ pub struct Host {
     ///
     /// Two things in this process write the session file — a client's `save`
     /// on its own connection, and the checkpoint on the upkeep thread — and
-    /// without this they overlap. `session::write_atomic` builds its temporary
-    /// file from the destination's name, so two writers share one temp path and
-    /// the first rename takes it away from the second, which then fails with a
-    /// puzzling "no such file". Worse than the error: the shrink guard reads
-    /// what is on disk and then writes, and another write landing between those
-    /// two makes the reading it decided on stale.
+    /// without this they overlap. The shrink guard reads what is on disk and
+    /// then writes, and another write landing between those two makes the
+    /// reading it decided on stale; and `last_written` could name one write
+    /// while the disk holds another.
     ///
     /// Being the session's single writer is a claim about processes; this is
     /// what makes it true inside one.
@@ -4764,10 +4762,10 @@ resume = "claude"
     fn two_things_writing_at_once_still_leave_one_good_file() {
         // Two things in this process write the session file: a client's `save`
         // on its own connection, and the checkpoint on the upkeep thread. They
-        // overlapped, and `write_atomic` builds its temporary file from the
-        // destination's name — so both used one temp path, the first rename
-        // took it away from the second, and the second failed with a puzzling
-        // "no such file". Found by a soak, at two runs in forty.
+        // overlapped, and one failed with a puzzling "no such file". Found by a
+        // soak, at two runs in forty. The writers no longer share a temporary
+        // file, so an overlap shows as `last_written` naming one write while
+        // the disk holds another, which is asked after every round.
         let scratch = scratch("onewriter");
         let path = state_file_in(&scratch);
         let host = Host::with_shell("test", None);
@@ -4799,6 +4797,7 @@ resume = "claude"
         for n in 0..WRITERS {
             let host = host.clone();
             let gate = gate.clone();
+            let path = path.clone();
             let body = format!(
                 "active = 0\n\n[[tabs]]\nname = \"writer {n}\"\n\n[tabs.node.Leaf]\ncwd = \"/tmp\"\n"
             );
@@ -4807,6 +4806,14 @@ resume = "claude"
                 for _ in 0..8 {
                     gate.wait();
                     outcomes.push(host.save(LAYOUT_SCHEMA, &body, true));
+                    // Noted, not asserted: a panic here would leave the other
+                    // writers at the door for good.
+                    if gate.wait().is_leader()
+                        && *host.last_written.lock().expect("last written")
+                            != std::fs::read_to_string(&path).ok()
+                    {
+                        outcomes.push(Outcome::Err("last_written is not the disk".into()));
+                    }
                     gate.wait();
                     outcomes.push(host.persist_now(true));
                 }

@@ -108,19 +108,14 @@ pub fn capture(master: Option<&File>, shell_pid: u32) -> PaneRuntime {
 /// Crash-safe write: tmp file + rename, so a crash mid-write never truncates
 /// the last good state.
 ///
-/// **Atomic against a crash, not against another writer.** The temporary file
-/// is named from the destination, so two callers writing the same path at the
-/// same time share one temp path: the first rename takes it away from the
-/// second, which fails with a bare "No such file or directory" naming the
-/// destination it never got to. Serialise the callers — the read-decide-write
-/// around any guard needs it anyway, since a write landing between the reading
-/// and the decision makes the decision stale.
+/// **Two writers at once both succeed, and the last rename wins whole.** Each
+/// stages through a name of its own ([`staging_path`]). They used to share one,
+/// so the first rename took the file away from the second, which failed with a
+/// bare "No such file or directory" (#1628).
 ///
-/// Written here because the knowledge was two files away from the danger. The
-/// session host hit it with a client save and a checkpoint overlapping; it
-/// failed twice in forty suite runs and took a captured soak to name. Its lock
-/// is `Host::writing`, and `two_things_writing_at_once_still_leave_one_good_file`
-/// fails five times out of five without it.
+/// That is all it promises. A caller that reads the file, decides, and then
+/// writes still needs a lock around the three, because a write landing in
+/// between makes the decision stale: `Host::writing` is one.
 pub fn write_atomic(path: &Path, body: &str) -> io::Result<()> {
     if let Some(dir) = path.parent() {
         // 0700 dir: the state it holds (cwd history + agent session ids) is the
@@ -130,17 +125,41 @@ pub fn write_atomic(path: &Path, body: &str) -> io::Result<()> {
             .mode(0o700)
             .create(dir)?;
     }
-    let tmp = path.with_extension("toml.tmp");
-    // 0600 file for the same reason — never world-readable.
-    let mut f = std::fs::OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .mode(0o600)
-        .open(&tmp)?;
-    f.write_all(body.as_bytes())?;
-    f.sync_all()?;
-    std::fs::rename(&tmp, path)
+    let tmp = staging_path(path);
+    let written = (|| {
+        // 0600 file for the same reason — never world-readable.
+        let mut f = std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(&tmp)?;
+        f.write_all(body.as_bytes())?;
+        f.sync_all()?;
+        std::fs::rename(&tmp, path)
+    })();
+    if written.is_err() {
+        // No later write reuses this name, so nothing else would clear it.
+        let _ = std::fs::remove_file(&tmp);
+    }
+    written
+}
+
+/// Where to stage a write to `path`: beside it, so the rename stays on one
+/// filesystem, under a name no other writer uses, in this process or another.
+///
+/// It ends in `.tmp`, which is how a folder listing and the uninstall export
+/// know to leave it out.
+pub fn staging_path(path: &Path) -> PathBuf {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let mut name = path.file_name().unwrap_or_default().to_os_string();
+    name.push(format!(
+        ".{}-{}.tmp",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
+    path.with_file_name(name)
 }
 
 // ---- kernel-side plumbing ----
@@ -1476,6 +1495,47 @@ mod tests {
         write_atomic(&tmp, "second").unwrap();
         assert_eq!(std::fs::read_to_string(&tmp).unwrap(), "second");
         std::fs::remove_file(&tmp).unwrap();
+    }
+
+    #[test]
+    fn writers_of_one_path_at_once_all_succeed_and_leave_nothing_behind() {
+        let dir = std::env::temp_dir().join(format!("td-atomic-many-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("one.toml");
+        const WRITERS: usize = 8;
+        let gate = std::sync::Barrier::new(WRITERS);
+        let failed = std::sync::Mutex::new(Vec::new());
+        std::thread::scope(|scope| {
+            for n in 0..WRITERS {
+                let (gate, path, failed) = (&gate, &path, &failed);
+                scope.spawn(move || {
+                    for _ in 0..8 {
+                        gate.wait();
+                        if let Err(e) = write_atomic(path, &n.to_string().repeat(4096)) {
+                            failed.lock().unwrap().push(e.to_string());
+                        }
+                    }
+                });
+            }
+        });
+        assert_eq!(failed.into_inner().unwrap(), Vec::<String>::new());
+        let left = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(left.len(), 4096);
+        assert!(
+            left.bytes().all(|b| b == left.as_bytes()[0]),
+            "two writes mixed"
+        );
+        // A write that cannot land clears its staging file too.
+        let blocked = dir.join("folder");
+        std::fs::create_dir_all(blocked.join("full")).unwrap();
+        assert!(write_atomic(&blocked, "x").is_err());
+        let mut names: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        names.sort();
+        assert_eq!(names, ["folder", "one.toml"]);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

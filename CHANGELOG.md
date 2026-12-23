@@ -16,6 +16,10 @@ reaches 1.0. Until then, `0.x` minor bumps may include breaking changes.
 
 ### Agents
 
+- **Two windows starting at once both get their skills.** Two windows that
+  started together on a new build could collide while installing the skills
+  agents use, and the one that lost went without them until it was restarted.
+  Settings files that every window shares are saved the same safer way (#1628).
 - **Restarting the session host leaves sleeping agents asleep.** A new host
   started every agent in the session, the sleeping ones too, and forgot which
   tabs you had pinned awake. Each sleeper now comes back asleep on its own tab,
