@@ -1193,6 +1193,15 @@ fn bare_name_reading(rows: &[Vec<char>], vrow: usize, vcol: usize) -> Option<Lin
     })
 }
 
+/// What a completed cut link was read from: the rows cut around it, which of
+/// them was clicked, and the transcript's length and time.
+type CutKey = (
+    Vec<crate::cutlink::CutRow>,
+    usize,
+    u64,
+    Option<std::time::SystemTime>,
+);
+
 /// What the cell under a click links to by OSC 8, the escape a program uses
 /// to put a target behind the text it prints.
 #[derive(Debug, Clone, PartialEq)]
@@ -3409,6 +3418,12 @@ pub struct TerminalView {
     /// chip asks on every Alt-held move, and the answer reads the file's first
     /// bytes, so the same link under a still pointer is not read twice.
     doc_memo: std::cell::RefCell<Option<(String, Option<crate::docopen::DocTarget>)>>,
+    /// The transcript of the agent in this pane, once the window has bound it.
+    /// Read only to complete a link the agent cut short ([`crate::cutlink`]).
+    wb_transcript: Option<std::path::PathBuf>,
+    /// The last cut link completed, and what it came to: the pointer asks on
+    /// every move with Alt held, and the answer is a file read away.
+    cut_memo: std::cell::RefCell<Option<(CutKey, Option<String>)>>,
     /// The document this pane was opened to show, on its Document face. See
     /// [`DocFace`].
     doc: Option<DocFace>,
@@ -5171,6 +5186,7 @@ impl TerminalView {
             // record is the cross-conversation write this key exists to stop.
             // Nothing on disk is touched — the record outlives the process.
             self.wb_conv = None;
+            self.wb_transcript = None;
             // And what it handed over: the chip names the agent in this pane,
             // and the next one has handed over nothing yet. The record keeps
             // the departed conversation's list for the day it is resumed.
@@ -6060,6 +6076,8 @@ impl TerminalView {
             float: None,
             float_zones: std::rc::Rc::new(std::cell::RefCell::new(Vec::new())),
             doc_memo: std::cell::RefCell::new(None),
+            wb_transcript: None,
+            cut_memo: std::cell::RefCell::new(None),
             doc: None,
             doc_opened_by: None,
             notes_beside: (None, None),
@@ -7294,11 +7312,78 @@ impl TerminalView {
     /// What a click at `pos` opens, and the grid rows its link covers. A path
     /// is resolved against the pane's cwd; see [`pick_link`] for which of the
     /// readings of a broken link is taken.
+    ///
+    /// A link the agent cut short with `…` is answered whole, or, when nothing
+    /// says what it was, as it stands: still ending in its `…`, which
+    /// [`crate::cutlink::is_cut`] tells a caller not to open.
     fn link_span_under(&self, pos: gpui::Point<Pixels>) -> Option<(String, usize, usize)> {
         let cwd = self.runtime().cwd;
+        if let Some((cut, row)) = self.cut_link_under(pos) {
+            return Some((cut, row, row));
+        }
         pick_link(&self.link_readings_under(pos), cwd.as_deref(), |p| {
             std::path::Path::new(p).exists()
         })
+    }
+
+    /// The cut link under the pointer and the grid row it is on: the whole
+    /// link where the terminal or the agent's transcript has it, else the text
+    /// on the screen. `None` when the pointer is on no cut link, and for a
+    /// bare cut path nothing completes, which is no more a link than any other
+    /// path that is not there.
+    fn cut_link_under(&self, pos: gpui::Point<Pixels>) -> Option<(String, usize)> {
+        let (vrow, vcol, _) = self.viewport_cell(pos);
+        let vrow = self.paint_row_to_grid_row(vrow);
+        let (grid, _) = self.grid_snapshot();
+        let (rows, at) = crate::cutlink::cut_rows(&grid, vrow, vcol)?;
+        let prefix = rows[at].prefix.as_str();
+        let drawn = format!("{prefix}…");
+        // The program may have put the whole link behind the text it cut:
+        // Claude Code does for a web address.
+        let behind = {
+            let term = self.session.term.lock();
+            let line = Line(vrow as i32 - term.display_offset() as i32);
+            term.hyperlink(TermPoint::new(line, Column(vcol)))
+                .map(|l| l.uri().to_string())
+        };
+        if let Some(uri) = behind {
+            // Any other target is the hyperlink rule's, which has its own
+            // answer for text that does not match what is behind it.
+            return uri.starts_with(prefix).then_some((uri, vrow));
+        }
+        // A name can end in `…` honestly, and the disk says when one does.
+        if reveal_target(&drawn).is_some_and(|p| std::path::Path::new(&p).exists()) {
+            return None;
+        }
+        let whole = self.whole_link(&rows, at);
+        if whole.is_none() && !drawn.contains("://") {
+            return None;
+        }
+        Some((whole.unwrap_or(drawn), vrow))
+    }
+
+    /// The link a cut row was cut from, out of this pane's transcript.
+    fn whole_link(&self, rows: &[crate::cutlink::CutRow], at: usize) -> Option<String> {
+        let path = self.wb_transcript.as_deref()?;
+        let meta = std::fs::metadata(path).ok()?;
+        let key = (rows.to_vec(), at, meta.len(), meta.modified().ok());
+        if let Some((seen, whole)) = self.cut_memo.borrow().as_ref() {
+            if *seen == key {
+                return whole.clone();
+            }
+        }
+        let body = crate::mcp_tail::read_tail_public(path)?;
+        let whole = crate::cutlink::whole(rows, at, &crate::cutlink::replies(&body));
+        *self.cut_memo.borrow_mut() = Some((key, whole.clone()));
+        whole
+    }
+
+    /// The window bound this pane's agent to its transcript.
+    pub(crate) fn set_transcript(&mut self, path: &std::path::Path) {
+        if self.wb_transcript.as_deref() != Some(path) {
+            self.wb_transcript = Some(path.to_path_buf());
+            self.cut_memo.take();
+        }
     }
 
     /// The URL or path token under the pointer, as the grid spells it, before
@@ -7321,6 +7406,9 @@ impl TerminalView {
     fn side_target_under(&self, pos: gpui::Point<Pixels>) -> Option<crate::flyout_view::SideOpen> {
         let cwd = self.runtime().cwd;
         if let Some(l) = self.link_under(pos) {
+            if crate::cutlink::is_cut(&l) {
+                return None;
+            }
             if let Some(open) = crate::flyout_view::side_of(&l, cwd.as_deref()) {
                 return Some(open);
             }
@@ -10529,6 +10617,17 @@ impl TerminalView {
         {
             let mods = click_mods(ev.modifiers);
             let link = self.link_under(ev.position);
+            // A link cut short that nothing could complete. Half an address
+            // is not one to open: a web page would answer it, with something
+            // else (Parker, 2026-12-22: a cut `file://` link was called a
+            // file that is not there yet).
+            if link.as_deref().is_some_and(crate::cutlink::is_cut) {
+                let (row, _, _) = self.viewport_cell(ev.position);
+                let ui = crate::lang::current().strings().ui;
+                self.say(ui.link_cut_short.to_string(), Some(row), cx);
+                cx.stop_propagation();
+                return;
+            }
             // A link to a local file that is not on disk opened nothing and
             // said nothing: the desktop's opener failed quietly and Alt found
             // no document (Parker, 2026-11-18, on a link an agent wrote before
@@ -12353,7 +12452,7 @@ impl Render for TerminalView {
         self.float_zones.borrow_mut().clear();
         // right-click context menu (Copy / Paste / Open link), anchored at the cursor
         let ctx_menu_el = self.ctx_menu.map(|pos| {
-            let link = self.link_under(pos);
+            let link = self.link_under(pos).filter(|l| !crate::cutlink::is_cut(l));
             // A code file or a pull request link offers the flyout too.
             let side = (self.bench.face() == crate::workbench::Face::Terminal)
                 .then(|| self.side_target_under(pos))
@@ -15513,6 +15612,7 @@ mod tests {
             // a branch merging in parallel, which is the argument rather than
             // an embarrassment.
             "wb_conv",
+            "wb_transcript",
             "wb_conv_bond",
             "wb_writer",
             "wb_unfiled",
