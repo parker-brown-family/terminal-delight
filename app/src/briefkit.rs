@@ -140,8 +140,7 @@ pub fn write(root: &Path) -> std::io::Result<PathBuf> {
         let dir = path.parent().unwrap_or(root);
         if std::fs::read(&path).map_or(true, |b| b != f.bytes) {
             std::fs::create_dir_all(dir)?;
-            let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("kit");
-            let temp = dir.join(format!(".{name}.{}.part", std::process::id()));
+            let temp = crate::session::staging_path(&path);
             std::fs::write(&temp, f.bytes)?;
             std::fs::rename(&temp, &path)?;
         }

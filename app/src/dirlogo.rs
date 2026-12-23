@@ -106,12 +106,11 @@ fn load_from(path: &Path) -> HashMap<String, String> {
 /// ever exact in the process that does both. Same-dir writes are
 /// last-write-wins, which is what a user changing their mind means anyway.
 ///
-/// Every window on the machine shares this one path, and `write_atomic` is not
-/// atomic against another writer (see its own note), so two simultaneous
-/// changes can also lose one to a failed rename — swallowed by the `let _ =`
-/// below, because a logo that will not save is not worth failing a window over.
-/// The consequence either way is a setting that silently does not stick. See
-/// #342; nothing here is worth a lock until somebody has actually lost a logo.
+/// Every window on the machine shares this one path. A write that fails is
+/// swallowed by the `let _ =` below, because a logo that will not save is not
+/// worth failing a window over. The consequence either way is a setting that
+/// silently does not stick. See #342; nothing here is worth a lock until
+/// somebody has actually lost a logo.
 pub fn set(dir: &str, logo: &str) {
     mutate(|m| {
         m.insert(norm(dir), logo.to_string());

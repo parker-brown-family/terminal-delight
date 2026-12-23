@@ -110,8 +110,17 @@ fn digest(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
 }
 
+#[cfg(not(test))]
 fn data_root() -> Option<PathBuf> {
     crate::briefkit::default_root().and_then(|p| p.parent().map(|p| p.join("skill-manager")))
+}
+
+/// Beside the test program, so a test run never writes into the person's own
+/// data folder.
+#[cfg(test)]
+fn data_root() -> Option<PathBuf> {
+    let program = std::env::current_exe().ok()?;
+    Some(program.parent()?.join("td-test-data/skill-manager"))
 }
 
 /// Version the helper and its entire bundle, so an older session host cannot
@@ -119,12 +128,16 @@ fn data_root() -> Option<PathBuf> {
 pub fn install() -> io::Result<PathBuf> {
     static INSTALLED: std::sync::OnceLock<Result<PathBuf, String>> = std::sync::OnceLock::new();
     INSTALLED
-        .get_or_init(|| install_inner().map_err(|e| e.to_string()))
+        .get_or_init(|| {
+            data_root()
+                .ok_or_else(|| "no data directory for TD skills".to_owned())
+                .and_then(|data| install_under(&data).map_err(|e| e.to_string()))
+        })
         .clone()
         .map_err(io::Error::other)
 }
 
-fn install_inner() -> io::Result<PathBuf> {
+fn install_under(data: &Path) -> io::Result<PathBuf> {
     use std::os::unix::fs::{symlink, PermissionsExt};
     if !std::process::Command::new("python3")
         .arg("--version")
@@ -142,9 +155,7 @@ fn install_inner() -> io::Result<PathBuf> {
         hash.update(file.bytes);
     }
     let key = format!("{:x}", hash.finalize());
-    let root = data_root()
-        .ok_or_else(|| io::Error::other("no data directory for TD skills"))?
-        .join(&key[..20]);
+    let root = data.join(&key[..20]);
     std::fs::create_dir_all(root.join("bin"))?;
     let helper = root.join("bridge.py");
     if !helper.exists() {
@@ -792,6 +803,38 @@ mod tests {
             old.get("url").is_none(),
             "old configurations remain readable"
         );
+    }
+
+    /// Two windows that start on the same new build install into one folder at
+    /// the same moment, and `install` keeps whatever answer it gets for good.
+    #[test]
+    fn installs_into_one_folder_at_once_all_succeed() {
+        let data = std::env::temp_dir().join(format!("td-skills-many-{}", std::process::id()));
+        const INSTALLERS: usize = 4;
+        for _ in 0..5 {
+            let _ = std::fs::remove_dir_all(&data);
+            let gate = std::sync::Barrier::new(INSTALLERS);
+            let roots: Vec<io::Result<PathBuf>> = std::thread::scope(|scope| {
+                let installers: Vec<_> = (0..INSTALLERS)
+                    .map(|_| {
+                        scope.spawn(|| {
+                            gate.wait();
+                            install_under(&data)
+                        })
+                    })
+                    .collect();
+                installers.into_iter().map(|i| i.join().unwrap()).collect()
+            });
+            for root in roots {
+                let root = root.expect("an install failed beside another");
+                assert_eq!(
+                    std::fs::read_to_string(root.join("bridge.py")).unwrap(),
+                    BRIDGE
+                );
+                assert!(root.join("activate.bash").is_file());
+            }
+        }
+        std::fs::remove_dir_all(&data).unwrap();
     }
 
     #[test]
