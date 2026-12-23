@@ -52,6 +52,7 @@ mod coordination_view;
 mod crt;
 mod csd;
 mod ctl;
+mod cutlink;
 mod deck;
 mod defaultterm;
 mod demo;
@@ -7898,6 +7899,7 @@ impl Workspace {
                     .await;
                 let Ok(moved) = this.update(cx, |ws: &mut Workspace, cx| {
                     ws.adopt_conversations(keys, cx);
+                    ws.adopt_transcripts(&bound, cx);
                     ws.take_moved(bound)
                 }) else {
                     break;
@@ -11680,6 +11682,16 @@ impl Workspace {
             leaf.update(cx, |view, cx| {
                 view.bench_adopt_conversation(key, bond, cx);
             });
+        }
+    }
+
+    /// Tell each pane which transcript is its agent's, every sweep, so a click
+    /// on a link the agent cut short can look the whole one up.
+    fn adopt_transcripts(&mut self, bound: &[BoundTranscript], cx: &mut Context<Self>) {
+        for (pane, path, _) in bound {
+            if let Some(leaf) = self.leaf_with_pane_id(*pane, cx) {
+                leaf.update(cx, |view, _| view.set_transcript(path));
+            }
         }
     }
 

@@ -42,6 +42,12 @@ reaches 1.0. Until then, `0.x` minor bumps may include breaking changes.
   in this window" and start the team a moment later. Now either the window
   answers with what it did, or nothing is done and the agent is told that asking
   again is safe.
+- **A link cut short by a narrow pane opens.** Claude Code keeps its newest table
+  at the width it first drew it, so making the pane narrower cut each link to
+  `file:///home/you/proj…`, and a click said there was no file there. The click
+  now finds the whole link in the agent's own transcript, by the label beside it.
+  When it cannot tell which link was meant, it says the link is cut and opens
+  nothing.
 - **A resting agent's pane no longer comes back cut off on the right.** Opening a
   panel or a second pane beside an agent that had gone to rest, or closing one,
   cropped its screen while the agent was frozen and could not redraw. The right

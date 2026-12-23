@@ -956,6 +956,9 @@ pub struct Chrome {
     /// A modified click on a link to a local file that is not on disk. {name}
     /// is the file's name.
     pub(crate) link_not_there: &'static str,
+    /// A modified click on a link the program cut short with `…`, when nothing
+    /// says what the whole link was.
+    pub(crate) link_cut_short: &'static str,
     /// 9px section label above the group actions.
     pub(crate) tab_menu_group_hdr: &'static str,
     /// Take this tab out of its group.
@@ -1688,6 +1691,7 @@ pub const EN: Chrome = Chrome {
     nav_scroll_owned: "This program draws its own screen: only lines, pages and turns move it",
     nav_no_blocks: "No turn or error that way",
     link_not_there: "No file there yet: {name}",
+    link_cut_short: "This link is cut short. Widen the pane, then click it again.",
     tab_menu_group_hdr: "group",
     tab_menu_remove_from_group: "remove from group",
     tab_menu_new_group: "＋ new group",
@@ -2336,6 +2340,7 @@ pub const ES: Chrome = Chrome {
     nav_scroll_owned: "Este programa dibuja su propia pantalla: solo líneas, páginas y turnos la mueven",
     nav_no_blocks: "Ningún turno ni error en esa dirección",
     link_not_there: "Todavía no hay ningún archivo ahí: {name}",
+    link_cut_short: "Este enlace está cortado. Ensancha el panel y vuelve a hacer clic.",
     tab_menu_group_hdr: "grupo",
     tab_menu_remove_from_group: "quitar del grupo",
     tab_menu_new_group: "＋ nuevo grupo",
@@ -2984,6 +2989,7 @@ pub const DE: Chrome = Chrome {
     nav_scroll_owned: "Dieses Programm zeichnet seinen eigenen Bildschirm: nur Zeilen, Seiten und Beiträge bewegen ihn",
     nav_no_blocks: "In dieser Richtung kein Beitrag und kein Fehler",
     link_not_there: "Dort gibt es noch keine Datei: {name}",
+    link_cut_short: "Dieser Link ist abgeschnitten. Mach den Bereich breiter und klick noch einmal.",
     tab_menu_group_hdr: "Gruppe",
     tab_menu_remove_from_group: "aus Gruppe entfernen",
     tab_menu_new_group: "＋ neue Gruppe",
@@ -3632,6 +3638,7 @@ pub const FR: Chrome = Chrome {
     nav_scroll_owned: "Ce programme dessine son propre écran : seuls lignes, pages et tours le déplacent",
     nav_no_blocks: "Aucun tour ni erreur dans ce sens",
     link_not_there: "Aucun fichier à cet endroit pour l’instant : {name}",
+    link_cut_short: "Ce lien est coupé. Élargissez le panneau, puis cliquez à nouveau.",
     tab_menu_group_hdr: "groupe",
     tab_menu_remove_from_group: "retirer du groupe",
     tab_menu_new_group: "＋ nouveau groupe",
@@ -4280,6 +4287,7 @@ pub const RU: Chrome = Chrome {
     nav_scroll_owned: "Эта программа рисует свой экран: двигаются только строки, страницы и реплики",
     nav_no_blocks: "В эту сторону нет ни реплик, ни ошибок",
     link_not_there: "Там пока нет файла: {name}",
+    link_cut_short: "Эта ссылка обрезана. Расширьте панель и нажмите ещё раз.",
     tab_menu_group_hdr: "группа",
     tab_menu_remove_from_group: "убрать из группы",
     tab_menu_new_group: "＋ новая группа",
@@ -4928,6 +4936,7 @@ pub const ZH: Chrome = Chrome {
     nav_scroll_owned: "这个程序自己绘制屏幕：只能按行、按页、按发言移动",
     nav_no_blocks: "那个方向没有发言或错误",
     link_not_there: "这里还没有文件：{name}",
+    link_cut_short: "这个链接被截断了。请把窗格拉宽，再点一次。",
     tab_menu_group_hdr: "组",
     tab_menu_remove_from_group: "从组中移除",
     tab_menu_new_group: "＋ 新建组",
@@ -5576,6 +5585,7 @@ pub const JA: Chrome = Chrome {
     nav_scroll_owned: "このプログラムは自分の画面を描いています。動かせるのは行・ページ・発言だけです",
     nav_no_blocks: "その方向に発言もエラーもありません",
     link_not_there: "まだファイルがありません：{name}",
+    link_cut_short: "このリンクは途中で切れています。ペインを広げて、もう一度クリックしてください。",
     tab_menu_group_hdr: "グループ",
     tab_menu_remove_from_group: "グループから外す",
     tab_menu_new_group: "＋ 新しいグループ",
@@ -6224,6 +6234,7 @@ pub const KO: Chrome = Chrome {
     nav_scroll_owned: "이 프로그램은 자체 화면을 그립니다. 줄, 페이지, 차례로만 움직입니다",
     nav_no_blocks: "그쪽으로는 차례도 오류도 없습니다",
     link_not_there: "아직 파일이 없습니다: {name}",
+    link_cut_short: "이 링크는 잘려 있습니다. 창을 넓힌 뒤 다시 클릭하세요.",
     tab_menu_group_hdr: "그룹",
     tab_menu_remove_from_group: "그룹에서 빼기",
     tab_menu_new_group: "＋ 새 그룹",
@@ -6872,6 +6883,7 @@ pub const HI: Chrome = Chrome {
     nav_scroll_owned: "यह प्रोग्राम अपनी स्क्रीन ख़ुद बनाता है: केवल पंक्ति, पेज और बारी से हिलती है",
     nav_no_blocks: "उस ओर कोई बारी या त्रुटि नहीं",
     link_not_there: "वहाँ अभी कोई फ़ाइल नहीं है: {name}",
+    link_cut_short: "यह लिंक कटा हुआ है। पेन चौड़ा करें, फिर दोबारा क्लिक करें।",
     tab_menu_group_hdr: "समूह",
     tab_menu_remove_from_group: "समूह से निकालें",
     tab_menu_new_group: "＋ नया समूह",
