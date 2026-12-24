@@ -1457,6 +1457,7 @@ for line in sys.stdin:
     /// `reply`, in an empty home so the local session scans find nothing, and
     /// return what it printed.
     fn run_codex_collector(tag: &str, reply: &str) -> Value {
+        use std::os::unix::fs::PermissionsExt;
         let root =
             std::env::temp_dir().join(format!("td-codex-usage-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
@@ -1465,7 +1466,8 @@ for line in sys.stdin:
         std::fs::create_dir_all(&bin).unwrap();
         std::fs::create_dir_all(&home).unwrap();
         let fake = bin.join("codex");
-        crate::testsync::write_program(&fake, FAKE_CODEX);
+        std::fs::write(&fake, FAKE_CODEX).unwrap();
+        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
         let reply_path = root.join("reply.json");
         std::fs::write(&reply_path, reply).unwrap();
         let collector = root.join("omarchy-agent-usage-codex");

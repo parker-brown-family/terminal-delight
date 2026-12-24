@@ -2577,8 +2577,7 @@ fn start_team_def() -> Value {
                             "effort": { "type": "string", "description": "The reasoning effort, in the word that program takes: low, medium, high, and so on. Omit for its default." },
                             "prompt": { "type": "string", "description": "What this agent is told first, up to 32,000 characters. Omit to start it waiting at its prompt." },
                             "line": { "type": "string", "enum": ["see", "read", "ask", "prompt"], "description": "How far your line to this agent reaches. Default prompt." },
-                            "permissions": { "type": "string", "enum": ["repo", "machine", "anywhere"], "description": "How far this agent may act without asking its person: repo (edits inside the project), machine (the program's middle setting), anywhere (whatever this machine's own configuration says). Default anywhere." },
-                            "fork": { "type": "string", "description": "Claude only. A Claude conversation id (the `agent` of a Claude pane in list_panes) to start this agent as a fork of: it begins with everything said there and reads it from the cache that conversation already paid for, instead of paying for its opening again; the conversation itself is left as it was. It must have at least one turn said; it may have been had in any folder. The saving needs the same model, and lasts only while that conversation is still in the cache, which expires some time after its last turn. Omit to start cold." }
+                            "permissions": { "type": "string", "enum": ["repo", "machine", "anywhere"], "description": "How far this agent may act without asking its person: repo (edits inside the project), machine (the program's middle setting), anywhere (whatever this machine's own configuration says). Default anywhere." }
                         },
                         "required": ["role", "harness"],
                         "additionalProperties": false

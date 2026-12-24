@@ -157,13 +157,6 @@ working on that machinery, or using it, needs to know.
   prompts sent before the swap reads `expired`. Seats, roles and lines survive. Confirm a
   prompt's delivery by grepping the worker's transcript for `Threshing Floor prompt <id>` and
   read its reply there or with `ask_agent`.
-- **A team member can start as a fork of a conversation already paid for.** `start_team`'s
-  per-agent `fork` takes a Claude conversation id (a Claude pane's `agent` in `list_panes`)
-  and starts the member with `--resume <id> --fork-session`. On 2026-12-21 an interactive fork
-  read 66,255 tokens from cache and wrote 1,338, where a cold start wrote 8,469
-  (`docs/plans/start-team-fork/plan.md`). Claude finds the conversation by id in any project
-  folder, so the parent may have been had elsewhere; the saving needs the same model and a cache
-  still warm. A different appended briefing costs only its own tokens.
 
 ## Hooks and transcripts
 

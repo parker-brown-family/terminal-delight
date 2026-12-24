@@ -5344,7 +5344,6 @@ impl TerminalView {
         if !self.mode.is_agent()
             || !self.agent_access.takes_writes()
             || self.rest.dormancy.asleep().is_some()
-            || self.stream_elsewhere().is_some()
         {
             return false;
         }
@@ -5359,20 +5358,6 @@ impl TerminalView {
         };
         self.session.notifier.notify(bytes);
         true
-    }
-
-    /// Why this pane's screen is not its terminal's any more: shown in another
-    /// window, or its stream ended. The grid stays as it was last sent, so an
-    /// agent left at its prompt still looks at rest, and nothing typed here
-    /// reaches it (issue 1491). `None` for a pane whose terminal is its own.
-    pub(crate) fn stream_elsewhere(&self) -> Option<&'static str> {
-        if self.superseded {
-            Some("its terminal is shown in another window")
-        } else if self.exited {
-            Some("its terminal's stream ended")
-        } else {
-            None
-        }
     }
 
     /// Whether the program in this pane has asked for bracketed paste.
@@ -5411,10 +5396,6 @@ impl TerminalView {
         }
         if !self.mode.is_agent() {
             return Seen::Gone;
-        }
-        // A frozen screen is not a worker at rest, however idle it looks.
-        if self.stream_elsewhere().is_some() {
-            return Seen::Unreadable;
         }
         let rows = self.live_rows();
         let cached = match self.status_memo.borrow().as_ref() {

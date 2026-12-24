@@ -573,7 +573,6 @@ mod tests {
             reach: crate::launcher::Reach::Anywhere,
             cwd: d.clone(),
             opener: None,
-            fork: None,
         };
         let written = recipe.prepare_briefing(&session_dir, Some(&kit)).unwrap();
         let launcher = std::fs::read_to_string(written).unwrap();

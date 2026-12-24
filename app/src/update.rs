@@ -1962,7 +1962,7 @@ pub(crate) fn daily_due(c: &Choices, r: &Record, now: u64) -> bool {
 // ---------------------------------------------------------------- CLI
 
 const HELP: &str =
-    "Usage: terminal-delight update [status|check|install|rollback|channel|backups|restart-host] [--json]
+    "Usage: terminal-delight update [status|check|install|rollback|channel|backups] [--json]
 
   status              what is running, how it was installed, and the channel
   check               ask the channel for a newer build (nothing is downloaded)
@@ -1975,23 +1975,11 @@ const HELP: &str =
   rollback            go back to the build the last install replaced
   channel stable|dev  choose the channel (dev is experimental)
   backups             list the settings backups taken before each install
-  restart-host [--session KEY] [--yes]
-                      end one session's host, so the next window starts a new
-                      one on the installed build. Without --yes it only says what
-                      ends: every terminal in that session, with its scrollback
-                      and running programs. The session is saved first, and tabs
-                      and agents come back from it.
 
 The new build is used by the next window. Restart the window from
 ⚙ CONFIG › UPDATES, or close and reopen it; terminals keep running.";
 
 pub(crate) fn run_cli(args: &[String]) -> i32 {
-    // Before anything reads the install: restarting a host needs only its
-    // socket, and takes a `--session` value the word filter below would read
-    // as a verb.
-    if args.first().map(String::as_str) == Some("restart-host") {
-        return crate::hostrestart::run_cli(args);
-    }
     let json = args.iter().any(|a| a == "--json");
     let now = args.iter().any(|a| a == "--now");
     let words: Vec<&str> = args
@@ -2669,18 +2657,22 @@ mod tests {
         let stage_dir = staging(&r).join("dev-test");
         fs::create_dir_all(&stage_dir).unwrap();
         let program = home.join("program");
-        crate::testsync::write_program(
+        fs::write(
             &program,
             "#!/bin/sh\necho '{\"schema\":\"td-build/1\",\"version\":\"9.9.9\",\"sha\":\"abcdef0123456789\",\"date\":null,\"dirty\":false,\"wire\":\"ffffffffffffffff\",\"core\":\"x\"}'\n",
-        );
+        )
+        .unwrap();
+        fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
         let image = stage_dir.join(ASSET);
-        crate::testsync::write_program(
+        fs::write(
             &image,
-            &format!(
+            format!(
                 "#!/bin/sh\nmkdir -p squashfs-root/usr/bin && cp '{}' squashfs-root/usr/bin/terminal-delight\n",
                 program.display()
             ),
-        );
+        )
+        .unwrap();
+        fs::set_permissions(&image, fs::Permissions::from_mode(0o755)).unwrap();
         let rec = Record {
             pending: Some(Pending {
                 staged: image.clone(),

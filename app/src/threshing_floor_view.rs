@@ -6484,11 +6484,6 @@ impl Workspace {
             (crate::prompt::Seen::Dormant, "going to sleep".to_string())
         } else if waking {
             (crate::prompt::Seen::Dormant, "starting again".to_string())
-        } else if let (crate::prompt::Seen::Unreadable, Some(why)) =
-            (v.prompt_seen(), v.stream_elsewhere())
-        {
-            // Asleep or resting still reads as such first, so it is woken.
-            (crate::prompt::Seen::Unreadable, why.to_string())
         } else {
             (
                 v.prompt_seen(),
@@ -12874,86 +12869,6 @@ mod tests {
         assert_eq!(text.matches("\x1b[201~").count(), 1, "{text:?}");
         assert_eq!(text.matches("\x1b[200~").count(), 1, "{text:?}");
         assert!(!text.contains('\x07'), "{text:?}");
-    }
-
-    /// Issue 1491: a worker whose terminal another window has taken keeps its
-    /// last screen, and an agent left at its prompt still looks at rest. The
-    /// prompt waits, saying why, rather than being pasted into a pane nothing
-    /// typed reaches and then reported "pasted, not sent". The first leg is
-    /// the control: the same worker, its terminal its own, takes a prompt.
-    #[gpui::test]
-    fn a_prompt_waits_for_a_worker_whose_terminal_is_held_elsewhere(cx: &mut gpui::TestAppContext) {
-        let _warp = crate::warp::WARP_SERIAL
-            .lock()
-            .unwrap_or_else(|p| p.into_inner());
-        let (ws, cx, _) = fixture(cx);
-        let dir = prompt_scratch("held-elsewhere");
-        let log = dir.join("worker.log");
-        // Held working until the window has seen the turn, as the delivery
-        // test does, so the control prompt finishes on a loaded machine too.
-        let hold = log.with_extension("log.hold");
-        std::fs::write(&hold, b"").unwrap();
-        let worker = prompt_worker(&ws, cx, &log, "? for shortcuts");
-        ws.update(cx, |ws, _| {
-            ws.chart.draw(
-                threshing_floor::SeatId(100),
-                threshing_floor::SeatId(102),
-                threshing_floor::Rung::Prompt,
-            )
-        });
-        let typed = || std::fs::read_to_string(&log).unwrap_or_default();
-
-        let mcp::AskReply::Prompt(first) = send_prompt(&ws, cx, &worker, "GO first") else {
-            panic!("not taken");
-        };
-        let working = prompt_ticks_until(&ws, cx, first.prompt_id, 45, |s| {
-            matches!(s, crate::prompt::PromptStage::Working { .. }) || !s.is_open()
-        });
-        std::fs::remove_file(&hold).unwrap();
-        assert!(
-            typed().contains("GO first"),
-            "the control prompt was never typed"
-        );
-        assert!(
-            matches!(working, crate::prompt::PromptStage::Working { .. }),
-            "the control prompt was never taken: {working:?}"
-        );
-        let ended = prompt_ticks_until(&ws, cx, first.prompt_id, 45, |s| !s.is_open());
-        assert!(
-            !ended.is_open(),
-            "the control prompt never ended: {ended:?}"
-        );
-
-        worker.update(cx, |v, cx| v.mark_superseded(cx));
-        assert_eq!(
-            worker.read_with(cx, |v, _| v.prompt_seen()),
-            crate::prompt::Seen::Unreadable,
-            "a frozen idle screen read as a worker at rest"
-        );
-        let reply = send_prompt(&ws, cx, &worker, "GO second");
-        let mcp::AskReply::Prompt(second) = reply else {
-            panic!("not taken: {reply:?}");
-        };
-        let stage = prompt_ticks_until(&ws, cx, second.prompt_id, 8, |s| s.word() != "waiting");
-        let crate::prompt::PromptStage::Waiting { worker: label } = &stage else {
-            panic!("not waiting: {stage:?}");
-        };
-        assert_eq!(label, "its terminal is shown in another window");
-        assert!(
-            !typed().contains("GO second"),
-            "typed into a pane held elsewhere"
-        );
-        let refused = worker.update(cx, |v, _| {
-            (
-                v.type_prompt(crate::prompt::Keys::Paste("GO third")),
-                v.type_prompt(crate::prompt::Keys::Enter),
-            )
-        });
-        assert_eq!(
-            refused,
-            (false, false),
-            "the pane's own write took the keys"
-        );
     }
 
     /// A worker showing a question for its person is never typed into, and a

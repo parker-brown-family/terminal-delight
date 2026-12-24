@@ -34,10 +34,11 @@ impl Drop for Scratch {
 /// far machine's login shell would. Two hosts misbehave on purpose.
 fn fake_ssh(dir: &Path, far_home: &Path) -> PathBuf {
     let script = dir.join("ssh");
-    crate::testsync::write_program(
+    let _fork = crate::testsync::forks_and_locks();
+    std::fs::write(
         &script,
-        &format!(
-            "#!/bin/sh\n\
+        format!(
+            "#!/bin/sh\n[ \"$1\" = probe ] && exit 0\n\
              while [ \"$1\" != \"--\" ]; do shift; done\nshift\nhost=$1\nshift\n\
              echo \"$host\" >> '{log}'\n\
              case $host in\n  \
@@ -48,6 +49,16 @@ fn fake_ssh(dir: &Path, far_home: &Path) -> PathBuf {
             log = dir.join("hosts").display(),
             home = far_home.display(),
         ),
+    )
+    .unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    drop(_fork);
+    // A file just written cannot be run while a child forked on another
+    // thread still holds it open for writing (ETXTBSY): wait until it can.
+    assert!(
+        crate::testsync::soon(|| Command::new(&script).arg("probe").status().is_ok()),
+        "the stand-in ssh never became runnable"
     );
     script
 }

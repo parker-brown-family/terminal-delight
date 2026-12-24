@@ -512,10 +512,15 @@ mod echo_bench {
             "saturating" => "exec yes flooding-the-terminal-with-output".to_string(),
             _ => "while :; do seq 1 200; sleep 0.1; done".to_string(),
         };
-        crate::testsync::write_program(
+        std::fs::write(
             &shell,
-            &format!("#!/bin/sh\nif [ \"$TD_PANE_ID\" = \"1\" ]; then exec cat; fi\n{flooding}\n"),
-        );
+            format!("#!/bin/sh\nif [ \"$TD_PANE_ID\" = \"1\" ]; then exec cat; fi\n{flooding}\n"),
+        )
+        .expect("write the pane program");
+        let mut permissions = std::fs::metadata(&shell).expect("stat").permissions();
+        use std::os::unix::fs::PermissionsExt;
+        permissions.set_mode(0o755);
+        std::fs::set_permissions(&shell, permissions).expect("make it runnable");
 
         let session = "echo-bench";
         let host = std::process::Command::new(binary)

@@ -124,19 +124,9 @@ tests. Both have traps. CI's gates and how to run them locally are in
   module brings the strays, loop the flaky module beside each suspect
   (`cargo test --bin terminal-delight -- instance:: engstate::`); a full suite needs
   about forty runs to show one failure, the pairing shows it in ten.
-- **A script written and run at once can fail with ETXTBSY** for the same reason: another
-  test's fork holds the written file open until it execs. Write it with
-  `testsync::write_program` and copy a binary with `testsync::copy_program`, so a child
-  process holds the file and has ended before the test runs it. Never `fs::write` or
-  `fs::copy` a program a test then runs.
-- **A deadline inside the code under test counts the wrong clock on a busy machine.** The
-  pty close's `/proc` scan had a 100 ms wall-clock budget, and at load 24 it gave up
-  part-way and left jobs unsignalled. Bound work by the thread's own processor time
-  (`CLOCK_THREAD_CPUTIME_ID`, `session_jobs` in `app/src/vt/pty.rs`), and test it the way
-  `a_process_scan_counts_its_own_work_not_the_wait_for_a_processor` does: nice 19, pinned
-  beside spinning threads that stop on their own, so the busy machine is inside the test.
-  An idle-priority thread is the wrong tool: an unprivileged thread cannot leave
-  `SCHED_IDLE`, and on a loaded machine it starved for half a minute.
+- **A script written and run at once can fail with ETXTBSY** for the same reason. Write
+  it under `testsync::forks_and_locks()`, then wait with `testsync::soon` on a
+  side-effect-free `probe` run (`fake_gh` in `app/src/flyout_view.rs`).
 - **A test clock that never moves hides a timeout bug.** The gpui test executor's clock moves
   only on `advance_clock`, so consecutive redraws are 0 ms apart and any "within N ms" rule
   passes. Add `cx.executor().advance_clock(...)` past the threshold between the frames that

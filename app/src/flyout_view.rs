@@ -7276,17 +7276,24 @@ mod tests {
         )
         .unwrap();
         let script = dir.join("gh");
-        crate::testsync::write_program(
-            &script,
-            &format!(
-                "#!/bin/sh
+        {
+            let _fork = crate::testsync::forks_and_locks();
+            std::fs::write(
+                &script,
+                format!(
+                    "#!/bin/sh
+[ \"$1\" = probe ] && exit 0
 case \"$1 $2\" in
   \"pr view\") \
-                 echo 'GraphQL: Could not resolve to a PullRequest with the number of 1508. (repository.pullRequest)' >&2; exit 1;;\n  \
-                 \"issue view\") cat '{issue}';;\n  *) exit 2;;\nesac\n",
-                issue = issue.display()
-            ),
-        );
+                     echo 'GraphQL: Could not resolve to a PullRequest with the number of 1508. (repository.pullRequest)' >&2; exit 1;;\n  \
+                     \"issue view\") cat '{issue}';;\n  *) exit 2;;\nesac\n",
+                    issue = issue.display()
+                ),
+            )
+            .unwrap();
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
         let got = read_pull_with(&script.to_string_lossy(), &dir, "o", "r", 1508).unwrap();
         assert!(got.is_issue, "read as the issue it is");
         assert_eq!(got.title, "The sections list opens on hover");
@@ -7310,10 +7317,11 @@ case \"$1 $2\" in
         let out = dir.join("diff.out");
         std::fs::write(&out, diff_out).unwrap();
         let script = dir.join("gh");
-        crate::testsync::write_program(
+        let _fork = crate::testsync::forks_and_locks();
+        std::fs::write(
             &script,
-            &format!(
-                "#!/bin/sh\necho \"$*\" >> '{calls}'\ncase \"$1 $2\" in\n  \"pr diff\") \
+            format!(
+                "#!/bin/sh\n[ \"$1\" = probe ] && exit 0\necho \"$*\" >> '{calls}'\ncase \"$1 $2\" in\n  \"pr diff\") \
                  if [ {code} -eq 0 ]; then cat '{out}'; else cat '{out}' >&2; fi; exit {code};;\n  \
                  \"api --paginate\") cat '{page}';;\n  *) exit 2;;\nesac\n",
                 calls = calls.display(),
@@ -7321,6 +7329,16 @@ case \"$1 $2\" in
                 out = out.display(),
                 page = page.display(),
             ),
+        )
+        .unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        drop(_fork);
+        // A file just written cannot be run while a child forked on another
+        // thread still holds it open for writing (ETXTBSY): wait until it can.
+        assert!(
+            crate::testsync::soon(|| Command::new(&script).arg("probe").status().is_ok()),
+            "the stand-in gh never became runnable"
         );
         script
     }

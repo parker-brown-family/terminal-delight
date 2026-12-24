@@ -960,16 +960,19 @@ mod tests {
     /// gone; it refuses, saying why, when neither can be done.
     #[test]
     fn a_wake_runs_in_its_own_folder_and_survives_its_program_going() {
+        use std::os::unix::fs::PermissionsExt;
         let dir = std::env::temp_dir().join(format!("td-wake-script-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let (bin, work) = (dir.join("bin"), dir.join("it's work"));
         std::fs::create_dir_all(&bin).unwrap();
         std::fs::create_dir_all(&work).unwrap();
         let agent = bin.join("claude");
-        crate::testsync::write_program(
+        std::fs::write(
             &agent,
             "#!/bin/sh\nprintf '%s\\n' \"$PWD\" \"$@\" > \"$LOG\"\n",
-        );
+        )
+        .unwrap();
+        std::fs::set_permissions(&agent, std::fs::Permissions::from_mode(0o755)).unwrap();
         let (script, log) = (dir.join("wake.sh"), dir.join("seen"));
         let path = format!("{}:/usr/bin:/bin", bin.display());
         let words = ["--model", "it's $HOME `x`", "--resume", "abc-1"];
