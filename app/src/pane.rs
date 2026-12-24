@@ -1344,7 +1344,7 @@ fn carry_link_colour(rows: &[Vec<char>], wraps: &[bool], palettes: &mut [Vec<Hsl
 /// are never merged. The native `selection_to_string` already strips genuine
 /// terminal soft-wrap, so those rows arrive pre-joined and pass through here
 /// unchanged. Pure: unit-tested without a live grid.
-fn reflow_wrapped_copy(text: &str, cols: usize) -> String {
+pub(crate) fn reflow_wrapped_copy(text: &str, cols: usize) -> String {
     let rows: Vec<&str> = text.split('\n').collect();
     reflow_wrapped_copy_spans(&rows, cols)
         .into_iter()
@@ -1553,7 +1553,7 @@ const COMMAND_VERBS: &[&str] = &[
 /// boring parts cut out. Copying it produces something that looks authoritative
 /// and cannot work. Such lines get no chip at all: not a warning, not a disabled
 /// state. Silence is the correct affordance for text that must not be copied.
-fn is_copyable_command(line: &str) -> bool {
+pub(crate) fn is_copyable_command(line: &str) -> bool {
     let t = line.trim();
     if t.chars().count() < 4 {
         return false;

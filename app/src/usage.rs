@@ -659,8 +659,10 @@ pub fn parse_epoch(ts: &str) -> Option<i64> {
         if sign == '+' || sign == '-' {
             let z = &zone[1..].replace(':', "");
             if z.len() >= 4 {
-                let oh: i64 = z[0..2].parse().ok()?;
-                let om: i64 = z[2..4].parse().ok()?;
+                // By `get`, not by index: the zone is whatever the file says,
+                // and a multi-byte character there is not a char boundary.
+                let oh: i64 = z.get(0..2)?.parse().ok()?;
+                let om: i64 = z.get(2..4)?.parse().ok()?;
                 let off = oh * 3600 + om * 60;
                 secs += if sign == '-' { off } else { -off };
             }
