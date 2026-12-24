@@ -225,6 +225,23 @@ impl Degrade {
     }
 }
 
+/// The narrowest the reset clocks' column gets, in unscaled pixels, so the rails
+/// keep their length while every clock is short.
+const CLOCK_FLOOR: f32 = 52.;
+
+/// The reset clocks' column, in unscaled pixels: wide enough for the widest
+/// clock on any card, so none is cut and every card's rail ends at the same
+/// place. `widths` are as drawn, at `scale`.
+///
+/// The clocks are right-aligned in a cell that hides its overflow, so a column
+/// one pixel short loses the front of the FIRST digit, and what is left still
+/// reads as a duration: "4.5 days" became ".5 days".
+pub fn clock_col(widths: impl Iterator<Item = f32>, scale: f32) -> f32 {
+    let widest = widths.fold(0., f32::max);
+    // a whole pixel over, so rounding the cell to the grid cannot take it back
+    CLOCK_FLOOR.max((widest.ceil() + 1.) / scale)
+}
+
 /// One subscription's row: the mark, and the two windows it publishes.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ProviderRow {
@@ -333,6 +350,20 @@ pub fn model_of(label: &str) -> String {
 }
 
 impl ProviderRow {
+    /// The type size of the reset clock beside the limit named `label`: the
+    /// long window's is the largest, a model's own limit the smallest. The
+    /// column is measured with this and the clock is drawn with it, so the two
+    /// cannot disagree.
+    pub fn clock_pt(&self, label: &str) -> f32 {
+        if label == self.week_label {
+            7.5
+        } else if label == self.session_label {
+            5.5
+        } else {
+            5.0
+        }
+    }
+
     /// Read one subscription's row out of the record the collector published.
     ///
     /// `age_hours` is how long ago the record was written, or `None` when the
@@ -381,19 +412,25 @@ impl ProviderRow {
             let Some(l) = found else {
                 return (Reading::Unknown, String::new());
             };
+            // The window exists but the collector sent no number for it. It
+            // keeps its label, so the row still says which window it is, and
+            // its reading is no reading.
+            let Some(spent) = l.percent else {
+                return (Reading::Unknown, l.label.clone());
+            };
             let span = window_hours(&l.label);
             let reading = match (age_hours, span) {
                 // Older than the window it describes: the number was true and
                 // is no longer current.
                 (Some(age), Some(h)) if age > h => Reading::Stale {
-                    spent: l.percent,
+                    spent,
                     age: round_age(age),
                 },
-                (Some(_), _) => Reading::Fresh(l.percent),
+                (Some(_), _) => Reading::Fresh(spent),
                 // The record does not say when it was written. That is not
                 // "now"; it is one more thing nobody has measured.
                 (None, _) => Reading::Stale {
-                    spent: l.percent,
+                    spent,
                     age: "?".into(),
                 },
             };
@@ -580,6 +617,27 @@ mod tests {
             );
         }
         std::fs::remove_dir_all(&tmp).ok();
+    }
+
+    // ---- the reset clocks' column ----------------------------------------
+
+    /// TERMINIMALIST, 2026-12-23: eight 7.2 px monospace characters in a column
+    /// fixed at 52 lost the 4 of "4.5 days". Mutation-tested: the floor alone,
+    /// no floor, the scale left out, and measuring only the first clock or only
+    /// the last each fail it, which is why the widest sits in the middle.
+    #[test]
+    fn the_clock_column_holds_its_widest_clock() {
+        let eight_mono = 8. * 7.2;
+        assert!(clock_col([40., eight_mono, 30.].into_iter(), 1.0) >= eight_mono);
+        // `widths` are as drawn, so the column has to hold them once scaled
+        for scale in [0.7, 1.0, 1.37, 2.0] {
+            let col = clock_col([eight_mono * scale].into_iter(), scale);
+            assert!(col * scale >= eight_mono * scale, "cut at {scale}");
+            assert!(col < eight_mono + 4., "{col} wastes the rail at {scale}");
+        }
+        // short clocks, or none at all, leave the stock column alone
+        assert_eq!(clock_col([30.].into_iter(), 1.0), CLOCK_FLOOR);
+        assert_eq!(clock_col(std::iter::empty(), 1.0), CLOCK_FLOOR);
     }
 
     // ---- the rule the whole module exists for ---------------------------
@@ -770,7 +828,7 @@ mod tests {
                 .into_iter()
                 .map(|(label, percent)| crate::usage::Limit {
                     label: label.into(),
-                    percent,
+                    percent: Some(percent),
                     resets_at: String::new(),
                 })
                 .collect(),
@@ -809,6 +867,27 @@ mod tests {
         let row = ProviderRow::from_record(&r, Some(0.1));
         assert_eq!(row.session.spent(), Some(0.09));
         assert!(row.week.is_unknown());
+    }
+
+    /// Issue 799: a weekly window the collector named but sent no `percent`
+    /// for reads unknown, so its rail is hatched and its number is a dash. It
+    /// used to read as 0% spent, drawn as a full allowance.
+    #[test]
+    fn a_weekly_window_with_no_percent_reads_unknown_not_untouched() {
+        let rec = crate::usage::Record::from_json(&serde_json::json!({
+            "id": "test-nopct", "name": "No percent", "ready": true,
+            "limits": [{"label": "Weekly (7-day)"}],
+            "updatedAt": "2026-09-25T12:00:00Z"
+        }))
+        .expect("a record");
+        let row = ProviderRow::from_record(&rec, Some(0.1));
+        assert!(row.week.is_unknown(), "no number is no reading");
+        assert_eq!(row.week.spent(), None);
+        assert_eq!(row.week.remaining(), None, "not 100% left");
+        assert_eq!(
+            row.week_label, "Weekly (7-day)",
+            "the window is still named"
+        );
     }
 
     #[test]

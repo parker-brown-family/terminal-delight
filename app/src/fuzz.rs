@@ -1,7 +1,10 @@
 //! Seeded fuzzing of the parsers that read words from outside this process:
 //! JSON-RPC lines on the MCP socket, the far door's messages and replies, the
 //! files a person edits by hand (`sharing.toml`, `machines.toml`), a
-//! `start_team` call, and the text typed into an agent's terminal.
+//! `start_team` call, the text typed into an agent's terminal, and, since the
+//! December 2026 engineering-practices run, the readers it had not reached: a
+//! usage record and its reset stamps, a surface payload, an agent transcript,
+//! and the rule that decides which line of output earns a copy chip.
 //!
 //! The crate is one binary with no library target, so `cargo fuzz` cannot
 //! link these functions. This is the same idea in the test harness: a small
@@ -83,6 +86,7 @@ const ATOMS: &[&str] = &[
     "tools/call",
     "prompt_agent",
     "start_team",
+    "close_team",
     "machine",
     "agent",
     "from",
@@ -98,6 +102,16 @@ const ATOMS: &[&str] = &[
     "err ",
     "session ",
     "td ",
+    "…",
+    "+😀",
+    "-a€",
+    "Z",
+    "T",
+    "kind",
+    "weight",
+    "op",
+    "retire",
+    "  ",
 ];
 
 fn mutate(rng: &mut Rng, seed: &str) -> String {
@@ -166,6 +180,20 @@ fn corpus() -> Vec<String> {
         "[[machine]]\nhost = \"legion\"\nreach = \"ask\"\n".into(),
         "[[machine]]\nname = \"farbox\"\nssh = \"me@far-box\"\n".into(),
         "td /home/me/.local/bin/terminal-delight\nversion 0.5.4\nsession 1 window\nsession 2 \n".into(),
+        // A surface the bench can type, one it cannot, and a retire.
+        json!({ "td": "0.4", "kind": "response", "title": "What this turn did", "model": { "layman": "plain", "brief": "short" }, "weight": { "effort": "medium", "confidence": "hunch", "foundation": { "system": "copy", "depth": "leaf" } } }).to_string(),
+        json!({ "td": "0.4", "kind": "sparkline", "title": "A kind nobody built", "model": { "points": [1, 2] } }).to_string(),
+        json!({ "td": "0.4", "op": "retire", "id": "anon-1" }).to_string(),
+        // A usage record as a collector writes it, and its stamp alone.
+        json!({ "id": "claude", "name": "Claude", "tierLabel": "Max 20x", "ready": true, "limits": [{ "label": "Weekly (7-day)", "percent": 0.42, "resetsAt": "2026-12-20T10:00:00.5+00:00" }], "balance": { "remaining": 3.5 }, "recentDays": [{ "date": "2026-12-14", "messageCount": 5 }], "modelUsage": { "opus": { "inputTokens": 3, "outputTokens": 4 } }, "todayPrompts": 2 }).to_string(),
+        "2026-09-02T19:59:59.724228+00:00".into(),
+        // Two transcript lines, one agent's turn and one Codex window.
+        "{\"type\":\"assistant\",\"timestamp\":\"2026-09-02T18:45:11.840Z\",\"message\":{\"model\":\"claude-opus-5-5\",\"usage\":{\"input_tokens\":10,\"cache_read_input_tokens\":5,\"output_tokens\":3},\"content\":[{\"type\":\"tool_use\",\"id\":\"t1\",\"name\":\"Read\",\"input\":{\"file_path\":\"/a/b.rs\"}}]}}\n{\"type\":\"user\",\"timestamp\":\"2026-09-02T18:45:12.000Z\",\"message\":{\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"t1\",\"content\":\"ok\"}]}}".into(),
+        "{\"type\":\"event_msg\",\"timestamp\":\"2026-09-02T18:45:11.840Z\",\"payload\":{\"type\":\"token_count\",\"info\":{\"total_token_usage\":{\"input_tokens\":9},\"model_context_window\":272000}}}".into(),
+        // Output an agent prints: a command wrapped across two rows, a margin,
+        // and an illustration with its middle cut out.
+        "cd ~/.claude && jq --slurpfile e /tmp/x/automode-env.json\n'.autoMode.environment = $e[0]' settings.json > s.tmp".into(),
+        "  git -C /home/me/repo log --oneline -5\n  https://example.com/a/b\n\n  cargo test … -- --ignored".into(),
     ]
 }
 
@@ -216,6 +244,21 @@ fn check_one(input: &str) {
     assert!(!header.contains('\n') && !header.chars().any(char::is_control));
     let _ = crate::prompt::key_of(Some(input));
 
+    // A reset stamp: a number or nothing, never a panic.
+    let _ = crate::usage::parse_epoch(input);
+
+    // A transcript body: whatever it holds, the reader answers or declines.
+    let _ = crate::vitals::from_body(input, (0, 0));
+    let _ = crate::vitals::codex_window(input);
+    let _ = crate::vitals::model_name(input);
+
+    copy_properties(input);
+
+    if let Ok(v) = serde_json::from_str::<Value>(input) {
+        usage_properties(&v);
+        surface_properties(&v);
+    }
+
     // A start_team call that reads is one a command line can carry.
     if let Ok(v) = serde_json::from_str::<Value>(input) {
         let args = v.pointer("/params/arguments").cloned().unwrap_or(v.clone());
@@ -229,6 +272,95 @@ fn check_one(input: &str) {
             }
         }
     }
+}
+
+/// The copy chip and the copy itself, on any text an agent could print.
+fn copy_properties(input: &str) {
+    let chip = crate::pane::is_copyable_command;
+    // An illustration with its middle cut out is never offered.
+    if input.contains('…') {
+        assert!(!chip(input), "an elided line earned a chip: {input:?}");
+    }
+    // Blanks after the last character never change the verdict.
+    assert_eq!(
+        chip(input),
+        chip(&format!("{input}  \t")),
+        "trailing blanks changed the chip: {input:?}"
+    );
+    // Rejoining wrapped rows only ever trades a line break for a space or for
+    // nothing, and drops a shared margin: every other character survives, in
+    // order, at every width, and no line is invented.
+    let ink = |s: &str| s.chars().filter(|c| !c.is_whitespace()).collect::<String>();
+    for cols in [0, 1, 7, 40, 80, 200] {
+        let out = crate::pane::reflow_wrapped_copy(input, cols);
+        assert_eq!(
+            ink(&out),
+            ink(input),
+            "cols {cols} lost or invented ink: {input:?} -> {out:?}"
+        );
+        assert!(
+            out.split('\n').count() <= input.split('\n').count(),
+            "cols {cols} made more lines than it was given: {input:?}"
+        );
+    }
+}
+
+/// A usage record: the identity it cannot omit, and its order.
+fn usage_properties(v: &Value) {
+    let Some(r) = crate::usage::Record::from_json(v) else {
+        return;
+    };
+    assert!(
+        !r.id.is_empty() && !r.name.is_empty(),
+        "a record with no name: {v}"
+    );
+    for l in &r.limits {
+        let _ = crate::usage::parse_epoch(&l.resets_at);
+    }
+    for pair in r.models.windows(2) {
+        assert!(
+            pair[0].total() >= pair[1].total(),
+            "models out of order: {v}"
+        );
+    }
+}
+
+/// A surface payload: nothing is dropped, an unknown kind is kept as
+/// unclassified, an omitted weight stays undeclared, and a title fits its row.
+fn surface_properties(v: &Value) {
+    use crate::surface::{Kind, Op};
+    let strict = crate::surface::parse(v, 0);
+    let post = crate::surface::parse_lenient(v, 0, "fallback");
+    let retired = matches!(&strict, Ok(p) if p.op == Op::Retire);
+    assert_eq!(
+        post.surface.is_none(),
+        retired,
+        "only an accepted retire may leave no surface: {v}"
+    );
+    let Some(s) = &post.surface else {
+        return;
+    };
+    let known = v
+        .get("kind")
+        .and_then(Value::as_str)
+        .is_some_and(|k| k == "comment" || crate::surface::catalogue_names().contains(&k));
+    if !known || strict.is_err() {
+        assert!(
+            matches!(s.kind, Kind::Unclassified(_)),
+            "an untyped payload was typed anyway: {v}"
+        );
+    }
+    if !v.get("weight").is_some_and(Value::is_object) {
+        assert!(
+            s.weight.is_silent(),
+            "a weight nobody declared was filled in: {v}"
+        );
+    }
+    assert!(
+        s.title.chars().count() <= crate::surface::TITLE_MAX_CHARS,
+        "a title longer than its row: {:?}",
+        s.title
+    );
 }
 
 fn run(seed: u64, budget: std::time::Duration, max: u64) -> u64 {
@@ -278,4 +410,184 @@ fn deep() {
     eprintln!("fuzz: seed {seed}, {secs}s");
     let n = run(seed, std::time::Duration::from_secs(secs), u64::MAX);
     eprintln!("fuzz: {n} cases, seed {seed}, no failure");
+}
+
+// ---------------------------------------------------------------------------
+// Found by the fuzzer, and the copy chip's metamorphic relation
+// ---------------------------------------------------------------------------
+
+/// Found on 2026-12-14 by the first pass that reached `usage::parse_epoch`: the
+/// zone after a `+` or `-` was cut by byte, so a multi-byte character there
+/// panicked the reader of a usage file. A stamp that is not one reads as
+/// nothing, the same answer a zone of letters already got.
+#[test]
+fn found_a_reset_stamp_with_a_wide_zone_reads_as_nothing() {
+    for ts in [
+        "2026-01-01T00:00:00+😀",
+        "2026-01-01T00:00:00-a€",
+        "2026-01-01T00:00:00.5+1€",
+    ] {
+        assert_eq!(crate::usage::parse_epoch(ts), None, "{ts:?}");
+    }
+    // The shapes collectors write still read, offset applied.
+    assert_eq!(
+        crate::usage::parse_epoch("1970-01-01T01:00:00+01:00"),
+        Some(0)
+    );
+    assert_eq!(crate::usage::parse_epoch("1970-01-01T00:00:01Z"), Some(1));
+}
+
+/// Greedy word wrap, as an agent's renderer does it: a word that does not fit
+/// starts the next row, and the space before it is dropped.
+fn word_wrap(line: &str, width: usize) -> Vec<String> {
+    let mut rows = vec![String::new()];
+    for w in line.split(' ') {
+        let row = rows.last_mut().expect("never empty");
+        let n = row.chars().count();
+        if n == 0 {
+            row.push_str(w);
+        } else if n + 1 + w.chars().count() <= width {
+            row.push(' ');
+            row.push_str(w);
+        } else {
+            rows.push(w.to_string());
+        }
+    }
+    rows
+}
+
+/// The metamorphic relation the copy chip promises: the same command, wrapped
+/// by an agent at any pane width (with or without Claude Code's two-column
+/// margin), copies back as the same command and keeps its chip; with an
+/// ellipsis in it, it never gets one.
+///
+/// Scoped to where the reflow makes its promise: every word shorter than half
+/// the width (so each wrapped row is at least half full) and no row filled to
+/// the last column at a word boundary, and no row that `doc::is_structural`
+/// reads as a rule. Those two are real defects or ambiguities, not test
+/// conveniences; each is counted here and pinned, failing, in
+/// [`found_a_word_wrap_that_fills_its_row_loses_its_space`] and
+/// [`found_a_wrapped_command_whose_last_row_reads_as_a_rule_splits`].
+#[test]
+fn a_command_copies_the_same_at_every_width() {
+    const VERBS: &[&str] = &[
+        "git",
+        "cargo",
+        "jq",
+        "curl",
+        "gh",
+        "./scripts/land.sh",
+        "TD_FUZZ_SECS=600",
+    ];
+    const WORDS: &[&str] = &[
+        "-C",
+        "/home/me/Work/repo",
+        "log",
+        "--oneline",
+        "-5",
+        "status",
+        "--locked",
+        "origin/dev/0.5.6",
+        "fuzz::deep",
+        "--",
+        "--ignored",
+        "|",
+        "&&",
+        ">",
+        "s.tmp",
+        "https://example.com/a/b?c=d",
+        "'.a.b",
+        "=",
+        "$e[0]'",
+        "settings.json",
+        "é-ñ",
+    ];
+    let chip = crate::pane::is_copyable_command;
+    let reflow = crate::pane::reflow_wrapped_copy;
+    let mut rng = Rng::new(7);
+    let (mut checked, mut full_rows, mut rule_rows) = (0u32, 0u32, 0u32);
+    for _ in 0..300 {
+        let mut cmd = VERBS[rng.below(VERBS.len())].to_string();
+        for _ in 0..=rng.below(12) {
+            cmd.push(' ');
+            cmd.push_str(WORDS[rng.below(WORDS.len())]);
+        }
+        assert!(chip(&cmd), "the generator made a non-command: {cmd:?}");
+        let elided = format!("{cmd} … --release");
+        let longest = cmd.split(' ').map(|w| w.chars().count()).max().unwrap_or(1);
+        for width in (2 * longest + 1)..=140 {
+            for margin in [0usize, 2] {
+                let pad = " ".repeat(margin);
+                let wrapped = |line: &str| {
+                    let rows = word_wrap(line, width);
+                    let full = rows[..rows.len() - 1]
+                        .iter()
+                        .any(|r| r.chars().count() == width);
+                    let text = rows
+                        .iter()
+                        .map(|r| format!("{pad}{r}"))
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                    (text, full)
+                };
+                let (text, full) = wrapped(&cmd);
+                if full {
+                    full_rows += 1;
+                    continue;
+                }
+                if text.split('\n').any(crate::doc::is_structural) {
+                    rule_rows += 1;
+                    continue;
+                }
+                let back = reflow(&text, width + margin);
+                assert_eq!(
+                    back.trim_start(),
+                    cmd,
+                    "width {width}, margin {margin}: {text:?}"
+                );
+                assert!(chip(&back), "lost its chip at width {width}: {back:?}");
+                let (text, _) = wrapped(&elided);
+                assert!(
+                    !chip(&reflow(&text, width + margin)),
+                    "an elided command earned a chip at width {width}"
+                );
+                checked += 1;
+            }
+        }
+    }
+    eprintln!(
+        "copy relation: {checked} wrappings held; set aside {full_rows} that filled a row exactly and {rule_rows} with a row that reads as a rule"
+    );
+    assert!(
+        checked > 10_000,
+        "the relation was barely exercised: {checked}"
+    );
+}
+
+/// The ambiguity the reflow chose, pinned. A row an agent's renderer filled to
+/// the last column at a word boundary reads exactly like a token cut mid-way,
+/// and is glued without its space: `--oneline` and `status` copy as one word.
+/// [`a_command_copies_the_same_at_every_width`] counts how often greedy word
+/// wrap lands there.
+#[test]
+#[ignore = "an ambiguity, not a small fix: from the grid text alone a full row looks the same whether a word or a token ended there; see audits/terminal-delight/properties.md in the 2026-12-14 engineering-practices run"]
+fn found_a_word_wrap_that_fills_its_row_loses_its_space() {
+    assert_eq!(
+        crate::pane::reflow_wrapped_copy("git log --oneline\nstatus", 17),
+        "git log --oneline status"
+    );
+}
+
+/// Found on 2026-12-14 by [`a_command_copies_the_same_at_every_width`], first
+/// run: a command whose wrapped tail is a short run of punctuation (`-- =`)
+/// passes `doc::is_structural`'s rule test (three of its four characters are
+/// `-` or `=`), so the reflow keeps the break and the copy is two lines. The
+/// fix is a judgement about what a rule looks like (length, no spaces, or
+/// box-drawing only) that a person should make, so it is pinned here, failing.
+#[test]
+#[ignore = "the rule test in doc::is_structural reads `-- =` as a horizontal rule; narrowing it is a design call, see audits/terminal-delight/properties.md in the 2026-12-14 engineering-practices run"]
+fn found_a_wrapped_command_whose_last_row_reads_as_a_rule_splits() {
+    let cmd = "cargo > > log -C '.a.b --oneline -- /home/me/Work/repo -- =";
+    let wrapped = "cargo > > log -C '.a.b --oneline -- /home/me/Work/repo\n-- =";
+    assert_eq!(crate::pane::reflow_wrapped_copy(wrapped, 55), cmd);
 }

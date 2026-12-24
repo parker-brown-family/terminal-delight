@@ -736,6 +736,37 @@ pub struct Store {
     pub woke: Vec<WakeRecord>,
 }
 
+impl Store {
+    /// The same records under the numbers a restore just gave out.
+    ///
+    /// `fresh` is every pane that restore started: the saved pane it stands in
+    /// for, if any, and its number now. A new host counts from 1, so an old
+    /// number can be another pane's new one; what was filed under either is
+    /// cleared before anything is filed again. A pane that was not started
+    /// fresh keeps its number and its records.
+    pub fn refiled(&self, fresh: &[(Option<u64>, u64)]) -> Store {
+        let mut next = self.clone();
+        for pane in fresh.iter().flat_map(|(was, now)| was.iter().chain([now])) {
+            next.asleep.remove(&pane.to_string());
+            next.keep_warm.remove(&pane.to_string());
+            next.keep_awake.remove(pane);
+        }
+        for (was, now) in fresh {
+            let Some(was) = was else { continue };
+            if let Some(asleep) = self.asleep.get(&was.to_string()) {
+                next.asleep.insert(now.to_string(), asleep.clone());
+            }
+            if let Some(warm) = self.keep_warm.get(&was.to_string()) {
+                next.keep_warm.insert(now.to_string(), warm.clone());
+            }
+            if self.keep_awake.contains(was) {
+                next.keep_awake.insert(*now);
+            }
+        }
+        next
+    }
+}
+
 /// One wake, as the store keeps it. Only a wake whose new pid is known is
 /// written; a record with no destination would explain nothing.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -892,6 +923,36 @@ mod tests {
         assert!(empty.asleep.is_empty() && empty.keep_awake.is_empty());
     }
 
+    /// A new host counts its panes from 1, so old and new numbers overlap: here
+    /// pane 2's new number is 1 and pane 3's is 2. Each record follows its own
+    /// pane, a record of a pane no longer in the layout does not land on the
+    /// pane that took its number, and a pane that kept its terminal keeps its
+    /// record (issue 1653).
+    #[test]
+    fn records_follow_their_panes_to_a_new_hosts_numbers() {
+        let asleep = |session: &str| Asleep {
+            since_ms: 1,
+            session: session.into(),
+            wake_file: PathBuf::from("/w.sh"),
+            model: None,
+            program: None,
+        };
+        let mut store = Store::default();
+        for (pane, session) in [(1, "closed"), (2, "two"), (3, "three"), (40, "bound")] {
+            store.asleep.insert(pane.to_string(), asleep(session));
+        }
+        store.keep_awake.insert(9);
+        let next = store.refiled(&[(Some(2), 1), (Some(3), 2), (Some(9), 3), (None, 4)]);
+        let filed: Vec<(&str, &str)> = next
+            .asleep
+            .iter()
+            .map(|(pane, a)| (pane.as_str(), a.session.as_str()))
+            .collect();
+        assert_eq!(filed, [("1", "two"), ("2", "three"), ("40", "bound")]);
+        assert_eq!(next.keep_awake.iter().copied().collect::<Vec<_>>(), [3]);
+        assert_eq!(store.refiled(&[]), store);
+    }
+
     fn s(words: &[&str]) -> Vec<String> {
         words.iter().map(|w| w.to_string()).collect()
     }
@@ -960,19 +1021,16 @@ mod tests {
     /// gone; it refuses, saying why, when neither can be done.
     #[test]
     fn a_wake_runs_in_its_own_folder_and_survives_its_program_going() {
-        use std::os::unix::fs::PermissionsExt;
         let dir = std::env::temp_dir().join(format!("td-wake-script-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let (bin, work) = (dir.join("bin"), dir.join("it's work"));
         std::fs::create_dir_all(&bin).unwrap();
         std::fs::create_dir_all(&work).unwrap();
         let agent = bin.join("claude");
-        std::fs::write(
+        crate::testsync::write_program(
             &agent,
             "#!/bin/sh\nprintf '%s\\n' \"$PWD\" \"$@\" > \"$LOG\"\n",
-        )
-        .unwrap();
-        std::fs::set_permissions(&agent, std::fs::Permissions::from_mode(0o755)).unwrap();
+        );
         let (script, log) = (dir.join("wake.sh"), dir.join("seen"));
         let path = format!("{}:/usr/bin:/bin", bin.display());
         let words = ["--model", "it's $HOME `x`", "--resume", "abc-1"];

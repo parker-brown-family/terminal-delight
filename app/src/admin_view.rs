@@ -732,6 +732,67 @@ impl Workspace {
 mod tests {
     use super::*;
 
+    /// Nothing destructive on a first click: the module's own promise. A
+    /// first press on Remove or Prune only arms it; Remove does nothing at
+    /// all without a review, when the choice changed after the review, or on
+    /// a protected machine. The second Remove is shown to reach the run
+    /// branch by a plan file that does not exist, which fails before
+    /// `uninstall::spawn_worker`, so no removal can start here. A second
+    /// Prune is never pressed: it would prune the real builds directory.
+    /// Mutation: skipping Remove's first-press arm (`if false && …`) fails it
+    /// at "a first press arms" (run 2026-12-14).
+    #[gpui::test]
+    fn a_first_press_only_arms_and_remove_needs_a_review_for_this_choice(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (ws, cx, _) = crate::threshing_floor_view::floor_test_fixture(cx);
+        let missing = std::env::temp_dir().join(format!(
+            "td-admin-guard-no-plan-{}.json",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&missing);
+        ws.update(cx, |ws, cx| {
+            // No review: nothing arms, nothing runs.
+            ws.admin.retention = Keep(Retention::Keep);
+            ws.admin.protected = None;
+            ws.admin_remove(cx);
+            assert!(!ws.admin.remove_armed && ws.admin.remove_done.is_none());
+
+            // Reviewed for another choice than the one now set.
+            ws.admin.reviewed = Some((Retention::Delete, missing.clone(), "0".repeat(64)));
+            ws.admin_remove(cx);
+            assert!(!ws.admin.remove_armed && ws.admin.remove_done.is_none());
+
+            // A protected machine, reviewed for this choice.
+            ws.admin.reviewed = Some((Retention::Keep, missing.clone(), "0".repeat(64)));
+            ws.admin.protected = Some("a protection marker".into());
+            ws.admin_remove(cx);
+            assert!(!ws.admin.remove_armed && ws.admin.remove_done.is_none());
+
+            // Reviewed, unprotected: the first press arms and runs nothing.
+            ws.admin.protected = None;
+            ws.admin_remove(cx);
+            assert!(ws.admin.remove_armed, "a first press arms");
+            assert!(ws.admin.remove_done.is_none(), "a first press runs nothing");
+
+            // The second press reaches the run, which stops at the missing plan.
+            ws.admin_remove(cx);
+            assert!(!ws.admin.remove_armed);
+            assert!(
+                matches!(ws.admin.remove_done, Some(Err(_))),
+                "the second press tried to run: {:?}",
+                ws.admin.remove_done
+            );
+
+            // Prune: the first press arms and starts nothing.
+            ws.admin.prune_armed = false;
+            ws.admin.prune_busy = false;
+            ws.admin_prune(cx);
+            assert!(ws.admin.prune_armed, "a first press arms");
+            assert!(!ws.admin.prune_busy, "a first press prunes nothing");
+        });
+    }
+
     #[test]
     fn a_build_whose_use_cannot_be_read_offers_no_count_and_no_prune() {
         let home = std::env::temp_dir().join(format!("td-admin-unknown-{}", std::process::id()));

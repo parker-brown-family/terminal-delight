@@ -747,6 +747,85 @@ fn a_link_claude_wrapped_opens_whole_from_its_second_half(cx: &mut TestAppContex
     );
 }
 
+/// Claude Code keeps its newest table at the width it was drawn for, so a pane
+/// made narrower shows each link chopped to a `…`. Parker, 2026-12-22: *"cannot
+/// ctrl click to open file in terminal delight"*, then *"length of string on
+/// screen seems to matter"*. The whole link comes from the agent's transcript,
+/// by the label beside it when two links were cut to the same text; and a link
+/// nothing can complete is called cut, never missing, and is not opened.
+#[gpui::test]
+fn a_link_claude_cut_short_opens_the_one_its_transcript_holds(cx: &mut TestAppContext) {
+    let dir = Scratch::new("cut-short-link");
+    let film = dir.fixture(PICTURE, "film.png");
+    let page = dir.fixture(PICTURE, "page.png");
+    let url = |p: &std::path::Path| format!("file://{}", p.display());
+    let pull = "https://github.com/o/r/pull/1593";
+    let folder = url(&dir.join(""));
+    let said = format!(
+        "| What | Link |\n|---|---|\n| Film | {} |\n| Page | {} |\n| Pull | {pull} |",
+        url(&film),
+        url(&page)
+    );
+    let transcript = dir.join("session.jsonl");
+    let line = serde_json::json!({ "type": "assistant", "message": { "content": [
+        { "type": "text", "text": said }] } });
+    std::fs::write(&transcript, format!("{line}\n")).expect("the transcript");
+
+    // Both files cut to the folder they share, each row run out to the edge
+    // as Claude draws it, with a rule under it that also reaches the edge.
+    let row = |label: &str, link: &str| format!("  │ {label} │ {link}…");
+    let rule = "  ├──────┼────────────────────────────────…".to_string();
+    let rows = [
+        row("Film", &folder),
+        rule.clone(),
+        row("Page", &folder),
+        rule,
+        row("Pull", "https://github.com/o/r/pull/15"),
+    ];
+    let mut pane = pane_printing(cx, &rows);
+    let ctrl = held(false, true, false, false);
+    let on = |pane: &mut Pane, label: &str| {
+        let row = rows.iter().find(|r| r.contains(label)).expect("a row");
+        // The middle of the whole row, which is inside its link: the two file
+        // links read the same, so only the label tells the rows apart.
+        pane.point_at(row)
+    };
+
+    // Nothing bound yet: the link is cut, and that is what the pane says.
+    for label in ["Film", "Pull"] {
+        let at = on(&mut pane, label);
+        assert_eq!(launched_by(&mut pane, at, ctrl), Vec::<String>::new());
+        assert_eq!(
+            pane.read(|v| v.said.as_ref().map(|s| s.text.clone()))
+                .as_deref(),
+            Some(crate::lang::current().strings().ui.link_cut_short),
+            "{label}"
+        );
+    }
+
+    pane.view
+        .update(pane.cx, |v, _| v.set_transcript(&transcript));
+    for (label, whole) in [
+        ("Page", url(&page)),
+        ("Film", url(&film)),
+        ("Pull", pull.to_string()),
+    ] {
+        let at = on(&mut pane, label);
+        let got = launched_by(&mut pane, at, ctrl);
+        assert!(
+            got.len() == 1 && got[0].ends_with(&format!("xdg-open {whole}")),
+            "ctrl+click on {label} opens the whole link: {got:?}"
+        );
+    }
+    let at = on(&mut pane, "Page");
+    pane.click(at, Pane::alt());
+    assert_eq!(
+        pane.float_path().as_deref(),
+        Some(page.as_path()),
+        "alt+click floats the page"
+    );
+}
+
 /// A pane that has printed the fixture brief's path and a picture's, with a
 /// page engine that lays the brief out without a browser.
 fn pane_showing_a_brief(cx: &mut TestAppContext, tag: &str) -> (Pane, Scratch, String, String) {
@@ -4334,6 +4413,54 @@ fn a_brief_in_the_glow_pane_is_read_from_the_keyboard(cx: &mut TestAppContext) {
     assert!(
         !screen.contains("ok glow") && !screen.contains("okglow") && !screen.contains("gtt"),
         "nothing typed while reading reached the shell: {screen}"
+    );
+}
+
+/// After a person goes to the agent under a page, what they type is the
+/// agent's, with the page still up and clear of the prompt; a press on the
+/// page gives it the reading keys back, and dragging it puts it where the hand
+/// says, over the prompt too.
+///
+/// Mutation-tested: a press that leaves the keys with the agent, and a drag
+/// that leaves the square lifted, each fail this.
+#[gpui::test]
+fn going_to_the_agent_gives_it_the_keys_until_the_page_is_pressed(cx: &mut TestAppContext) {
+    let (mut pane, _dir, brief, _png) = pane_showing_a_brief(cx, "glow-go");
+    read_the_brief_in_the_glow_pane(&mut pane, &brief);
+    pane.settle();
+    let was = pane.float_rect().expect("the square");
+    pane.view.update(pane.cx, |v, cx| v.show_prompt(cx));
+    pane.redraw();
+    let lifted = pane.float_rect().expect("still open");
+    let (_, sy, _, sh) = pane.read(|v| v.tube_rect()).expect("laid out");
+    assert!(
+        lifted.1 + lifted.3 < was.1 + was.3,
+        "{lifted:?} from {was:?}"
+    );
+    pane.keys("z q z q enter");
+    pane.wait_for("zqzq");
+    let reading = |pane: &mut Pane| {
+        pane.view
+            .read_with(pane.cx, |v, cx| v.reading_view(cx).is_some())
+    };
+    assert!(!reading(&mut pane));
+
+    let body = pane.float_zone(FloatHit::Body).expect("its body");
+    pane.click(Pane::middle(body), Default::default());
+    pane.redraw();
+    assert!(reading(&mut pane), "a press on the page reads it again");
+    assert_eq!(pane.float_rect(), Some(lifted), "and does not move it");
+
+    let strip = point(px(lifted.0 + 30.0), px(lifted.1 + 10.0));
+    let low = point(strip.x, px(sy + sh - 4.0));
+    pane.press(strip);
+    pane.drag_to(low);
+    pane.release(low);
+    pane.redraw();
+    let (_, y, _, h) = pane.float_rect().expect("still open");
+    assert!(
+        (y + h - sy - sh).abs() < 1.0,
+        "a hand puts it where it likes"
     );
 }
 

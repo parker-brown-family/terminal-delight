@@ -151,8 +151,11 @@ a pre-release, and it is never *latest*.
 **A release that fixes something inside the session host** (a parsing guard, a
 host-side security fix) says so with the line `TD-Host-Restart: recommended` in
 its notes. The UPDATES panel then tells the person that their terminals are
-covered only once they restart everything, because a window-only update leaves
-the old host parsing.
+covered only once the session host restarts, because a window-only update leaves
+the old host parsing, and after the install it offers Restart the session host.
+The notes name that action, or `terminal-delight update restart-host` from a
+shell, never "restart everything" or "quit every window": closing every window
+leaves the host running for hours.
 `bash scripts/test-release-meta.sh` proves the policy against fixtures. CI runs it
 on every pull request, so the policy can change only by changing that test too.
 

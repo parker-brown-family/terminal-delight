@@ -24,6 +24,18 @@
 //!   be sitting. Enter is pressed once and never again.
 //! - **One at a time per worker.** Prompts to one worker go in send order, the
 //!   next only after the last has ended, so two senders never interleave.
+//!   A prompt's wait for rest stands still while the worker takes a turn for
+//!   a prompt ahead of it, so a long turn never spends the next sender's wait
+//!   ([`Sent::waiting_from`]).
+//!
+//! A **steer** ([`Sent::steer`]) bends the first and third rules and no other.
+//! It may be typed while the worker is working, because a working Claude Code
+//! or Codex takes a message entered mid-turn and hands it to the model at its
+//! next tool call, the way a person steers a busy agent; and it is not held
+//! behind the worker's queue. It never shares the keyboard: nothing is pasted
+//! while another prompt to the same worker sits pasted and not yet entered.
+//! Parker, 2026-11-19: "coordinator can prompt while a worker is working"
+//! (#1515).
 
 use std::collections::{HashMap, VecDeque};
 use std::io::{self, Write as _};
@@ -110,6 +122,11 @@ pub enum Seen {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Worker {
     pub seen: Seen,
+    /// The screen shows, beyond doubt, a turn running now
+    /// ([`crate::hud::turn_is_running`]). [`Seen::Working`] is looser: an old
+    /// status row satisfies it, which is safe for everything but typing. Only a
+    /// steer types into a running turn, and only on this.
+    pub running: bool,
     /// The worker's state in the person's words, for `prompt_status`.
     pub label: String,
     /// Whether the program at the worker's prompt has asked for bracketed
@@ -127,9 +144,31 @@ pub struct Worker {
     /// checked again on every tick: an erased line stops a prompt that has not
     /// been typed.
     pub allowed: Result<(), Refusal>,
+    /// Something about this worker is not known just now, in the words to say
+    /// so, and nothing is typed until it is: neither the paste nor the Enter.
+    pub unsure: Option<&'static str>,
     /// The worker's shell pid as the window found it: a woken worker has a
     /// new one, and the prompt follows it.
     pub pid: Option<u32>,
+}
+
+impl Seen {
+    /// What a live agent's screen says to a prompt, given the state the reader
+    /// made of it. A question to the person outranks a turn and rest alike:
+    /// the reader decides those two without knowing every dialog, and typing on
+    /// its word alone could answer one.
+    pub fn of_screen(state: crate::hud::AgentState, rows: &[String]) -> Self {
+        use crate::hud::AgentState;
+        match state {
+            AgentState::Error => Self::Errored,
+            AgentState::Resting | AgentState::Asleep => Self::Dormant,
+            _ if crate::hud::asks_the_person(rows) => Self::Blocked,
+            AgentState::Idle => Self::Ready,
+            AgentState::Working => Self::Working,
+            AgentState::Blocked => Self::Blocked,
+            AgentState::Finished | AgentState::Unknown => Self::Unreadable,
+        }
+    }
 }
 
 impl Worker {
@@ -137,6 +176,7 @@ impl Worker {
     pub fn gone() -> Self {
         Self {
             seen: Seen::Gone,
+            running: false,
             label: "gone".to_string(),
             takes_paste: false,
             picker: false,
@@ -144,6 +184,7 @@ impl Worker {
             turn_began_ms: None,
             rows: Vec::new(),
             allowed: Err(Refusal::Gone),
+            unsure: None,
             pid: None,
         }
     }
@@ -233,6 +274,13 @@ pub struct Sent {
     pub brief_len: usize,
     pub brief_sha256: String,
     pub sent_ms: u64,
+    /// Where its wait for rest is counted from: its send, moved on while the
+    /// worker is taking a turn for a prompt ahead of it, so it reaches the
+    /// head of its worker's queue with its whole wait still to run (#1576).
+    pub waiting_from: u64,
+    /// Typed into the turn the worker is in, not after it (see the module's
+    /// rules). The sender asked for it with `prompt_agent`'s `steer`.
+    pub steer: bool,
     pub stage: PromptStage,
     /// When it was last woken, while asleep or resting.
     pub woke_ms: Option<u64>,
@@ -240,6 +288,9 @@ pub struct Sent {
     /// this prompt, so the worker is told what it lost (see [`paste_text`]).
     pub restarted: bool,
     pub pasted_ms: Option<u64>,
+    /// Pasted into a running turn, not at rest: its Enter needs that turn, or
+    /// rest, on the screen still.
+    pub mid_turn: bool,
     /// The bottom rows of the worker's screen just before the paste.
     pub before: Vec<String>,
     pub entered_ms: Option<u64>,
@@ -254,6 +305,9 @@ pub struct Sent {
     pub probing: bool,
     pub probed_ms: Option<u64>,
     pub ended_ms: Option<u64>,
+    /// The worker was seen taking it. Kept past the end, where a failure alone
+    /// cannot say whether the words had reached anyone.
+    pub taken: bool,
 }
 
 impl Sent {
@@ -301,6 +355,8 @@ pub struct NewPrompt {
     pub brief_len: usize,
     pub brief_sha256: String,
     pub now_ms: u64,
+    /// A steer: typed into the worker's running turn ([`Sent::steer`]).
+    pub steer: bool,
 }
 
 /// A minimal, durable record that a sender used one key. It carries no brief,
@@ -515,7 +571,9 @@ impl PromptBook {
     /// Take a prompt the rules allowed. A key this sender used before names
     /// that prompt, which is returned as it is, so a retried call never types
     /// twice. One prompt in flight from a sender to a worker: a second while
-    /// the first is open is refused.
+    /// the first is open is refused. A steer is the exception, because the
+    /// turn it steers is usually the sender's own open prompt: it is refused
+    /// only while the sender's last steer to that worker is not yet typed.
     pub fn send(&mut self, p: NewPrompt) -> Result<Taken, Refusal> {
         if let Some(key) = &p.key {
             if let Some(status) = self.status_for_key(p.sender_pane, key, p.now_ms) {
@@ -525,9 +583,14 @@ impl PromptBook {
                 return Err(Refusal::PromptKeyStoreUnavailable);
             }
         }
-        if self
-            .open()
-            .any(|s| s.sender_pane == p.sender_pane && s.target_pid == p.target_pid)
+        // A person reads several pages and sends each: theirs queue, up to the
+        // reader's own limit.
+        if !crate::reader::is_sender(p.sender_pane)
+            && self.open().any(|s| {
+                s.sender_pane == p.sender_pane
+                    && s.target_pid == p.target_pid
+                    && (!p.steer || (s.steer && !s.stage.is_typed()))
+            })
         {
             return Err(Refusal::PromptBusy);
         }
@@ -542,12 +605,15 @@ impl PromptBook {
             brief_len: p.brief_len,
             brief_sha256: p.brief_sha256,
             sent_ms: p.now_ms,
+            waiting_from: p.now_ms,
+            steer: p.steer,
             stage: PromptStage::Waiting {
                 worker: String::new(),
             },
             woke_ms: None,
             restarted: false,
             pasted_ms: None,
+            mid_turn: false,
             before: Vec::new(),
             entered_ms: None,
             errored_ms: None,
@@ -557,6 +623,7 @@ impl PromptBook {
             probing: false,
             probed_ms: None,
             ended_ms: None,
+            taken: false,
         };
         let status = s.status(p.now_ms);
         if let Some(key) = &s.key {
@@ -664,23 +731,85 @@ impl PromptBook {
     }
 
     /// One look at every worker with an open prompt. `look` is asked once per
-    /// worker, for its head prompt only, so a worker's queue moves one prompt
-    /// at a time; the answer is what the window must do, in order.
+    /// worker for its head prompt, so a worker's queue moves one prompt at a
+    /// time, and once more for one steer behind the head; the answer is what
+    /// the window must do, in order. A prompt not yet typed is not looked at
+    /// while another prompt to its worker is pasted and waiting for Enter, so
+    /// two pastes never share the worker's prompt.
     pub fn tick(&mut self, now_ms: u64, mut look: impl FnMut(&Sent) -> Worker) -> Vec<Act> {
         let mut acts = Vec::new();
-        let mut seen_workers: Vec<u32> = Vec::new();
+        // Each worker looked at, and whether its head prompt has been typed.
+        let mut seen_workers: Vec<(u32, bool)> = Vec::new();
+        let mut steered: Vec<u32> = Vec::new();
+        let mut typing: Vec<(u32, AskId)> = self
+            .sent
+            .iter()
+            .filter(|s| s.stage == PromptStage::Typing)
+            .map(|s| (s.target_pid, s.id))
+            .collect();
         for i in 0..self.sent.len() {
             let pid = self.sent[i].target_pid;
-            if !self.sent[i].stage.is_open() || seen_workers.contains(&pid) {
+            if !self.sent[i].stage.is_open() {
                 continue;
             }
-            seen_workers.push(pid);
+            let id = self.sent[i].id;
+            // Whether a prompt ahead of it was looked at, and if so whether
+            // that prompt has been typed.
+            let ahead = seen_workers
+                .iter()
+                .find(|(p, _)| *p == pid)
+                .map(|&(_, typed)| typed);
+            let head = ahead.is_none();
+            let keyboard_taken = typing.iter().any(|&(p, other)| p == pid && other != id);
+            let untyped = !self.sent[i].stage.is_typed();
+            // One steer not yet typed is looked at per worker per look; one
+            // already typed is followed to its end like any other, and holds
+            // no later steer back.
+            let steer_now = !head && self.sent[i].steer && (!untyped || !steered.contains(&pid));
+            if steer_now && untyped {
+                steered.push(pid);
+            }
+            if (!head && !steer_now) || (untyped && keyboard_taken) {
+                // Behind another prompt, or kept off a prompt another paste is
+                // using, it is not looked at. While the worker is taking the
+                // head prompt's turn its wait stands still, however long the
+                // turn runs (#1576); while that prompt is itself still waiting
+                // for rest, its wait runs out too: a person's notes can hold the
+                // head for hours.
+                if head {
+                    seen_workers.push((pid, false));
+                }
+                let head_typed = ahead == Some(true);
+                let s = &mut self.sent[i];
+                if !matches!(s.stage, PromptStage::Waiting { .. }) {
+                    continue;
+                }
+                if head_typed {
+                    s.waiting_from = now_ms;
+                } else if overdue(s, now_ms) {
+                    end(
+                        s,
+                        failed("another prompt was still ahead of it when its wait ran out"),
+                        now_ms,
+                    );
+                    acts.push(Act::Record(s.id));
+                }
+                continue;
+            }
             let w = look(&self.sent[i]);
             let s = &mut self.sent[i];
             let before = s.stage.word();
-            step(s, &w, now_ms, &mut acts);
+            step(s, &w, now_ms, &mut acts, !head);
             if s.stage.word() != before {
                 acts.push(Act::Record(s.id));
+            }
+            // A head that ended on this look is not a turn under way: one that
+            // gave up waiting for rest leaves those behind it their own clocks.
+            if head {
+                seen_workers.push((pid, s.stage.is_open() && s.stage.is_typed()));
+            }
+            if s.stage == PromptStage::Typing {
+                typing.push((pid, s.id));
             }
         }
         self.prune(now_ms);
@@ -716,8 +845,22 @@ fn end(s: &mut Sent, stage: PromptStage, now_ms: u64) {
     s.probing = false;
 }
 
-/// One prompt's move on one tick.
-fn step(s: &mut Sent, w: &Worker, now: u64, acts: &mut Vec<Act>) {
+/// Whether a prompt has waited as long as its sender's kind waits.
+fn overdue(s: &Sent, now: u64) -> bool {
+    let most = if crate::reader::is_sender(s.sender_pane) {
+        crate::reader::WAIT_MS
+    } else {
+        WAIT_FOR_REST_MS
+    };
+    now.saturating_sub(s.waiting_from) > most
+}
+
+/// One prompt's move on one tick. `behind` is a steer looked at past the head
+/// of its worker's queue: it may only be typed into a turn that is running,
+/// the one it was sent to steer. At rest or asleep it waits for its place, so
+/// it never starts a turn of its own while the prompt ahead of it is still
+/// having its reply read, and never wakes a worker the head is waking.
+fn step(s: &mut Sent, w: &Worker, now: u64, acts: &mut Vec<Act>, behind: bool) {
     // A probe that never answers must not hold the prompt open: past the
     // take-up limit it is dropped, and a late answer changes nothing.
     let past_take_up = s
@@ -766,9 +909,14 @@ fn step(s: &mut Sent, w: &Worker, now: u64, acts: &mut Vec<Act>) {
                 end(s, failed(r.why()), now);
                 return;
             }
-            if now.saturating_sub(s.sent_ms) > WAIT_FOR_REST_MS {
+            if overdue(s, now) {
+                let long = if crate::reader::is_sender(s.sender_pane) {
+                    "twelve hours"
+                } else {
+                    "ten minutes"
+                };
                 let why = format!(
-                    "the worker did not come to rest at its prompt within ten minutes (it was {})",
+                    "the worker did not come to rest at its prompt within {long} (it was {})",
                     w.label
                 );
                 end(s, failed(&why), now);
@@ -777,16 +925,34 @@ fn step(s: &mut Sent, w: &Worker, now: u64, acts: &mut Vec<Act>) {
             let quiet = w
                 .person_key_ms
                 .is_none_or(|t| now.saturating_sub(t) >= QUIET_MS);
+            // A steer is typed into a running turn as well as at rest; every
+            // other rule of typing holds for it.
+            let at_prompt = if behind {
+                s.steer && w.seen == Seen::Working
+            } else {
+                w.seen == Seen::Ready || (s.steer && w.seen == Seen::Working)
+            };
             let worker = match w.seen {
-                Seen::Ready if w.picker => "showing a picker for its person".to_string(),
-                Seen::Ready if !quiet => "being typed in by its person".to_string(),
-                Seen::Ready if !w.takes_paste => {
+                Seen::Ready | Seen::Dormant if behind => {
+                    format!("{}; a prompt ahead of it goes first", w.label)
+                }
+                _ if at_prompt && w.picker => "showing a picker for its person".to_string(),
+                _ if at_prompt && !quiet => "being typed in by its person".to_string(),
+                _ if at_prompt && !w.takes_paste => {
                     "at a prompt that does not take a paste".to_string()
                 }
                 Seen::Ready if !settled => "coming to rest".to_string(),
-                Seen::Ready => {
+                _ if at_prompt && w.unsure.is_some() => w.unsure.unwrap_or_default().to_string(),
+                Seen::Working if at_prompt && !w.running => {
+                    format!(
+                        "{}, but its screen does not show a running turn clearly",
+                        w.label
+                    )
+                }
+                _ if at_prompt => {
                     s.before = w.rows.clone();
                     s.pasted_ms = Some(now);
+                    s.mid_turn = w.seen == Seen::Working;
                     s.stage = PromptStage::Typing;
                     acts.push(Act::Paste(s.id));
                     return;
@@ -798,6 +964,8 @@ fn step(s: &mut Sent, w: &Worker, now: u64, acts: &mut Vec<Act>) {
                     }
                     format!("{}; waking it", w.label)
                 }
+                // Its state can still be called working: see `Seen::of_screen`.
+                Seen::Blocked => "showing a question for its person".to_string(),
                 _ => w.label.clone(),
             };
             s.stage = PromptStage::Waiting { worker };
@@ -823,6 +991,8 @@ fn step(s: &mut Sent, w: &Worker, now: u64, acts: &mut Vec<Act>) {
                 return;
             }
             let hold = match w.seen {
+                // A steer was pasted into a running turn on purpose.
+                Seen::Working if s.steer => None,
                 Seen::Working => Some("it started working on something else before Enter"),
                 Seen::Blocked => Some("a prompt for its person came up before Enter"),
                 Seen::Errored => Some("an error came up on its screen before Enter"),
@@ -841,6 +1011,26 @@ fn step(s: &mut Sent, w: &Worker, now: u64, acts: &mut Vec<Act>) {
                     )),
                     now,
                 );
+                return;
+            }
+            // A steer into a turn is entered on the same proof it was pasted on:
+            // a screen that has stopped giving it is waited for, not trusted.
+            let unclear = match w.seen {
+                Seen::Working => s.steer && !w.running,
+                Seen::Unreadable => s.mid_turn,
+                _ => false,
+            }
+            .then_some("its screen no longer shows a running turn clearly");
+            if let Some(what) = w.unsure.or(unclear) {
+                if since >= SHOW_PASTE_MS {
+                    end(
+                        s,
+                        failed(&format!(
+                            "pasted, not sent: {what}. The words may be sitting at its prompt."
+                        )),
+                        now,
+                    );
+                }
                 return;
             }
             if shows_paste(&s.before, &w.rows, s.id) {
@@ -865,6 +1055,9 @@ fn step(s: &mut Sent, w: &Worker, now: u64, acts: &mut Vec<Act>) {
             // begin after Enter — one that began and ended between two looks.
             let worked = matches!(s.stage, PromptStage::Working { .. })
                 || w.turn_began_ms.is_some_and(|t| t >= entered);
+            // Not the stage: an error on screen reads as `Working` there, and it
+            // can come up before a turn has begun.
+            s.taken |= w.seen == Seen::Working || w.turn_began_ms.is_some_and(|t| t >= entered);
             if w.seen == Seen::Errored {
                 let since = *s.errored_ms.get_or_insert(now);
                 if now.saturating_sub(since) >= ERROR_ENDS_MS {
@@ -1094,6 +1287,11 @@ pub const WOKEN_NOTE: &str = "[You were asleep, and Terminal Delight restarted y
      saved conversation for this prompt. Anything that lived only in your old process is gone: \
      background shells, permissions granted for that session only, and running loops.]";
 
+/// The line under a steer's header: it arrived while the worker was working,
+/// and is meant for the turn it is in, not for after it.
+pub const STEER_NOTE: &str = "[Sent as a steer while you were working: take it into account in \
+     the work you are doing now, rather than after it.]";
+
 /// The words pasted for `s`: its text, with [`WOKEN_NOTE`] under the header
 /// when the window restarted the worker for it. The header stays the first
 /// line, so the prompt's number is where it is looked for.
@@ -1194,8 +1392,9 @@ pub fn last_reply(jsonl: &str, id: AskId) -> Result<String, &'static str> {
 }
 
 /// A turn the person, or a prompt, typed: Claude Code's `user` entry whose
-/// content is words rather than a tool's result, or Codex's `response_item`
-/// message from the user.
+/// content is words rather than a tool's result, its `queued_command`
+/// attachment for words entered mid-turn, or Codex's `response_item` message
+/// from the user.
 fn is_user_turn(v: &serde_json::Value) -> bool {
     match v["type"].as_str() {
         Some("user") => match &v["message"]["content"] {
@@ -1206,6 +1405,10 @@ fn is_user_turn(v: &serde_json::Value) -> bool {
         Some("response_item") => {
             v["payload"]["type"] == "message" && v["payload"]["role"] == "user"
         }
+        // A message entered while Claude Code was working (a steer): it
+        // reaches the model at the next tool call and is written as an
+        // attachment, not as a turn of its own.
+        Some("attachment") => v["attachment"]["type"] == "queued_command",
         _ => false,
     }
 }
@@ -1286,7 +1489,147 @@ mod tests {
             brief_len: 12,
             brief_sha256: "x".into(),
             now_ms: T0,
+            steer: false,
         }
+    }
+
+    fn steer(id: u64, sender: u64, pid: u32) -> NewPrompt {
+        NewPrompt {
+            steer: true,
+            ..new(id, sender, pid, None)
+        }
+    }
+
+    fn notes(id: u64, pid: u32) -> NewPrompt {
+        NewPrompt {
+            key: Some(format!("send-{id}")),
+            text: compose(&crate::reader::header(AskId(id)), "yes"),
+            ..new(id, crate::reader::SENDER, pid, None)
+        }
+    }
+
+    /// A person's notes outwait a long turn, several sends queue, and an
+    /// agent's prompt behind them still gives up at its own ten minutes.
+    ///
+    /// Mutation-tested: giving the reader an agent's ten minutes, dropping
+    /// its exemption from one at a time, and dropping the look at prompts
+    /// behind the head each fail this.
+    #[test]
+    fn a_persons_notes_wait_out_a_long_turn_and_hold_nobody_behind_them_open() {
+        let mut b = PromptBook::default();
+        assert!(matches!(b.send(notes(1, 500)), Ok(Taken::New(_))));
+        assert!(matches!(b.send(notes(2, 500)), Ok(Taken::New(_))));
+        b.send(new(3, 10, 500, None)).unwrap();
+        let acts = b.tick(T0 + WAIT_FOR_REST_MS + 1, |_| worker(Seen::Working));
+        assert!(b.get(AskId(1)).unwrap().stage.is_open());
+        assert!(b.get(AskId(2)).unwrap().stage.is_open());
+        assert!(matches!(
+            b.get(AskId(3)).unwrap().stage,
+            PromptStage::Failed { .. }
+        ));
+        assert!(acts.contains(&Act::Record(AskId(3))));
+        assert!(!acts.iter().any(|a| matches!(a, Act::Paste(_))));
+        b.tick(T0 + crate::reader::WAIT_MS + 1, |_| worker(Seen::Working));
+        for id in [1, 2] {
+            assert!(matches!(
+                b.get(AskId(id)).unwrap().stage,
+                PromptStage::Failed { .. }
+            ));
+        }
+        assert!(crate::reader::standing(b.get(AskId(1))).contains("twelve hours"));
+    }
+
+    /// While something about the worker is not known, neither the paste nor the
+    /// Enter goes, and a paste left without its Enter says so. An error that
+    /// comes up straight after Enter is not the agent taking the words.
+    ///
+    /// Mutation-tested: dropping the hold at either step, and counting the
+    /// `Working` stage as taken, each fail this.
+    #[test]
+    fn notes_are_held_while_the_conversation_is_unknown_and_an_error_is_not_delivery() {
+        let unsure = || Worker {
+            unsure: Some("not known"),
+            ..worker(Seen::Ready)
+        };
+        let mut b = PromptBook::default();
+        b.send(notes(1, 500)).unwrap();
+        b.tick(T0, |_| unsure());
+        assert!(b.tick(T0 + SETTLE_MS, |_| unsure()).is_empty());
+        assert!(crate::reader::standing(b.get(AskId(1))).contains("not known"));
+        // Known again: pasted. Unknown again before Enter: no Enter, though
+        // the paste is there to see.
+        let t = T0 + SETTLE_MS + 1;
+        assert!(b
+            .tick(t, |_| worker(Seen::Ready))
+            .contains(&Act::Paste(AskId(1))));
+        let shown = tag(AskId(1));
+        let landed = |w: Worker| with_rows(w, &[&shown, "? for shortcuts"]);
+        assert!(b.tick(t + ENTER_AFTER_MS, |_| landed(unsure())).is_empty());
+        let mut lost = b;
+        let mut b = PromptBook::default();
+        lost.tick(t + SHOW_PASTE_MS, |_| landed(unsure()));
+        assert!(crate::reader::standing(lost.get(AskId(1))).contains("left_at_prompt"));
+
+        b.send(notes(2, 500)).unwrap();
+        b.tick(T0, |_| worker(Seen::Ready));
+        b.tick(T0 + SETTLE_MS, |_| worker(Seen::Ready));
+        let t = T0 + SETTLE_MS + ENTER_AFTER_MS;
+        let shown = tag(AskId(2));
+        let acts = b.tick(t, |_| {
+            with_rows(worker(Seen::Ready), &[&shown, "? for shortcuts"])
+        });
+        assert!(acts.contains(&Act::Enter(AskId(2))));
+        for later in [1, 1_000, ERROR_ENDS_MS + 2] {
+            b.tick(t + later, |_| worker(Seen::Errored));
+            assert!(!crate::reader::standing(b.get(AskId(2))).contains("delivered"));
+        }
+        assert!(!b.get(AskId(2)).unwrap().stage.is_open());
+        assert!(crate::reader::standing(b.get(AskId(2))).contains("unknown"));
+    }
+
+    /// What Hotiron is told at each stage: delivered only once the agent
+    /// was seen taking the words, and unknown where nobody can say.
+    #[test]
+    fn the_reader_is_told_delivered_only_when_the_agent_took_it() {
+        let state = |s: &Sent| {
+            let v: serde_json::Value =
+                serde_json::from_str(&crate::reader::standing(Some(s))).unwrap();
+            (
+                v["state"].as_str().unwrap().to_string(),
+                v["code"].as_str().unwrap_or_default().to_string(),
+            )
+        };
+        let mut b = PromptBook::default();
+        b.send(notes(1, 500)).unwrap();
+        let s = b.get(AskId(1)).unwrap().clone();
+        let at = |stage, f: &dyn Fn(&mut Sent)| {
+            let mut s = Sent { stage, ..s.clone() };
+            f(&mut s);
+            state(&s)
+        };
+        let says = |a: &str, b: &str| (a.to_string(), b.to_string());
+        assert_eq!(state(&s), says("waiting", ""));
+        assert_eq!(at(PromptStage::Typing, &|_| ()), says("waiting", ""));
+        assert_eq!(at(PromptStage::Delivered, &|_| ()), says("waiting", ""));
+        // An error on screen reads as working too. Only a turn seen is one.
+        let working = PromptStage::Working { worker: "x".into() };
+        assert_eq!(at(working.clone(), &|_| ()), says("waiting", ""));
+        assert_eq!(at(working, &|s| s.taken = true), says("delivered", ""));
+        let finished = |reply: Option<&str>| PromptStage::Finished {
+            reply: reply.map(str::to_string),
+            reply_unknown: None,
+        };
+        assert_eq!(at(finished(Some("ok")), &|_| ()), says("delivered", ""));
+        assert_eq!(at(finished(None), &|_| ()), says("unknown", ""));
+        let pasted = |s: &mut Sent| s.pasted_ms = Some(T0);
+        let entered = |s: &mut Sent| (s.pasted_ms, s.entered_ms) = (Some(T0), Some(T0));
+        let taken = |s: &mut Sent| (s.entered_ms, s.taken) = (Some(T0), true);
+        assert_eq!(at(failed("w"), &|_| ()), says("refused", "not_typed"));
+        assert_eq!(at(failed("w"), &pasted), says("refused", "left_at_prompt"));
+        assert_eq!(at(failed("w"), &entered), says("unknown", ""));
+        assert_eq!(at(failed("w"), &taken), says("delivered", ""));
+        assert_eq!(at(PromptStage::Expired, &|_| ()), says("unknown", ""));
+        assert!(crate::reader::standing(None).contains("unknown"));
     }
 
     /// The first look after the pause before Enter.
@@ -1295,6 +1638,7 @@ mod tests {
     fn worker(seen: Seen) -> Worker {
         Worker {
             seen,
+            running: seen == Seen::Working,
             label: format!("{seen:?}").to_lowercase(),
             takes_paste: true,
             picker: false,
@@ -1302,6 +1646,7 @@ mod tests {
             turn_began_ms: None,
             rows: vec!["\u{2500}".repeat(20), "> ".into(), "? for shortcuts".into()],
             allowed: Ok(()),
+            unsure: None,
             pid: None,
         }
     }
@@ -1364,6 +1709,72 @@ mod tests {
                 reply_unknown: None
             }
         );
+    }
+
+    /// #1576, the issue's own reproducer: two senders prompt one worker at
+    /// once, and the first sender's turn runs past ten minutes. The second
+    /// prompt is typed once the worker settles, because its wait for rest
+    /// stood still while the worker took the turn ahead of it. Once it is at
+    /// the head its ten minutes run as before.
+    ///
+    /// Mutation-tested: counting the wait from the send again (the old
+    /// `sent_ms`) fails this where prompt 2 should be pasted; treating a head
+    /// that ended on its look as a turn under way fails the notes test above.
+    #[test]
+    fn a_long_turn_ahead_does_not_spend_the_next_senders_wait() {
+        // Drive prompt 1 to Working, then keep it working past ten minutes.
+        let run_first = |b: &mut PromptBook| -> u64 {
+            b.send(new(1, 1, 500, None)).unwrap();
+            b.send(new(2, 2, 500, None)).unwrap();
+            b.tick(T0 + 10, |_| worker(Seen::Ready));
+            let t = T0 + 10 + SETTLE_MS;
+            assert!(b
+                .tick(t, |_| worker(Seen::Ready))
+                .contains(&Act::Paste(AskId(1))));
+            let pasted = with_rows(
+                worker(Seen::Unreadable),
+                &["> [Threshing Floor prompt 1, from planner"],
+            );
+            assert!(b
+                .tick(t + E, |_| pasted.clone())
+                .contains(&Act::Enter(AskId(1))));
+            let mut now = t + E;
+            while now < T0 + WAIT_FOR_REST_MS + 60_000 {
+                now += 30_000;
+                b.tick(now, |_| worker(Seen::Working));
+                assert!(
+                    stage(b, 2).is_open(),
+                    "prompt 2 failed behind a turn at {now}"
+                );
+            }
+            assert!(matches!(stage(b, 1), PromptStage::Working { .. }));
+            // Back at rest: prompt 1 is read and finished.
+            b.tick(now + 1_000, |_| worker(Seen::Ready));
+            let acts = b.tick(now + 1_000 + SETTLE_MS, |_| worker(Seen::Ready));
+            assert_eq!(acts, vec![Act::ReadReply(AskId(1))]);
+            assert!(b.replied(AskId(1), Ok("done".into()), now + 1_000 + SETTLE_MS));
+            now + 1_000 + SETTLE_MS
+        };
+
+        let mut b = PromptBook::default();
+        let done = run_first(&mut b);
+        assert!(matches!(stage(&b, 2), PromptStage::Waiting { .. }));
+        b.tick(done + 100, |_| worker(Seen::Ready));
+        let acts = b.tick(done + 100 + SETTLE_MS, |_| worker(Seen::Ready));
+        assert!(acts.contains(&Act::Paste(AskId(2))), "{:?}", stage(&b, 2));
+        assert_eq!(stage(&b, 2), PromptStage::Typing);
+
+        // At the head, a worker that never rests still costs it ten minutes,
+        // counted from when the turn ahead ended, not before.
+        let mut b = PromptBook::default();
+        let done = run_first(&mut b);
+        b.tick(done + WAIT_FOR_REST_MS - 1_000, |_| worker(Seen::Working));
+        assert!(stage(&b, 2).is_open());
+        b.tick(done + WAIT_FOR_REST_MS + 1_000, |_| worker(Seen::Working));
+        match stage(&b, 2) {
+            PromptStage::Failed { why } => assert!(why.contains("ten minutes"), "{why}"),
+            other => panic!("still {other:?}"),
+        }
     }
 
     /// Nothing is typed into a worker that is not at its own prompt at rest.
@@ -1922,6 +2333,619 @@ mod tests {
         assert!(b.send(new(4, 1, 500, None)).is_ok());
     }
 
+    /// A steer reaches a worker in the middle of a turn: pasted on the first
+    /// look at a working worker, entered once the paste shows, and finished
+    /// with its reply when the worker comes to rest (#1515).
+    #[test]
+    fn a_steer_is_typed_into_a_working_worker() {
+        let mut b = PromptBook::default();
+        b.send(steer(7, 1, 500)).unwrap();
+        let acts = b.tick(T0 + 10, |_| worker(Seen::Working));
+        assert_eq!(acts, vec![Act::Paste(AskId(7)), Act::Record(AskId(7))]);
+        // Still working when the paste shows: that is not a reason to hold Enter.
+        let pasted = with_rows(
+            worker(Seen::Working),
+            &["> [Threshing Floor prompt 7, from planner"],
+        );
+        let acts = b.tick(T0 + 10 + E, |_| pasted.clone());
+        assert_eq!(acts, vec![Act::Enter(AskId(7)), Act::Record(AskId(7))]);
+        b.tick(T0 + 10 + E + 1_000, |_| worker(Seen::Working));
+        assert!(matches!(stage(&b, 7), PromptStage::Working { .. }));
+        let t = T0 + 10 + E + 2_000;
+        assert_eq!(b.tick(t, |_| worker(Seen::Ready)), vec![]);
+        assert_eq!(
+            b.tick(t + SETTLE_MS, |_| worker(Seen::Ready)),
+            vec![Act::ReadReply(AskId(7))]
+        );
+    }
+
+    /// Steering bends when a prompt may be typed, and nothing else: a person
+    /// typing, a picker, a prompt without bracketed paste, a worker unsure,
+    /// a dialog, an error or a screen nobody can read each hold it back.
+    #[test]
+    #[allow(clippy::type_complexity)]
+    fn a_steer_is_never_typed_over_a_person_or_a_dialog() {
+        let cases: [(&str, Seen, fn(&mut Worker)); 7] = [
+            ("person typing", Seen::Working, |w| {
+                w.person_key_ms = Some(T0 + 5)
+            }),
+            ("picker", Seen::Working, |w| w.picker = true),
+            ("no bracketed paste", Seen::Working, |w| {
+                w.takes_paste = false
+            }),
+            ("unsure", Seen::Working, |w| w.unsure = Some("not sure")),
+            ("dialog", Seen::Blocked, |_| {}),
+            ("error", Seen::Errored, |_| {}),
+            ("unreadable", Seen::Unreadable, |_| {}),
+        ];
+        for (name, seen, change) in cases {
+            let mut b = PromptBook::default();
+            b.send(steer(1, 1, 500)).unwrap();
+            let mut w = worker(seen);
+            change(&mut w);
+            for t in [T0 + 10, T0 + 10 + SETTLE_MS] {
+                let acts = b.tick(t, |_| w.clone());
+                assert!(!acts.contains(&Act::Paste(AskId(1))), "{name}: {acts:?}");
+            }
+            assert!(
+                matches!(stage(&b, 1), PromptStage::Waiting { .. }),
+                "{name}"
+            );
+        }
+    }
+
+    /// A worker read off a real screen by the real parsers, the way the
+    /// window reads one, so a screen that fools a parser fools the test too.
+    fn on_screen(rows: &[&str]) -> Worker {
+        let rows: Vec<String> = rows.iter().map(|r| r.to_string()).collect();
+        let state = crate::hud::parse_status_line(&rows).state;
+        let seen = Seen::of_screen(state, &rows);
+        Worker {
+            running: crate::hud::turn_is_running(&rows),
+            rows,
+            ..worker(seen)
+        }
+    }
+
+    const RULE: &str = "\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}";
+    /// A subagent that finished: its row stays on screen (pull request 1643).
+    const DONE_ROW: &str = "  \u{23bf}  Done (15 tool uses \u{b7} 72.1k tokens \u{b7} 1m 20s)";
+    const SPINNER: &str = "\u{2722} Skedaddling\u{2026} (running PostToolUse hooks\u{2026} 2/3 \u{b7} 1m 40s \u{b7} \u{2193} 8.6k tokens)";
+    const WORKING_FOOTER: &str =
+        "  \u{23f5}\u{23f5} auto mode on \u{b7} 1 shell \u{b7} esc to interrupt \u{b7} \u{2190} 8 agents \u{b7} \u{2193} to manage";
+    const REST_FOOTER: &str =
+        "  \u{23f5}\u{23f5} auto mode on (shift+tab to cycle) \u{b7} \u{2190} 8 agents";
+    const CODEX_WORKING: &str = "\u{2022} Working (1h 34m 57s \u{2022} esc to interrupt)";
+    const CODEX_FOOTER: &str = "  GPT-6.2-Astra high \u{b7} ~/Work/terminal-delight";
+
+    /// Every question to the person the screen readers know, as drawn.
+    fn dialogs() -> Vec<(&'static str, Vec<&'static str>)> {
+        vec![
+            (
+                "permission",
+                vec![
+                    RULE,
+                    " Bash command",
+                    "   git push origin main",
+                    " Do you want to proceed?",
+                    " \u{276f} 1. Yes",
+                    "   2. No",
+                ],
+            ),
+            (
+                "edit, boxed",
+                vec![
+                    "\u{2502} Do you want to make this edit to pane.rs?        \u{2502}",
+                    "\u{2502}   1. Yes                                          \u{2502}",
+                    "\u{2502} \u{276f} 2. No                                           \u{2502}",
+                ],
+            ),
+            (
+                "folder trust",
+                vec![
+                    RULE,
+                    " Quick safety check: Is this a project you created or one you trust?",
+                    " \u{276f} No, exit",
+                    "   Yes, I trust this folder",
+                    " Enter to confirm \u{b7} Esc to cancel",
+                ],
+            ),
+            (
+                "older folder trust",
+                vec!["  Do you trust the files in this folder?"],
+            ),
+            (
+                "plan",
+                vec![
+                    " Would you like to proceed?",
+                    "   1. Yes, and auto-accept edits",
+                    " \u{276f} 2. Yes, and manually approve edits",
+                ],
+            ),
+            (
+                "question picker",
+                vec![
+                    "\u{25a1} The Ring",
+                    "What do you actually do?",
+                    "  1. Cast it into the fire",
+                    "\u{276f} 2. Claim it",
+                    "Enter to select \u{b7} \u{2191}/\u{2193} to navigate \u{b7} Esc to cancel",
+                ],
+            ),
+            // A rule, a `\u{276f}` row and a rule: the shape of the input box.
+            (
+                "cursor between two rules",
+                vec![
+                    "  1. Cast it into the fire",
+                    RULE,
+                    "\u{276f} 6. Chat about this",
+                    RULE,
+                ],
+            ),
+            (
+                "review step",
+                vec![
+                    "Review your answers",
+                    "Ready to submit your answers?",
+                    "  ) 1. Submit answers",
+                    "    2. Cancel",
+                ],
+            ),
+            (
+                "dial confirmation, no footer",
+                vec![
+                    "Change effort level?",
+                    "  1. Yes, switch to xhigh",
+                    "\u{276f} 2. No, go back",
+                ],
+            ),
+            ("yes or no", vec!["Overwrite the file? (y/n)"]),
+            ("continue", vec!["Press Enter to continue"]),
+            ("approve", vec!["Approve this command to go on"]),
+            ("waiting", vec!["Waiting for your answer"]),
+            (
+                "Codex approval",
+                vec![
+                    "  Would you like to run the following command?",
+                    "  $ git push origin main",
+                    "\u{203a} 1. Yes, proceed (y)",
+                    "  2. No, and tell Codex what to do differently (esc)",
+                    "  Press enter to confirm or esc to cancel",
+                ],
+            ),
+            (
+                "Codex approval, cursor moved",
+                vec!["  1. Yes, proceed (y)", "\u{203a} 2. No"],
+            ),
+        ]
+    }
+
+    /// The merger's screen on pull request 1643, row for row: a permission
+    /// prompt under a finished subagent's token count, read by the real parser.
+    /// The old row made it read as working, and the steer was pasted into it.
+    #[test]
+    fn a_steer_is_not_pasted_into_a_dialog_under_an_old_token_count() {
+        let rows: Vec<String> = [
+            "\u{23bf}  Done (15 tool uses \u{b7} 72.1k tokens \u{b7} 1m 20s)",
+            "\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}",
+            " Bash command",
+            "   git push origin main",
+            " Do you want to proceed?",
+            " \u{276f} 1. Yes",
+            "   2. No",
+        ]
+        .iter()
+        .map(|r| r.to_string())
+        .collect();
+        let seen = match crate::hud::parse_status_line(&rows).state {
+            crate::hud::AgentState::Working => Seen::Working,
+            crate::hud::AgentState::Blocked => Seen::Blocked,
+            other => panic!("{other:?}"),
+        };
+        let mut b = PromptBook::default();
+        b.send(steer(1, 1, 500)).unwrap();
+        let shown: Vec<&str> = rows.iter().map(|s| s.as_str()).collect();
+        let acts = b.tick(T0 + 10, |_| with_rows(worker(seen), &shown));
+        assert!(
+            !acts.contains(&Act::Paste(AskId(1))),
+            "pasted into a permission prompt read as {seen:?}: {acts:?}"
+        );
+    }
+
+    /// Every dialog the readers know, under every old row that has passed for a
+    /// running turn or for rest, a whole old input box among them. No prompt is
+    /// pasted, a steer or an ordinary one, however long the dialog stays.
+    #[test]
+    fn nothing_is_typed_into_any_dialog_whatever_old_rows_are_above_it() {
+        let old: [(&str, Vec<&str>); 9] = [
+            ("nothing", vec![]),
+            ("finished subagent", vec![DONE_ROW]),
+            ("spinner", vec![SPINNER]),
+            (
+                "quoted status",
+                vec!["\u{23fa} The old needle was (12s \u{b7} 3k tokens \u{b7} esc to interrupt)."],
+            ),
+            ("Codex working row", vec![CODEX_WORKING]),
+            (
+                "working input box",
+                vec![SPINNER, RULE, "\u{276f} ", RULE, WORKING_FOOTER],
+            ),
+            (
+                "resting input box",
+                vec![RULE, "\u{276f} ", RULE, REST_FOOTER],
+            ),
+            ("rest marker", vec!["? for shortcuts"]),
+            (
+                "Codex composer",
+                vec![
+                    CODEX_WORKING,
+                    "\u{203a} Ask Codex to do anything",
+                    CODEX_FOOTER,
+                ],
+            ),
+        ];
+        for (above, old) in &old {
+            for (dialog, rows) in dialogs() {
+                let screen: Vec<&str> = old.iter().copied().chain(rows).collect();
+                let w = on_screen(&screen);
+                let case = format!("{dialog} under {above}");
+                assert_eq!(w.seen, Seen::Blocked, "{case}");
+                assert!(!w.running, "{case}");
+                for prompt in [steer(1, 1, 500), new(1, 1, 500, None)] {
+                    let mut b = PromptBook::default();
+                    b.send(prompt).unwrap();
+                    for t in [10, 10 + SETTLE_MS, 10 + 3 * SETTLE_MS] {
+                        let acts = b.tick(T0 + t, |_| w.clone());
+                        assert!(!acts.contains(&Act::Paste(AskId(1))), "{case}: {acts:?}");
+                    }
+                    assert_eq!(
+                        stage(&b, 1),
+                        PromptStage::Waiting {
+                            worker: "showing a question for its person".into()
+                        },
+                        "{case}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// Screens with no dialog that read as working off an old or quoted row. A
+    /// steer waits for proof; an ordinary prompt waits for rest, as before.
+    #[test]
+    fn a_steer_waits_while_the_screen_does_not_prove_a_running_turn() {
+        let resting_box = [RULE, "\u{276f} ", RULE, REST_FOOTER];
+        let with_box = |above: &[&'static str]| -> Vec<&'static str> {
+            above.iter().copied().chain(resting_box).collect()
+        };
+        let codex = |above: &[&'static str]| -> Vec<&'static str> {
+            let composer = ["\u{203a} Ask Codex to do anything", CODEX_FOOTER];
+            above.iter().copied().chain(composer).collect()
+        };
+        let cases = [
+            ("no input box", vec![SPINNER]),
+            ("only a footer's words", vec!["esc to interrupt"]),
+            (
+                "quoted in prose",
+                with_box(&["\u{23fa} It printed (12s \u{b7} 3k tokens \u{b7} esc to interrupt)."]),
+            ),
+            (
+                "quoted in a tool result",
+                with_box(&[
+                    "  \u{23bf}  \u{273b} Forming\u{2026} (6m 34s \u{b7} \u{2193} 50.0k tokens)",
+                ]),
+            ),
+            (
+                "a newer message under the spinner",
+                with_box(&[SPINNER, "", "\u{23fa} That is finished."]),
+            ),
+            (
+                "Codex, quoted in prose",
+                codex(&["\u{2022} The row ends in esc to interrupt)."]),
+            ),
+            (
+                "Codex, a newer row under the working one",
+                codex(&[CODEX_WORKING, "\u{2022} Ran cargo test --locked"]),
+            ),
+        ];
+        for (name, screen) in cases {
+            let w = on_screen(&screen);
+            assert_eq!(w.seen, Seen::Working, "{name}: the loose reading");
+            let mut b = PromptBook::default();
+            b.send(steer(1, 1, 500)).unwrap();
+            for t in [10, 10 + SETTLE_MS] {
+                let acts = b.tick(T0 + t, |_| w.clone());
+                assert!(!acts.contains(&Act::Paste(AskId(1))), "{name}: {acts:?}");
+            }
+            let PromptStage::Waiting { worker } = stage(&b, 1) else {
+                panic!("{name}: {:?}", stage(&b, 1));
+            };
+            assert!(worker.contains("does not show"), "{name}: {worker}");
+        }
+        // A finished subagent's row over an empty box is an agent at rest, so
+        // an ordinary prompt no longer waits for the row to scroll away.
+        assert_eq!(on_screen(&with_box(&[DONE_ROW])).seen, Seen::Ready);
+    }
+
+    /// The screens a steer IS for: pasted at once, and entered once the words
+    /// show. The first is a live pane's own rows, 2026-12-21.
+    #[test]
+    fn a_steer_is_typed_on_a_screen_that_shows_a_running_turn() {
+        let shown = "[Threshing Floor prompt 1, from x]";
+        let claude = format!("\u{276f} {shown}");
+        let codex = format!("\u{203a} {shown}");
+        let narrow = "  \u{23f5}\u{23f5} auto mode on (shift+tab to  \u{b7}";
+        let cases = [
+            (
+                "Claude Code",
+                vec![SPINNER, "", "", RULE, "\u{276f}", RULE, "", WORKING_FOOTER],
+                4,
+                claude.as_str(),
+            ),
+            (
+                "Claude Code, spinner scrolled off",
+                vec![
+                    DONE_ROW,
+                    "\u{23fa} Do you want to know why?",
+                    RULE,
+                    "\u{276f}",
+                    RULE,
+                    WORKING_FOOTER,
+                ],
+                3,
+                claude.as_str(),
+            ),
+            (
+                "Claude Code, narrow, with its to-do list",
+                vec![
+                    "\u{273d} Bootstrapping\u{2026} (30s \u{b7} thinking)",
+                    "  \u{23bf}  \u{25fb} Read the diff",
+                    RULE,
+                    "\u{276f}",
+                    RULE,
+                    narrow,
+                ],
+                3,
+                claude.as_str(),
+            ),
+            (
+                "Codex",
+                vec![
+                    CODEX_WORKING,
+                    "",
+                    "\u{203a} Ask Codex to do anything",
+                    CODEX_FOOTER,
+                ],
+                2,
+                codex.as_str(),
+            ),
+            (
+                "Codex, narrow",
+                vec![
+                    "\u{2022} Working (3m 2s \u{2022} esc to inte",
+                    "\u{203a} Ask Codex to do any",
+                    "  GPT-6.2-Astra high \u{b7} ~/Work/",
+                ],
+                1,
+                codex.as_str(),
+            ),
+        ];
+        for (name, screen, input, typed) in cases {
+            let w = on_screen(&screen);
+            assert_eq!((w.seen, w.running), (Seen::Working, true), "{name}");
+            let mut b = PromptBook::default();
+            b.send(steer(1, 1, 500)).unwrap();
+            let acts = b.tick(T0 + 10, |_| w.clone());
+            assert!(acts.contains(&Act::Paste(AskId(1))), "{name}: {acts:?}");
+            let mut after = screen.clone();
+            after[input] = typed;
+            let acts = b.tick(T0 + 10 + ENTER_AFTER_MS, |_| on_screen(&after));
+            assert!(acts.contains(&Act::Enter(AskId(1))), "{name}: {acts:?}");
+        }
+    }
+
+    /// The second between the paste and Enter: a dialog that comes up in it
+    /// ends the steer unsent, and a screen that stops proving the turn is
+    /// waited for, then given up on. Enter is pressed in neither.
+    #[test]
+    fn a_steer_is_not_entered_once_the_screen_stops_showing_its_turn() {
+        let running = [SPINNER, RULE, "\u{276f}", RULE, WORKING_FOOTER];
+        let words = "\u{276f} [Threshing Floor prompt 1, from x]";
+        let pasted = || {
+            let mut b = PromptBook::default();
+            b.send(steer(1, 1, 500)).unwrap();
+            let acts = b.tick(T0, |_| on_screen(&running));
+            assert!(acts.contains(&Act::Paste(AskId(1))), "{acts:?}");
+            b
+        };
+        for (dialog, rows) in dialogs() {
+            let mut b = pasted();
+            // The words showing is not enough: a question can have a text field.
+            let screen: Vec<&str> = [SPINNER, words].into_iter().chain(rows).collect();
+            let acts = b.tick(T0 + ENTER_AFTER_MS, |_| on_screen(&screen));
+            assert!(!acts.contains(&Act::Enter(AskId(1))), "{dialog}: {acts:?}");
+            assert!(
+                matches!(stage(&b, 1), PromptStage::Failed { .. }),
+                "{dialog}: {:?}",
+                stage(&b, 1)
+            );
+        }
+        for unclear in [vec![SPINNER, words], vec!["something else", words]] {
+            let mut b = pasted();
+            let acts = b.tick(T0 + ENTER_AFTER_MS, |_| on_screen(&unclear));
+            assert_eq!((acts, stage(&b, 1)), (vec![], PromptStage::Typing));
+            // Clear again, and it goes in.
+            let mut again = b.get(AskId(1)).unwrap().clone();
+            let mut acts = vec![];
+            let clear = on_screen(&[SPINNER, RULE, words, RULE, WORKING_FOOTER]);
+            step(
+                &mut again,
+                &clear,
+                T0 + ENTER_AFTER_MS + 100,
+                &mut acts,
+                false,
+            );
+            assert_eq!(acts, vec![Act::Enter(AskId(1))]);
+            // Never clear, and it is given up on.
+            let acts = b.tick(T0 + SHOW_PASTE_MS, |_| on_screen(&unclear));
+            assert!(!acts.contains(&Act::Enter(AskId(1))), "{acts:?}");
+            let PromptStage::Failed { why } = stage(&b, 1) else {
+                panic!("{:?}", stage(&b, 1));
+            };
+            assert!(why.contains("no longer shows a running turn"), "{why}");
+        }
+    }
+
+    /// A plain prompt still waits for the turn to end, beside a steer that
+    /// does not.
+    #[test]
+    fn only_a_steer_is_typed_into_a_running_turn() {
+        let mut b = PromptBook::default();
+        b.send(new(1, 1, 500, None)).unwrap();
+        b.send(steer(2, 1, 501)).unwrap();
+        let acts = b.tick(T0 + 10, |_| worker(Seen::Working));
+        assert_eq!(acts, vec![Act::Paste(AskId(2)), Act::Record(AskId(2))]);
+        assert!(matches!(stage(&b, 1), PromptStage::Waiting { .. }));
+    }
+
+    /// The turn a coordinator steers is usually its own open prompt, so a
+    /// steer is taken beside it. A second steer waits until the first is
+    /// typed; a plain prompt is still one at a time.
+    #[test]
+    fn a_steer_is_taken_beside_the_senders_open_prompt() {
+        let mut b = PromptBook::default();
+        b.send(new(1, 1, 500, None)).unwrap();
+        assert!(b.send(steer(2, 1, 500)).is_ok());
+        assert_eq!(b.send(steer(3, 1, 500)), Err(Refusal::PromptBusy));
+        assert_eq!(b.send(new(4, 1, 500, None)), Err(Refusal::PromptBusy));
+        // Another sender's steer is its own.
+        assert!(b.send(steer(5, 2, 500)).is_ok());
+        // Once the first steer is typed, the next may follow it.
+        b.tick(T0 + 10, |_| worker(Seen::Working));
+        assert_eq!(stage(&b, 2), PromptStage::Typing);
+        assert!(b.send(steer(6, 1, 500)).is_ok());
+    }
+
+    /// A steer does not wait behind the worker's queue, but two pastes never
+    /// share its prompt: while one sits pasted and not yet entered, no other
+    /// prompt to that worker is typed, the head of the queue included.
+    #[test]
+    fn a_steer_overtakes_the_queue_but_never_shares_the_keyboard() {
+        let mut b = PromptBook::default();
+        // The turn being steered, then another sender's prompt queued behind it.
+        b.send(new(1, 1, 500, None)).unwrap();
+        b.send(new(2, 2, 500, None)).unwrap();
+        b.send(steer(3, 1, 500)).unwrap();
+        b.send(steer(4, 3, 500)).unwrap();
+        let mut looked = Vec::new();
+        let acts = b.tick(T0 + 10, |s| {
+            looked.push(s.id);
+            worker(Seen::Working)
+        });
+        // The head, then the first steer only.
+        assert_eq!(looked, vec![AskId(1), AskId(3)]);
+        assert_eq!(acts, vec![Act::Paste(AskId(3)), Act::Record(AskId(3))]);
+        // The turn ends while the steer is pasted: the head, not yet typed, is
+        // not even looked at, so it cannot paste on top of it; nor is the
+        // second steer.
+        let mut looked = Vec::new();
+        b.tick(T0 + 10 + 500, |s| {
+            looked.push(s.id);
+            worker(Seen::Ready)
+        });
+        assert_eq!(looked, vec![AskId(3)]);
+
+        // The other way round, in one look: the head pastes at rest, and the
+        // steer behind it waits its turn at the keyboard.
+        let mut b = PromptBook::default();
+        b.send(new(1, 1, 500, None)).unwrap();
+        b.send(steer(2, 2, 500)).unwrap();
+        assert_eq!(b.tick(T0 + 10, |_| worker(Seen::Ready)), vec![]);
+        let acts = b.tick(T0 + 10 + SETTLE_MS, |_| worker(Seen::Ready));
+        assert_eq!(acts, vec![Act::Paste(AskId(1)), Act::Record(AskId(1))]);
+        assert!(matches!(stage(&b, 2), PromptStage::Waiting { .. }));
+    }
+
+    /// A steer already entered is followed to its end, and does not hold the
+    /// next steer back: that one is typed into the same running turn.
+    /// (Cross-provider review, 2026-12-21: it starved and failed at ten
+    /// minutes.)
+    #[test]
+    fn a_typed_steer_does_not_hold_the_next_one_back() {
+        let mut b = PromptBook::default();
+        b.send(new(1, 1, 500, None)).unwrap();
+        b.send(steer(2, 1, 500)).unwrap();
+        b.tick(T0 + 10, |_| worker(Seen::Working));
+        let pasted = with_rows(
+            worker(Seen::Working),
+            &["> [Threshing Floor prompt 2, from planner"],
+        );
+        b.tick(T0 + 10 + E, |_| pasted.clone());
+        assert_eq!(stage(&b, 2), PromptStage::Delivered);
+        b.send(steer(3, 1, 500)).unwrap();
+        let mut looked = Vec::new();
+        let acts = b.tick(T0 + 10 + E + 1_000, |s| {
+            looked.push(s.id);
+            worker(Seen::Working)
+        });
+        assert_eq!(looked, vec![AskId(1), AskId(2), AskId(3)]);
+        assert!(acts.contains(&Act::Paste(AskId(3))), "{acts:?}");
+    }
+
+    /// A steer behind the head is for the running turn only. When the worker
+    /// rests, it waits its place: it does not start a turn while the head's
+    /// reply is being read (that turn's answer would be read as the head's),
+    /// and an asleep worker is woken once, by the head.
+    #[test]
+    fn a_steer_behind_the_queue_waits_while_the_worker_rests() {
+        let mut b = PromptBook::default();
+        b.send(new(1, 1, 500, None)).unwrap();
+        b.tick(T0 + 10, |_| worker(Seen::Ready));
+        b.tick(T0 + 10 + SETTLE_MS, |_| worker(Seen::Ready));
+        let pasted = with_rows(
+            worker(Seen::Ready),
+            &["> [Threshing Floor prompt 1, from planner"],
+        );
+        let t = T0 + 10 + SETTLE_MS + E;
+        b.tick(t, |_| pasted.clone());
+        b.tick(t + 1_000, |_| worker(Seen::Working));
+        b.send(steer(2, 2, 500)).unwrap();
+        // The turn ends; the steer arrived too late for it.
+        b.tick(t + 2_000, |_| worker(Seen::Ready));
+        let acts = b.tick(t + 2_000 + SETTLE_MS, |_| worker(Seen::Ready));
+        assert_eq!(acts, vec![Act::ReadReply(AskId(1))]);
+        assert!(matches!(stage(&b, 2), PromptStage::Waiting { .. }));
+        // Once the head has its reply, the steer is the head and goes in at rest.
+        b.replied(AskId(1), Ok("done".into()), t + 2_000 + SETTLE_MS + 100);
+        let mut acts = b.tick(t + 3_000 + SETTLE_MS, |_| worker(Seen::Ready));
+        acts.extend(b.tick(t + 3_000 + 2 * SETTLE_MS, |_| worker(Seen::Ready)));
+        assert!(acts.contains(&Act::Paste(AskId(2))), "{acts:?}");
+
+        let mut b = PromptBook::default();
+        b.send(new(1, 1, 500, None)).unwrap();
+        b.send(steer(2, 2, 500)).unwrap();
+        let acts = b.tick(T0 + 10, |_| worker(Seen::Dormant));
+        let wakes: Vec<_> = acts.iter().filter(|a| matches!(a, Act::Wake(_))).collect();
+        assert_eq!(wakes, vec![&Act::Wake(AskId(1))]);
+    }
+
+    /// Claude Code writes words entered mid-turn as a `queued_command`
+    /// attachment, not a user turn. That is where a steer's number is found,
+    /// so its reply can be handed back.
+    #[test]
+    fn a_steers_reply_is_found_after_its_queued_command() {
+        let jsonl = [
+            r#"{"type":"user","message":{"content":"[Threshing Floor prompt 1, from planner] build it"}}"#,
+            r#"{"type":"assistant","message":{"content":[{"type":"text","text":"starting"}]}}"#,
+            r#"{"type":"attachment","attachment":{"type":"queued_command","prompt":"[Threshing Floor prompt 2, from planner] stop and do X"}}"#,
+            r#"{"type":"assistant","message":{"content":[{"type":"text","text":"did X"}]}}"#,
+        ]
+        .join("\n");
+        assert_eq!(last_reply(&jsonl, AskId(2)), Ok("did X".to_string()));
+        let other = r#"{"type":"attachment","attachment":{"type":"file","prompt":"[Threshing Floor prompt 2, from planner]"}}"#;
+        assert!(last_reply(other, AskId(2)).is_err());
+    }
+
     /// Two senders to one worker go in send order: the second is not looked
     /// at, so not typed, until the first has ended.
     #[test]
@@ -2033,6 +3057,64 @@ mod tests {
             worker(Seen::Unreadable)
         });
         assert_eq!(stage(&b, 1).word(), "failed");
+    }
+
+    /// The fifteen-minute ending frees the line while the worker may still be
+    /// in the first prompt's turn: its screen is unreadable, not at rest. The
+    /// next prompt to that worker is still typed only on a settled Ready look,
+    /// never on the Working or Unreadable looks that follow the ending.
+    /// verify/flows/PromptAcross.tla models the same ending. Its ten-minute wait
+    /// stands still while the first prompt's turn runs (#1576), an unreadable
+    /// one included, so the window's steady looks are played here: one jump of
+    /// fifteen minutes would spend it. Mutation: a waiting prompt that types on
+    /// `Seen::Unreadable` fails it at the first Unreadable look after the ending.
+    #[test]
+    fn after_an_unreadable_prompt_ends_the_next_still_waits_for_rest() {
+        let mut b = PromptBook::default();
+        b.send(new(1, 1, 500, None)).unwrap();
+        // From another sender: one sender cannot queue a second prompt to a
+        // worker (`Refusal::PromptBusy`), so a queue is two senders.
+        assert!(matches!(b.send(new(2, 2, 500, None)), Ok(Taken::New(_))));
+        b.tick(T0 - SETTLE_MS, |_| worker(Seen::Ready));
+        b.tick(T0, |_| worker(Seen::Ready));
+        b.tick(T0 + E, |_| {
+            with_rows(worker(Seen::Ready), &["> [Threshing Floor prompt 1, f"])
+        });
+        b.tick(T0 + E + 400, |_| worker(Seen::Working));
+        let ended = T0 + 60_000 + UNREADABLE_ENDS_MS;
+        for now in (T0 + 60_000..=ended).step_by(30_000) {
+            assert!(stage(&b, 1).is_open(), "ended early, at {now}");
+            b.tick(now, |_| worker(Seen::Unreadable));
+        }
+        assert_eq!(stage(&b, 1).word(), "failed");
+        assert_eq!(stage(&b, 2).word(), "waiting", "{:?}", stage(&b, 2));
+        // Still busy, or still unreadable: the second prompt is not typed.
+        let mut t = ended;
+        for seen in [
+            Seen::Working,
+            Seen::Unreadable,
+            Seen::Working,
+            Seen::Unreadable,
+        ] {
+            for _ in 0..3 {
+                t += SETTLE_MS;
+                b.tick(t, |_| worker(seen));
+                assert_eq!(
+                    stage(&b, 2).word(),
+                    "waiting",
+                    "typed into (or given up on) a worker reading {seen:?}: {:?}",
+                    stage(&b, 2)
+                );
+            }
+        }
+        // At rest, and settled there: now it goes.
+        let mut typed = false;
+        for _ in 0..4 {
+            t += SETTLE_MS;
+            b.tick(t, |_| worker(Seen::Ready));
+            typed |= stage(&b, 2).word() == "typing";
+        }
+        assert!(typed, "never typed at rest: {:?}", stage(&b, 2));
     }
 
     /// A worker restarted from sleep for a prompt is told what it lost, under    /// A worker restarted from sleep for a prompt is told what it lost, under

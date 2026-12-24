@@ -17,10 +17,10 @@ Anything that is a machine (a command, a log, a terminal) is opaque black, becau
 screen you can see the wall through is not a screen. One element per page, the thing the
 reader must not miss, is milky glass: bright, lit from above, dark ink (`.glass`).
 
-The theme is picked at random when the brief is built, one of 27 Omarchy themes and one
-of its wallpapers, and nobody switches it afterwards. There is no theme switcher and no
-pinning a theme to the subject; the variety is the point. `brief-wall --theme` and
-`--image` exist so a rebuild can keep the wallpaper it already has.
+The wallpaper is the next one on the rolodex (`decision-brief/theme-rolodex.txt`, a shuffled
+list of wallpapers Parker chose) when the brief is built, so each is seen once before any comes round again, and nobody switches it afterwards. `notes.js` prints the theme's name in the masthead, linked to its repository, so a reader can say which one they liked. There is no theme switcher and no
+pinning a theme to the subject; the variety is the point. `brief-wall
+--image` exists so a rebuild can keep the wallpaper it already has.
 
 ## What makes it work
 

@@ -42,7 +42,7 @@ use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{sync_channel, Sender, SyncSender};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use crate::vt::{self, Event as TermEvent, Listener, Msg, Notifier, TermMode, WindowSize};
@@ -50,8 +50,8 @@ use crate::vt::{self, Event as TermEvent, Listener, Msg, Notifier, TermMode, Win
 use crate::gridwire;
 use crate::hostproto::{
     host_socket_path, parse_stream_greeting, ClosedPane, GridCheck, Outcome, PaneGeom, PaneId,
-    PaneInfo, Persisted, Push, Reply, Request, WireMode, ENV_PANE_ID, ENV_SESSION, ENV_TAG,
-    LAYOUT_SCHEMA, PROTO_VERSION,
+    PaneInfo, Persisted, Push, Reply, Request, WireMode, DESKTOP_KEYS, ENV_PANE_ID, ENV_SESSION,
+    ENV_TAG, LAYOUT_SCHEMA, PROTO_VERSION,
 };
 use crate::session::PaneRuntime;
 
@@ -160,12 +160,7 @@ impl vt::pump::Tap for HostTap {
         // A window attached since the last chunk has a snapshot taken between
         // two chunks, and if that fell inside a picture being copied through,
         // what is left of it is not for this window (`join_mid_stream`).
-        let attached = self
-            .sink
-            .lock()
-            .expect("sink lock")
-            .as_ref()
-            .map(|sink| sink.serial);
+        let attached = self.sink.held().as_ref().map(|sink| sink.serial);
         if attached.is_some() && attached != self.fed {
             self.pictures.join_mid_stream();
         }
@@ -175,7 +170,7 @@ impl vt::pump::Tap for HostTap {
         if bytes.is_empty() {
             return;
         }
-        let mut held = self.sink.lock().expect("sink lock");
+        let mut held = self.sink.held();
         if let Some(sink) = held.as_ref() {
             if !sink.send(&bytes) {
                 // Gone or hopelessly behind: drop it here rather than letting
@@ -183,6 +178,26 @@ impl vt::pump::Tap for HostTap {
                 *held = None;
             }
         }
+    }
+}
+
+/// Take a `std` lock whether or not a thread panicked while holding it.
+///
+/// The host is never restarted and owns every pane, so a lock that stays
+/// poisoned after one panic would leave a process that is up while every
+/// window and agent has lost it: each later request panics on its first look.
+/// Every lock in this file guards state that is valid between any two of its
+/// statements — single assignments, a map insert or remove, a counter, the
+/// `()` that serialises writers of a file replaced by an atomic rename — so
+/// the value a recovered lock hands back is one a reader could have seen
+/// anyway. The commit that brought this in names what each lock can expose.
+trait Held<T: ?Sized> {
+    fn held(&self) -> MutexGuard<'_, T>;
+}
+
+impl<T: ?Sized> Held<T> for Mutex<T> {
+    fn held(&self) -> MutexGuard<'_, T> {
+        self.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
@@ -208,11 +223,29 @@ fn term_size(geom: PaneGeom) -> vt::TermSize {
 
 /// Ships terminal events off the reader thread. The host answers some of them
 /// (a program asking what the terminal is gets an answer) and records others.
-struct HostProxy(Sender<TermEvent>);
+///
+/// The title is recorded here, on the reader thread, rather than by the thread
+/// the events are shipped to. The core calls this while it parses a chunk,
+/// under the terminal's lock, so the title and the grid an attach snapshots
+/// under that lock describe the same moment. Recorded on the far side of the
+/// channel, a title set in the last chunk before an attach could still be in
+/// flight: the window would miss it in the snapshot and, the chunk being
+/// parsed already, never see it live either.
+struct HostProxy {
+    events: Sender<TermEvent>,
+    title: Arc<Mutex<Option<String>>>,
+}
 
 impl Listener for HostProxy {
     fn send_event(&self, event: TermEvent) {
-        let _ = self.0.send(event);
+        match &event {
+            TermEvent::Title(title) => {
+                *self.title.lock().expect("title lock") = Some(title.clone());
+            }
+            TermEvent::ResetTitle => *self.title.lock().expect("title lock") = None,
+            _ => {}
+        }
+        let _ = self.events.send(event);
     }
 }
 
@@ -249,6 +282,14 @@ struct HostPane {
     /// can read — so its scrollback starts empty behind it, and the moment the
     /// program exits is the moment that has to be repaired.
     on_alt: AtomicBool,
+    /// The title the program in this pane set last (OSC 0 or 2), and `None`
+    /// until it sets one or after it resets it. Written by [`HostProxy`] as the
+    /// core parses, read by [`HostPane::snapshot`].
+    ///
+    /// A window that attaches starts every pane at the placeholder title, and
+    /// a program sets its title when something changes, not on a clock: an
+    /// idle agent's pane read `shell` for hours after a window swap (#1117).
+    title: Arc<Mutex<Option<String>>>,
 }
 
 /// What a spawn did.
@@ -277,20 +318,34 @@ impl HostPane {
     fn runs(&self, recipe: &str) -> bool {
         crate::session::resume_session_id(recipe).is_some()
             && !self.ended.load(Ordering::SeqCst)
-            && self.runtime.lock().expect("runtime lock").resume.as_deref() == Some(recipe)
+            && self.runtime.held().resume.as_deref() == Some(recipe)
+    }
+
+    /// What a window attaching now is sent first: the title the program set
+    /// last, then the grid. Call under the terminal's lock, as `term` proves.
+    ///
+    /// The title goes in front of the paint rather than after it, so the
+    /// snapshot still ends with its modes and its tail stays recognisable.
+    fn snapshot(&self, term: &vt::Term) -> Vec<u8> {
+        let mut out = match self.title.lock().expect("title lock").as_deref() {
+            Some(title) => gridwire::title_sequence(title).into_bytes(),
+            None => Vec::new(),
+        };
+        out.extend(gridwire::encode_snapshot(term));
+        out
     }
 
     fn info(&self, pane: PaneId) -> PaneInfo {
-        let runtime = self.runtime.lock().expect("runtime lock");
+        let runtime = self.runtime.held();
         PaneInfo {
             pane,
             shell_pid: self.shell_pid,
             cwd: runtime.cwd.clone(),
             resume: runtime.resume.clone(),
-            mode: self.mode.lock().expect("mode lock").clone(),
-            attached: self.sink.lock().expect("sink lock").is_some(),
+            mode: self.mode.held().clone(),
+            attached: self.sink.held().is_some(),
             ended: self.ended.load(Ordering::SeqCst),
-            geom: *self.geom.lock().expect("geom lock"),
+            geom: *self.geom.held(),
         }
     }
 }
@@ -380,7 +435,7 @@ impl Conn {
 
     /// Write one line. `false` means this connection is finished.
     fn say(&self, line: &str) -> bool {
-        let mut out = self.write.lock().expect("conn write");
+        let mut out = self.write.held();
         out.write_all(line.as_bytes()).is_ok()
     }
 }
@@ -441,17 +496,17 @@ impl Upkeep {
     }
 
     fn ring(&self) {
-        *self.rung.lock().expect("upkeep") += 1;
+        *self.rung.held() += 1;
         self.bell.notify_all();
     }
 
     /// Sleep until the bell rings or `period` is up, whichever comes first.
     fn listen(&self, heard: &mut u64, period: Duration) {
-        let rung = self.rung.lock().expect("upkeep");
+        let rung = self.rung.held();
         let (rung, _) = self
             .bell
             .wait_timeout_while(rung, period, |rung| *rung == *heard)
-            .expect("upkeep");
+            .unwrap_or_else(PoisonError::into_inner);
         *heard = *rung;
     }
 }
@@ -497,12 +552,10 @@ pub struct Host {
     ///
     /// Two things in this process write the session file — a client's `save`
     /// on its own connection, and the checkpoint on the upkeep thread — and
-    /// without this they overlap. `session::write_atomic` builds its temporary
-    /// file from the destination's name, so two writers share one temp path and
-    /// the first rename takes it away from the second, which then fails with a
-    /// puzzling "no such file". Worse than the error: the shrink guard reads
-    /// what is on disk and then writes, and another write landing between those
-    /// two makes the reading it decided on stale.
+    /// without this they overlap. The shrink guard reads what is on disk and
+    /// then writes, and another write landing between those two makes the
+    /// reading it decided on stale; and `last_written` could name one write
+    /// while the disk holds another.
     ///
     /// Being the session's single writer is a claim about processes; this is
     /// what makes it true inside one.
@@ -562,13 +615,34 @@ impl Host {
         })
     }
 
-    /// Start a terminal: a real pseudoterminal, a real child, and an emulator
-    /// whose grid is the truth every client will be shown.
+    /// [`Host::spawn_pane_on`] on the host's own desktop: what a test means by
+    /// a pane. A window's request always says which desktop it is on.
+    #[cfg(test)]
     pub fn spawn_pane(
         &self,
         cwd: Option<String>,
         resume: Option<String>,
         geom: PaneGeom,
+    ) -> io::Result<Spawn> {
+        self.spawn_pane_on(cwd, resume, geom, None)
+    }
+
+    /// Start a terminal: a real pseudoterminal, a real child, and an emulator
+    /// whose grid is the truth every client will be shown.
+    ///
+    /// It starts on the desktop of the window asking. `desktop`
+    /// is that window's display connection; the new terminal gets it in place
+    /// of the host's own, which can be from a desktop long gone or from before
+    /// there was one (issue 1043). An agent resumed here is typed into that
+    /// terminal, so it inherits the same. Only [`DESKTOP_KEYS`] are taken
+    /// from it, and a variable the window did not send is left as the host
+    /// has it rather than cleared or invented.
+    pub fn spawn_pane_on(
+        &self,
+        cwd: Option<String>,
+        resume: Option<String>,
+        geom: PaneGeom,
+        desktop: Option<&std::collections::BTreeMap<String, String>>,
     ) -> io::Result<Spawn> {
         // The pane table is held from the check to the insert, and that is the
         // whole of the fix rather than an implementation detail. A client
@@ -578,7 +652,7 @@ impl Host {
         // conversation, both billing, both writing the same transcript. Only
         // the process that holds the table and does the spawning can check
         // without a gap.
-        let mut panes = self.panes.lock().expect("panes");
+        let mut panes = self.panes.held();
         if let Some(recipe) = resume.as_deref() {
             if let Some((id, running)) = panes.iter().find(|(_, pane)| pane.runs(recipe)) {
                 return Ok(Spawn {
@@ -626,6 +700,11 @@ impl Host {
             ENV_TAG.to_string(),
             crate::hostproto::session_tag(&self.key),
         );
+        for (key, value) in desktop.into_iter().flatten() {
+            if DESKTOP_KEYS.contains(&key.as_str()) && !value.is_empty() && !value.contains('\0') {
+                options.env.insert(key.clone(), value.clone());
+            }
+        }
         if self.shell.is_none() {
             if let Err(error) = crate::skills::shell_environment(&mut options.env) {
                 eprintln!("TD skill command bridge unavailable: {error}");
@@ -649,7 +728,11 @@ impl Host {
             fed: None,
         };
 
-        let proxy: Arc<dyn Listener> = Arc::new(HostProxy(events));
+        let title = Arc::new(Mutex::new(None));
+        let proxy: Arc<dyn Listener> = Arc::new(HostProxy {
+            events,
+            title: title.clone(),
+        });
         let term = vt::shared(vt::Term::new(term_size(geom), proxy.clone()));
         let (input, _thread) =
             vt::pump::spawn(term.clone(), proxy, Box::new(pty), Some(Box::new(tap)))?;
@@ -676,7 +759,7 @@ impl Host {
                     // this reads. (`CSI 16 t` arrives as a `PtyWrite`: the
                     // core answers it from the cell size it was last told.)
                     TermEvent::TextAreaSizeRequest(format) => {
-                        let now = *live_geom.lock().expect("geom lock");
+                        let now = *live_geom.held();
                         answers.notify(format(window_size(now)).into_bytes());
                     }
                     // The program in this terminal is gone, so the stream
@@ -698,7 +781,7 @@ impl Host {
                     // last. A pane whose status was lost has still ended.
                     TermEvent::ChildExit(_) | TermEvent::Exit => {
                         exit_flag.store(true, Ordering::SeqCst);
-                        *exit_sink.lock().expect("sink lock") = None;
+                        *exit_sink.held() = None;
                     }
                     _ => {}
                 }
@@ -726,6 +809,7 @@ impl Host {
             }),
             mode: Mutex::new(None),
             on_alt: AtomicBool::new(false),
+            title,
         });
         // Typed here rather than by the window, because the host is what
         // decided not to type it a second time. It goes into the same input
@@ -753,7 +837,7 @@ impl Host {
     }
 
     pub fn list_panes(&self) -> Vec<PaneInfo> {
-        let panes = self.panes.lock().expect("panes");
+        let panes = self.panes.held();
         let mut out: Vec<PaneInfo> = panes.iter().map(|(id, p)| p.info(*id)).collect();
         out.sort_by_key(|i| i.pane);
         out
@@ -761,16 +845,12 @@ impl Host {
 
     /// Whether any client currently holds a pane's stream.
     pub fn attended(&self) -> bool {
-        self.panes
-            .lock()
-            .expect("panes")
-            .values()
-            .any(|p| p.sink.lock().expect("sink lock").is_some())
+        self.panes.held().values().any(|p| p.sink.held().is_some())
     }
 
     /// Type into a pane.
     pub fn write_to(&self, pane: PaneId, bytes: Vec<u8>) -> bool {
-        let panes = self.panes.lock().expect("panes");
+        let panes = self.panes.held();
         match panes.get(&pane) {
             Some(p) => p.input.send(Msg::Input(bytes.into())),
             None => false,
@@ -788,14 +868,14 @@ impl Host {
     ///
     /// [`pane_list`]: Host::pane_list
     fn pane(&self, pane: PaneId) -> Option<Arc<HostPane>> {
-        self.panes.lock().expect("panes").get(&pane).cloned()
+        self.panes.held().get(&pane).cloned()
     }
 
     pub fn resize(&self, pane: PaneId, geom: PaneGeom) -> Outcome<()> {
         let Some(p) = self.pane(pane) else {
             return Outcome::Err(format!("no pane {pane}"));
         };
-        *p.geom.lock().expect("geom lock") = geom;
+        *p.geom.held() = geom;
         p.input.resize(window_size(geom));
         p.term.lock().resize(term_size(geom));
         Outcome::Ok(())
@@ -819,7 +899,7 @@ impl Host {
         let mut term = p.term.lock();
         term.flush_sync();
 
-        let snapshot = gridwire::encode_snapshot(&term);
+        let snapshot = p.snapshot(&term);
         let serial = self.next_serial.fetch_add(1, Ordering::SeqCst);
         let sink = Sink::new(stream, serial);
         // The snapshot is queued before the stream is installed, so it cannot
@@ -827,7 +907,7 @@ impl Host {
         if !sink.send(&snapshot) {
             return Outcome::Err("client went away during the handover".into());
         }
-        *p.sink.lock().expect("sink lock") = Some(sink);
+        *p.sink.held() = Some(sink);
 
         drop(term);
         // The same rule, through the other door: a client can attach to a pane
@@ -841,7 +921,7 @@ impl Host {
         // that was not there yet, and this would install one over a pane whose
         // child had already gone.
         if p.ended.load(Ordering::SeqCst) {
-            *p.sink.lock().expect("sink lock") = None;
+            *p.sink.held() = None;
         }
         // Somebody is watching again. Both clocks are sleeping through a
         // detached period, and waiting one out before serving a window that has
@@ -856,9 +936,9 @@ impl Host {
     /// Let go of a pane's stream, but only if it is still the one this client
     /// was given. A client that has been superseded owns nothing to release.
     pub fn detach(&self, pane: PaneId, serial: u64) {
-        let panes = self.panes.lock().expect("panes");
+        let panes = self.panes.held();
         let Some(p) = panes.get(&pane) else { return };
-        let mut held = p.sink.lock().expect("sink lock");
+        let mut held = p.sink.held();
         if held.as_ref().is_some_and(|sink| sink.serial == serial) {
             *held = None;
         }
@@ -883,7 +963,7 @@ impl Host {
             return Outcome::Err(format!("no pane {pane}"));
         };
         let term = p.term.lock();
-        let held = p.sink.lock().expect("sink lock");
+        let held = p.sink.held();
         let Some(sink) = held.as_ref() else {
             // Nobody is reading this pane, so there is no stream and no offset
             // into one. Answering zero would hand a client a number it could
@@ -903,7 +983,7 @@ impl Host {
     /// This is the only thing that kills. A client disconnecting, crashing or
     /// being replaced does not come through here.
     pub fn close_pane(&self, pane: PaneId) -> Outcome<ClosedPane> {
-        let Some(p) = self.panes.lock().expect("panes").remove(&pane) else {
+        let Some(p) = self.panes.held().remove(&pane) else {
             return Outcome::Err(format!("no pane {pane}"));
         };
         // The loop owns the unreaped child. A number cached in this table must
@@ -918,7 +998,7 @@ impl Host {
     }
 
     pub fn pane_count(&self) -> usize {
-        self.panes.lock().expect("panes").len()
+        self.panes.held().len()
     }
 
     /// Every pane, out from under the table's lock.
@@ -928,8 +1008,7 @@ impl Host {
     /// process that happens to be stopped.
     fn pane_list(&self) -> Vec<(PaneId, Arc<HostPane>)> {
         self.panes
-            .lock()
-            .expect("panes")
+            .held()
             .iter()
             .map(|(id, pane)| (*id, pane.clone()))
             .collect()
@@ -947,14 +1026,14 @@ impl Host {
         let seed = found
             .as_deref()
             .and_then(|body| body.parse::<toml::Value>().ok());
-        *self.last_written.lock().expect("last written") = found;
+        *self.last_written.held() = found;
         if let Some(body) = seed {
             // Assumed to be this build's shape, because it is what this build
             // and its predecessors wrote. A newer client will say otherwise on
             // its first save and the assumption is replaced.
-            *self.layout.lock().expect("layout") = Some((LAYOUT_SCHEMA, body));
+            *self.layout.held() = Some((LAYOUT_SCHEMA, body));
         }
-        *self.state_file.lock().expect("state file") = Some(path);
+        *self.state_file.held() = Some(path);
     }
 
     /// Take a client's layout and write it.
@@ -983,13 +1062,22 @@ impl Host {
         allow_shrink: bool,
     ) -> Outcome<Persisted> {
         // One writer at a time, for the whole read-decide-write. See `writing`.
-        let _writing = self.writing.lock().expect("writing");
-        let Some(path) = self.state_file.lock().expect("state file").clone() else {
+        let _writing = self.writing.held();
+        let Some(path) = self.state_file.held().clone() else {
             return Outcome::Err("this host was never told where to write".into());
         };
+        // A write with nothing offered is the host's own clock — a checkpoint
+        // or the idle exit — and the layout it holds may be older than the
+        // file. Look under this same hold, or a backup a person restored in
+        // between is written over: the idle exit never looked at all, and a
+        // checkpoint looked under a hold of its own, released before this one.
+        // A window's save is not asked: it is showing the live tree, and wins.
+        if offered.is_none() {
+            self.adopt_while_writing(&path);
+        }
         let (schema, layout) = match offered.as_ref() {
             Some((schema, layout)) => (*schema, layout.clone()),
-            None => match self.layout.lock().expect("layout").clone() {
+            None => match self.layout.held().clone() {
                 Some(existing) => existing,
                 None => return Outcome::Err("no layout has been handed over yet".into()),
             },
@@ -1024,7 +1112,7 @@ impl Host {
         // Only install an offered layout once it has passed the shrink guard,
         // so a refused shrink cannot poison later periodic checkpoints.
         if let Some(accepted) = offered {
-            *self.layout.lock().expect("layout") = Some(accepted);
+            *self.layout.held() = Some(accepted);
         }
 
         let mut body = body;
@@ -1040,7 +1128,7 @@ impl Host {
         crate::rotate_state_backup(&path);
         match crate::session::write_atomic(&path, &text) {
             Ok(()) => {
-                *self.last_written.lock().expect("last written") = Some(text);
+                *self.last_written.held() = Some(text);
                 Outcome::Ok(Persisted::Written {
                     leaves,
                     tabs,
@@ -1067,12 +1155,19 @@ impl Host {
     /// A file that will not parse is left for the next tick and this host keeps
     /// what it has — half a write is not a layout.
     fn adopt_a_foreign_write(&self) {
-        let _writing = self.writing.lock().expect("writing");
-        let Some(path) = self.state_file.lock().expect("state file").clone() else {
+        let _writing = self.writing.held();
+        let Some(path) = self.state_file.held().clone() else {
             return;
         };
-        let found = std::fs::read_to_string(&path).ok();
-        if *self.last_written.lock().expect("last written") == found {
+        self.adopt_while_writing(&path);
+    }
+
+    /// The body of [`Host::adopt_a_foreign_write`], for a caller that already
+    /// holds `writing` — which is what lets `persist_layout` look and write
+    /// under one hold rather than two (`verify/layout-writers`).
+    fn adopt_while_writing(&self, path: &std::path::Path) {
+        let found = std::fs::read_to_string(path).ok();
+        if *self.last_written.held() == found {
             return;
         }
         let Some(body) = found
@@ -1086,21 +1181,21 @@ impl Host {
              from what is there rather than writing over it",
             path.display()
         );
-        *self.layout.lock().expect("layout") = Some((LAYOUT_SCHEMA, body));
-        *self.last_written.lock().expect("last written") = found;
+        *self.layout.held() = Some((LAYOUT_SCHEMA, body));
+        *self.last_written.held() = found;
     }
 
     /// What the last checkpoint read from each pane.
     fn runtimes(&self) -> std::collections::BTreeMap<u64, PaneRuntime> {
         self.pane_list()
             .into_iter()
-            .map(|(id, pane)| (id.0, pane.runtime.lock().expect("runtime lock").clone()))
+            .map(|(id, pane)| (id.0, pane.runtime.held().clone()))
             .collect()
     }
 
     /// Start telling this connection about changes.
     fn watch(&self, conn: &Arc<Conn>) {
-        let mut watchers = self.watchers.lock().expect("watchers");
+        let mut watchers = self.watchers.held();
         if !watchers.iter().any(|w| w.id == conn.id) {
             watchers.push(conn.clone());
         }
@@ -1110,10 +1205,7 @@ impl Host {
     /// that outlived its socket would be a write to a closed descriptor on
     /// every tick, for the life of the host.
     fn unwatch(&self, id: u64) {
-        self.watchers
-            .lock()
-            .expect("watchers")
-            .retain(|w| w.id != id);
+        self.watchers.held().retain(|w| w.id != id);
     }
 
     /// Tell every watching connection about something that happened.
@@ -1123,7 +1215,7 @@ impl Host {
     /// fails costs that connection its subscription rather than costing the
     /// host its clock.
     fn broadcast(&self, push: &Push) {
-        let watching: Vec<Arc<Conn>> = self.watchers.lock().expect("watchers").clone();
+        let watching: Vec<Arc<Conn>> = self.watchers.held().clone();
         if watching.is_empty() {
             return;
         }
@@ -1137,10 +1229,7 @@ impl Host {
             .map(|conn| conn.id)
             .collect();
         if !gone.is_empty() {
-            self.watchers
-                .lock()
-                .expect("watchers")
-                .retain(|w| !gone.contains(&w.id));
+            self.watchers.held().retain(|w| !gone.contains(&w.id));
         }
     }
 
@@ -1164,7 +1253,7 @@ impl Host {
     /// session somebody has open. The cost of being too generous is a process
     /// that lingers; the cost of being too eager is somebody's work.
     fn being_used(&self) -> bool {
-        self.attended() || !self.watchers.lock().expect("watchers").is_empty()
+        self.attended() || !self.watchers.held().is_empty()
     }
 
     /// One look at whether this host is still wanted, and the end of it if not.
@@ -1177,7 +1266,7 @@ impl Host {
         // Cleared whether or not it is needed: this is the only reader, and a
         // flag left set would make the next look think somebody had spoken.
         let spoke = self.spoke.swap(false, Ordering::Relaxed);
-        let mut since = self.idle_since.lock().expect("idle");
+        let mut since = self.idle_since.held();
         if self.being_used() || spoke {
             *since = None;
             return;
@@ -1227,7 +1316,7 @@ impl Host {
             let was_on_alt = pane.on_alt.swap(on_alt, Ordering::SeqCst);
 
             let next = {
-                let mut held = pane.mode.lock().expect("mode lock");
+                let mut held = pane.mode.held();
                 let next = next_mode(held.as_ref(), detected, on_alt);
                 let changed = *held != next;
                 *held = next.clone();
@@ -1277,11 +1366,11 @@ impl Host {
     fn heal_after_the_alternate_screen(&self, pane: &HostPane) {
         let mut term = pane.term.lock();
         term.flush_sync();
-        let mut held = pane.sink.lock().expect("sink lock");
+        let mut held = pane.sink.held();
         let Some(sink) = held.as_ref() else {
             return;
         };
-        if !sink.send(&gridwire::encode_snapshot(&term)) {
+        if !sink.send(&pane.snapshot(&term)) {
             *held = None;
         }
     }
@@ -1324,7 +1413,7 @@ impl Host {
     /// know what a terminal is showing without drawing it.
     #[cfg(test)]
     fn row_text(&self, pane: PaneId, row: i32) -> Option<String> {
-        let panes = self.panes.lock().expect("panes");
+        let panes = self.panes.held();
         let p = panes.get(&pane)?;
         let term = p.term.lock();
         Some(
@@ -1399,7 +1488,7 @@ fn record_reading(pane: &HostPane) {
         return;
     };
     let fresh = crate::session::capture(Some(&master), pane.shell_pid);
-    let mut held = pane.runtime.lock().expect("runtime lock");
+    let mut held = pane.runtime.held();
     if fresh.cwd.is_some() {
         held.cwd = fresh.cwd;
     }
@@ -1818,7 +1907,12 @@ fn handle_control_line(host: &Arc<Host>, line: &str, conn: Option<&Arc<Conn>>) -
         Request::ListPanes => Reply::Panes {
             panes: host.list_panes(),
         },
-        Request::SpawnPane { cwd, resume, geom } => match host.spawn_pane(cwd, resume, geom) {
+        Request::SpawnPane {
+            cwd,
+            resume,
+            geom,
+            desktop,
+        } => match host.spawn_pane_on(cwd, resume, geom, desktop.as_ref()) {
             Ok(spawn) => Reply::Spawned {
                 outcome: Outcome::Ok(spawn.info),
                 started: spawn.started,
@@ -1837,7 +1931,7 @@ fn handle_control_line(host: &Arc<Host>, line: &str, conn: Option<&Arc<Conn>>) -
                 pane,
                 outcome: match resized {
                     Outcome::Ok(()) => {
-                        let panes = host.panes.lock().expect("panes");
+                        let panes = host.panes.held();
                         match panes.get(&pane) {
                             Some(p) => Outcome::Ok(p.info(pane)),
                             None => Outcome::Err(format!("no pane {pane}")),
@@ -2261,6 +2355,72 @@ mod owning {
             .info
     }
 
+    /// A panic on any thread holding the pane table must not make the host
+    /// refuse every request after it.
+    ///
+    /// The host is never restarted and owns every pane, so a poisoned table
+    /// with `expect` behind it is a process that stays up while every window
+    /// and every agent loses it: each later connection panics on its first
+    /// look at the table. The drill panics a thread under the real lock, checks
+    /// that the lock really is poisoned (a drill that poisoned nothing would
+    /// pass with the guard removed), and then asks for the census over a real
+    /// control line and starts a second pane.
+    #[test]
+    fn a_panic_under_the_pane_table_does_not_take_the_host_with_it() {
+        let (host, pane) = host_with_cat_pane();
+        let poisoner = host.clone();
+        let _ = std::thread::spawn(move || {
+            let _held = poisoner.panes.lock();
+            panic!("drill: a bug in some verb while the pane table is held");
+        })
+        .join();
+        assert!(
+            host.panes.is_poisoned(),
+            "the drill must poison the pane table, or this test proves nothing"
+        );
+
+        let listed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            answer(&host, r#"{"verb":"list-panes"}"#)
+        }));
+        assert!(
+            matches!(listed, Ok(Reply::Panes { ref panes }) if panes.iter().any(|p| p.pane == pane)),
+            "after a panic under the pane table, list-panes must still answer with the pane"
+        );
+        let spawned =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| spawn_guarded(&host)));
+        assert!(
+            spawned.is_ok(),
+            "after a panic under the pane table, a new pane must still start"
+        );
+    }
+
+    /// The same promise for the lock a save holds from read to write: a panic
+    /// there must not refuse every later save for the life of the host.
+    #[test]
+    fn a_panic_during_a_write_does_not_refuse_every_later_save() {
+        let scratch = scratch("poisoned-write");
+        let host = Host::with_shell("test", Some("/bin/cat".into()));
+        host.persist_to(state_file_in(&scratch));
+        let poisoner = host.clone();
+        let _ = std::thread::spawn(move || {
+            let _held = poisoner.writing.lock();
+            panic!("drill: a bug between the read and the write");
+        })
+        .join();
+        assert!(
+            host.writing.is_poisoned(),
+            "the drill must poison `writing`"
+        );
+
+        let saved = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            host.save(LAYOUT_SCHEMA, "[[tabs]]\nname = \"one\"\n", false)
+        }));
+        assert!(
+            matches!(saved, Ok(Outcome::Ok(Persisted::Written { .. }))),
+            "a save after a panic mid-write must still be written"
+        );
+    }
+
     #[test]
     fn a_pane_is_a_real_child_that_echoes_what_it_is_told() {
         let (host, pane) = host_with_cat_pane();
@@ -2428,6 +2588,71 @@ mod owning {
             !live.contains("before you arrived"),
             "output already in the snapshot was sent live as well: {live:?}"
         );
+    }
+
+    /// A window that attaches is told the title the pane's program set last,
+    /// with nothing asked of the program (#1117).
+    ///
+    /// Before, a new window started every pane at `shell`, and an idle agent's
+    /// pane read `shell` for hours after a window swap, until its program
+    /// happened to set a title again. The window's side is played by a core
+    /// fed the attached stream, as a replica is; what it hears is what the
+    /// pane's header is set from (`TerminalView`'s `TermEvent::Title` arm).
+    /// `cat` prints the sequence back, which is how it reaches the terminal as
+    /// output; the line discipline's own echo of it is `^[`, which sets nothing.
+    #[test]
+    fn a_window_that_attaches_is_told_the_title_the_program_set_last() {
+        let (host, pane) = host_with_cat_pane();
+        host.write_to(pane, b"\x1b]2;an older title\x07\n".to_vec());
+        host.write_to(pane, b"\x1b]2;my title\x07\n".to_vec());
+        let recorded = host.pane(pane).expect("pane").title.clone();
+        assert!(
+            within(Duration::from_secs(5), || {
+                recorded.lock().unwrap().as_deref() == Some("my title")
+            }),
+            "the host never recorded the title: {:?}",
+            recorded.lock().unwrap()
+        );
+
+        let (client, server) = UnixStream::pair().expect("socket pair");
+        assert!(host.attach(pane, server).is_ok());
+        // Nothing more is written, so a title the window hears came in the
+        // snapshot, not live.
+        let heard = Arc::new(Heard::default());
+        let listener: Arc<dyn vt::Listener> = heard.clone();
+        let mut window = vt::Term::new(vt::TermSize::new(100, 28, 8, 16), listener);
+        let mut client = client;
+        client
+            .set_read_timeout(Some(Duration::from_millis(100)))
+            .unwrap();
+        let mut buf = [0u8; 8192];
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline && heard.titles().is_empty() {
+            if let Ok(read) = client.read(&mut buf) {
+                window.advance(&buf[..read]);
+            }
+        }
+        assert_eq!(
+            heard.titles(),
+            vec!["my title".to_string()],
+            "the attaching window was not told the pane's last title"
+        );
+    }
+
+    /// The titles a window's core heard, in order.
+    #[derive(Default)]
+    struct Heard(Mutex<Vec<String>>);
+    impl Heard {
+        fn titles(&self) -> Vec<String> {
+            self.0.lock().unwrap().clone()
+        }
+    }
+    impl vt::Listener for Heard {
+        fn send_event(&self, event: TermEvent) {
+            if let TermEvent::Title(title) = event {
+                self.0.lock().unwrap().push(title);
+            }
+        }
     }
 
     /// A picture a program sends as a temporary file reaches an attached
@@ -2617,6 +2842,62 @@ mod owning {
     }
 
     #[test]
+    fn every_control_line_gets_exactly_one_answer_in_order() {
+        // The window matches a reply to its request by place: the n-th line
+        // back answers the n-th line sent (`hostctl::Conn::owed`). That holds
+        // only while the host answers every line once, nonsense and blank
+        // lines included, and never speaks unasked on a connection that has
+        // not asked to watch. A host that dropped one answer, or doubled one,
+        // would leave every later call reading the wrong reply (#1582).
+        let host = Host::with_shell("test", Some("/bin/cat".into()));
+        let (client, server) = UnixStream::pair().expect("pair");
+        let conn = Arc::new(Conn::new(1, server.try_clone().expect("clone"), None));
+        let asked = [
+            r#"{"verb":"list-panes"}"#,
+            "this is not a request",
+            "",
+            r#"{"verb":"grid-check","pane":99}"#,
+            r#"{"verb":"list-panes","an_unknown_field":true}"#,
+        ];
+        let mut writer = client.try_clone().expect("clone");
+        for line in &asked[1..] {
+            writer
+                .write_all(format!("{line}\n").as_bytes())
+                .expect("write a request");
+        }
+        drop(writer);
+        let _ = client.shutdown(std::net::Shutdown::Write);
+        let serving = host.clone();
+        let first = format!("{}\n", asked[0]);
+        let served = std::thread::spawn(move || {
+            control_loop(&serving, &conn, first, BufReader::new(server));
+        });
+        let _ = client.set_read_timeout(Some(Duration::from_secs(5)));
+        let mut answers = Vec::new();
+        let mut reader = BufReader::new(client);
+        loop {
+            let mut line = String::new();
+            match reader.read_line(&mut line) {
+                Ok(0) | Err(_) => break,
+                Ok(_) => answers.push(line),
+            }
+        }
+        served.join().expect("the conversation");
+        let shapes: Vec<String> = answers
+            .iter()
+            .map(|line| {
+                let value: serde_json::Value = serde_json::from_str(line.trim()).expect("json");
+                value["reply"].as_str().unwrap_or("?").to_string()
+            })
+            .collect();
+        assert_eq!(
+            shapes,
+            ["panes", "error", "error", "grid-checked", "panes"],
+            "one answer per line, in the order asked"
+        );
+    }
+
+    #[test]
     fn the_wire_answers_every_verb_and_refuses_nonsense() {
         let (host, pane) = host_with_cat_pane();
 
@@ -2740,9 +3021,19 @@ mod owning {
 
         // The next spawn is where the table is swept — the one place every
         // pane this host will ever hold passes through.
-        host.spawn_pane(None, None, PaneGeom::default())
-            .expect("start a terminal");
-        let held = host.list_panes();
+        let newest = host
+            .spawn_pane(None, None, PaneGeom::default())
+            .expect("start a terminal")
+            .info
+            .pane;
+        // Without the newest: the sweep ran before it existed, and its
+        // `/bin/true` may or may not have ended by the time the table is read,
+        // which made this 17 on a busy machine (#1625).
+        let held: Vec<_> = host
+            .list_panes()
+            .into_iter()
+            .filter(|p| p.pane != newest)
+            .collect();
         let dead = held.iter().filter(|p| p.ended).count();
         assert!(
             dead <= EXITED_KEEP,
@@ -3057,32 +3348,133 @@ mod owning {
         let host = Host::with_shell("session-under-test", Some("/bin/cat".into()));
         let info = spawn_guarded(&host);
 
-        // Until exec, /proc still exposes the test parent's environment.
-        // Wait for the executable transition, independently of the identity
-        // assertions below: a missing identity must still fail after exec.
-        let executable = std::fs::canonicalize("/bin/cat").expect("fixture executable");
+        let environ = environ_after_exec(info.shell_pid, "/bin/cat");
+        let told = |want: String| environ.contains(&want);
         assert!(
-            crate::testsync::soon(
-                || std::fs::read_link(format!("/proc/{}/exe", info.shell_pid))
-                    .is_ok_and(|path| path == executable)
-            ),
-            "the fixture child did not exec"
-        );
-        let environ = std::fs::read(format!("/proc/{}/environ", info.shell_pid))
-            .expect("read the child's environment");
-        let environ = String::from_utf8_lossy(&environ);
-        assert!(
-            environ.contains("TD_SESSION=session-under-test"),
+            told("TD_SESSION=session-under-test".into()),
             "the child was not told its session"
         );
         assert!(
-            environ.contains(&format!("TD_PANE_ID={}", info.pane)),
+            told(format!("TD_PANE_ID={}", info.pane)),
             "the child was not told its pane"
         );
         let tag = crate::hostproto::session_tag("session-under-test");
         assert!(
-            environ.contains(&format!("TD_TAG={tag}")),
+            told(format!("TD_TAG={tag}")),
             "the child was not told the tag its bench signs with"
+        );
+    }
+
+    /// The environment a child process was started with, read once it has
+    /// exec'd `program` (until then /proc shows the test parent's).
+    ///
+    /// Two waits, because the kernel points `exe` at the new program when it
+    /// swaps in the new address space and records where that space keeps its
+    /// environment only later: `environ` reads empty in between, and on a busy
+    /// machine the child can be preempted right there (#1595, #1646). An
+    /// environment that arrives without what the caller wants still fails the
+    /// caller's own assertions.
+    fn environ_after_exec(pid: u32, program: &str) -> Vec<String> {
+        let executable = std::fs::canonicalize(program).expect("fixture executable");
+        let mut environ = Vec::new();
+        assert!(
+            crate::testsync::soon(|| {
+                let exec_done = std::fs::read_link(format!("/proc/{pid}/exe"))
+                    .is_ok_and(|path| path == executable);
+                if exec_done {
+                    environ = std::fs::read(format!("/proc/{pid}/environ"))
+                        .expect("read the child's environment");
+                }
+                !environ.is_empty()
+            }),
+            "the fixture child did not exec with an environment"
+        );
+        environ
+            .split(|b| *b == 0)
+            .map(|item| String::from_utf8_lossy(item).into_owned())
+            .collect()
+    }
+
+    #[test]
+    fn a_pane_is_started_on_the_desktop_of_the_window_asking() {
+        // Issue 1043. A host outlives windows and can start before the
+        // desktop does, so what it inherited says nothing about the desktop
+        // the person is on. The window asking for the terminal says, and its
+        // answer is the one the child gets: a synthetic display here, which no
+        // test runner has, so it can only have come from the request.
+        let host = Host::with_shell("desktop-under-test", Some("/bin/cat".into()));
+        let desktop: std::collections::BTreeMap<String, String> = [
+            ("DISPLAY", ":1043"),
+            ("WAYLAND_DISPLAY", "wayland-issue-1043"),
+            ("XAUTHORITY", "/tmp/xauth-issue-1043"),
+            // Not a desktop variable: a client cannot set this in a terminal.
+            ("LD_PRELOAD", "/tmp/not-a-desktop-variable.so"),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect();
+        let info = {
+            let _guard = crate::testsync::forks_and_locks();
+            host.spawn_pane_on(None, None, PaneGeom::default(), Some(&desktop))
+                .expect("start a pane")
+                .info
+        };
+        let environ = environ_after_exec(info.shell_pid, "/bin/cat");
+        for want in [
+            "DISPLAY=:1043",
+            "WAYLAND_DISPLAY=wayland-issue-1043",
+            "XAUTHORITY=/tmp/xauth-issue-1043",
+        ] {
+            assert!(
+                environ.iter().any(|item| item == want),
+                "the child was not started on the window's desktop: {want} missing"
+            );
+        }
+        assert!(
+            !environ.iter().any(|item| item.starts_with("LD_PRELOAD=")),
+            "a variable that is not a desktop variable reached the child"
+        );
+    }
+
+    #[test]
+    fn an_agent_resumed_by_the_host_reaches_the_window_s_desktop() {
+        // Issue 1043, the restored half. The recipe arrives on the wire
+        // beside the window's desktop and the host types it into the new
+        // shell, so what the recipe runs sees the window's display. The
+        // recipe here writes the display it sees to a file, standing in for an
+        // agent that needs it to paste an image.
+        let host = Host::with_shell("resume-desktop", Some("/bin/sh".into()));
+        let out = std::env::temp_dir().join(format!("td-desktop-1043-{}", std::process::id()));
+        let _ = std::fs::remove_file(&out);
+        let recipe = format!(
+            "printf '%s|%s' \"$WAYLAND_DISPLAY\" \"$DISPLAY\" > {}",
+            out.display()
+        );
+        let request = serde_json::json!({
+            "verb": "spawn-pane",
+            "resume": recipe,
+            "geom": PaneGeom::default(),
+            "desktop": {"WAYLAND_DISPLAY": "wayland-issue-1043", "DISPLAY": ":1043"},
+        })
+        .to_string();
+        let reply = {
+            let _guard = crate::testsync::forks_and_locks();
+            answer(&host, &request)
+        };
+        assert!(
+            matches!(reply, Reply::Spawned { started: true, .. }),
+            "the host did not start the terminal: {reply:?}"
+        );
+        assert!(
+            within(Duration::from_secs(10), || std::fs::read_to_string(&out)
+                .is_ok_and(|s| s.contains('|'))),
+            "the resumed command never ran"
+        );
+        let seen = std::fs::read_to_string(&out).unwrap();
+        let _ = std::fs::remove_file(&out);
+        assert_eq!(
+            seen, "wayland-issue-1043|:1043",
+            "the resumed command saw another desktop"
         );
     }
 
@@ -4456,10 +4848,10 @@ resume = "claude"
     fn two_things_writing_at_once_still_leave_one_good_file() {
         // Two things in this process write the session file: a client's `save`
         // on its own connection, and the checkpoint on the upkeep thread. They
-        // overlapped, and `write_atomic` builds its temporary file from the
-        // destination's name — so both used one temp path, the first rename
-        // took it away from the second, and the second failed with a puzzling
-        // "no such file". Found by a soak, at two runs in forty.
+        // overlapped, and one failed with a puzzling "no such file". Found by a
+        // soak, at two runs in forty. The writers no longer share a temporary
+        // file, so an overlap shows as `last_written` naming one write while
+        // the disk holds another, which is asked after every round.
         let scratch = scratch("onewriter");
         let path = state_file_in(&scratch);
         let host = Host::with_shell("test", None);
@@ -4491,6 +4883,7 @@ resume = "claude"
         for n in 0..WRITERS {
             let host = host.clone();
             let gate = gate.clone();
+            let path = path.clone();
             let body = format!(
                 "active = 0\n\n[[tabs]]\nname = \"writer {n}\"\n\n[tabs.node.Leaf]\ncwd = \"/tmp\"\n"
             );
@@ -4499,6 +4892,14 @@ resume = "claude"
                 for _ in 0..8 {
                     gate.wait();
                     outcomes.push(host.save(LAYOUT_SCHEMA, &body, true));
+                    // Noted, not asserted: a panic here would leave the other
+                    // writers at the door for good.
+                    if gate.wait().is_leader()
+                        && *host.last_written.lock().expect("last written")
+                            != std::fs::read_to_string(&path).ok()
+                    {
+                        outcomes.push(Outcome::Err("last_written is not the disk".into()));
+                    }
                     gate.wait();
                     outcomes.push(host.persist_now(true));
                 }
@@ -4576,6 +4977,43 @@ resume = "claude"
         assert!(
             written.contains("WHAT THE WINDOW IS SHOWING") && !written.contains("STALE"),
             "a live window's own layout lost to a file: {written}"
+        );
+    }
+
+    /// A person restores a backup while no window is open — the documented
+    /// recovery for a bad save, and the moment a person would do it — and the
+    /// host's idle exit then checkpoints on its way out.
+    ///
+    /// `checkpoint_once` looks for a foreign write before it writes, but the
+    /// idle exit called `persist_now` with no look at all, so the host wrote
+    /// the layout it had been holding over the restore. Found by the
+    /// `verify/layout-writers` model (`NeverRevertsARestore`, path: restore →
+    /// idle exit), and reproduced here on the real host.
+    #[test]
+    fn a_restore_made_while_nobody_is_attached_survives_the_idle_exit() {
+        let scratch = scratch("restore-then-idle");
+        let path = state_file_in(&scratch);
+        let host = Host::with_shell("test", None);
+        host.persist_to(path.clone());
+        assert!(host
+            .save(
+                LAYOUT_SCHEMA,
+                "active = 0\n\n[[tabs]]\nname = \"THE BAD SAVE\"\n\n[tabs.node.Leaf]\ncwd = \"/tmp\"\n",
+                false,
+            )
+            .is_ok());
+
+        std::fs::write(
+            &path,
+            "active = 0\n\n[[tabs]]\nname = \"THE RESTORED BACKUP\"\n\n[tabs.node.Leaf]\ncwd = \"/tmp\"\n",
+        )
+        .expect("restore a backup");
+        host.idle_once(Duration::ZERO);
+
+        let after = std::fs::read_to_string(&path).expect("the session file");
+        assert!(
+            after.contains("THE RESTORED BACKUP") && !after.contains("THE BAD SAVE"),
+            "the idle exit wrote the host's old layout over a restored backup: {after}"
         );
     }
 

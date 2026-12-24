@@ -572,7 +572,7 @@ fn mime_of(path: &str) -> Option<String> {
 }
 
 /// Content blocks of a transcript line, whichever shape it is in.
-fn content_blocks(v: &Value) -> Vec<&Value> {
+pub(crate) fn content_blocks(v: &Value) -> Vec<&Value> {
     v.pointer("/message/content")
         .and_then(Value::as_array)
         .map(|a| a.iter().collect())

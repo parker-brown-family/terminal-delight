@@ -42,7 +42,7 @@ use std::time::Duration;
 
 use gpui::Context;
 
-use crate::desktop_press::{Claim, DesktopPress, ANSWER_WAIT};
+use crate::desktop_press::{Claim, DesktopPress, ReaderProcess, ANSWER_WAIT};
 use crate::{mcp, mcp_transport, theme, Workspace};
 
 /// A tile adoption: open a fresh pane at `cwd`, optionally running `run` in it
@@ -134,6 +134,13 @@ pub(crate) enum Req {
     /// A tab somebody outside the window asked for, waiting on a person.
     /// With the proof of a desktop press, if the caller had one.
     RequestTab(TabRequestReq, Option<DesktopPress>),
+    /// A person's notes from Hotiron, with the proof that it is Hotiron,
+    /// and where its one-line answer goes.
+    Deliver(crate::reader::Delivery, ReaderProcess, mpsc::Sender<String>),
+    /// Hotiron's press to go to an agent: its pane and this window in front.
+    ShowAgent(crate::reader::Show, ReaderProcess, mpsc::Sender<String>),
+    /// Hotiron asking what one agent is doing, for a page's card. It reads.
+    AgentState(crate::reader::StateAsk, ReaderProcess, mpsc::Sender<String>),
     McpPolicy(McpPolicy),
     Tabs(Vec<TabOp>),
     /// Choose the chrome skin for this window: a builtin id, `custom` for the
@@ -433,6 +440,13 @@ enum Cmd {
     Paint(Req),
     Adopt(AdoptReq),
     RequestTab(TabRequestReq),
+    /// The payload of a `deliver` line, unread: whoever sent it is placed before
+    /// a word of it is believed.
+    Deliver(String),
+    /// The payload of a `show-agent` line, unread for the same reason.
+    ShowAgent(String),
+    /// The payload of an `agent-state` line, unread for the same reason.
+    AgentState(String),
     /// A whole JSON-RPC line for the MCP handler, verbatim, plus who is asking
     /// when they were able to work it out.
     McpRpc(Option<Caller>, String),
@@ -591,6 +605,7 @@ const USAGE: &str = "ping | whoami | paint on|off|toggle|status | \
      mcp rpc <json> | mcp from <session> <pane|-> rpc <json> | \
      adopt {\"cwd\":\"/…\",\"run\":\"…\"} | \
      request-tab {\"cwd\":\"/…\",\"run\":\"…\",\"from\":\"…\"} | \
+     deliver <json> | show-agent <json> | agent-state <json> (Hotiron only) | \
      tabs [{\"op\":\"name\",\"pane\":1234,\"name\":\"DEV\"}, …] | \
      tab name <text> | tab group <name> | tab ungroup";
 
@@ -602,6 +617,15 @@ fn parse_line(s: &str) -> Result<Cmd, String> {
     }
     if let Some(rest) = s.strip_prefix("request-tab ") {
         return parse_request_tab(rest.trim()).map(Cmd::RequestTab);
+    }
+    if let Some(rest) = s.strip_prefix("deliver ") {
+        return Ok(Cmd::Deliver(rest.trim().to_string()));
+    }
+    if let Some(rest) = s.strip_prefix("show-agent ") {
+        return Ok(Cmd::ShowAgent(rest.trim().to_string()));
+    }
+    if let Some(rest) = s.strip_prefix("agent-state ") {
+        return Ok(Cmd::AgentState(rest.trim().to_string()));
     }
     // `bench say` carries a whole sentence: take the remainder VERBATIM
     // rather than splitting it into words, or every prompt loses its spacing.
@@ -966,7 +990,7 @@ fn handle_conn(
     mirror: &AtomicBool,
     mcp_mirror: &AtomicU8,
     skin_mirror: &Mutex<SkinMirror>,
-    tx: &impl ControlQueue,
+    tx: &(impl ControlQueue + Clone + Send + 'static),
     policy_control: PolicyControl,
 ) {
     let _ = stream.set_read_timeout(Some(Duration::from_millis(400)));
@@ -1050,6 +1074,29 @@ fn handle_conn(
                 // now owns the stream, so there is nothing left to answer on;
                 // the client's read timeout turns this into "unreachable".
                 eprintln!("terminal-delight: ctl could not spawn an mcp worker");
+            }
+            return; // the worker owns the connection from here
+        }
+        // Placing the caller asks the desktop shell, and finding the agent
+        // reads files, so this has a thread of its own as `mcp rpc` does.
+        Ok(cmd @ (Cmd::Deliver(_) | Cmd::ShowAgent(_) | Cmd::AgentState(_))) => {
+            let peer = crate::host::peer_pid(&stream);
+            let tx = tx.clone();
+            let spawned = thread::Builder::new()
+                .name("td-ctl-deliver".into())
+                .spawn(move || {
+                    let from = ReaderProcess::of(peer);
+                    let said = match &cmd {
+                        Cmd::ShowAgent(payload) => show_agent(payload, from, &tx),
+                        Cmd::Deliver(payload) => deliver(payload, from, &tx),
+                        Cmd::AgentState(payload) => agent_state(payload, from, &tx),
+                        _ => unreachable!("only the three are matched above"),
+                    };
+                    let mut stream = stream;
+                    let _ = writeln!(stream, "{said}");
+                });
+            if spawned.is_err() {
+                eprintln!("terminal-delight: ctl could not spawn a deliver worker");
             }
             return; // the worker owns the connection from here
         }
@@ -1284,6 +1331,66 @@ fn handle_conn(
     let _ = writeln!(stream, "{reply}");
 }
 
+/// How long the window has to place a delivery before the caller is told that
+/// nobody knows. It may ask again with the same key and type nothing twice.
+/// A window that has just opened can take several seconds over its first one.
+const DELIVER_WAIT: Duration = Duration::from_secs(10);
+
+/// Answer a `deliver` line.
+fn deliver(payload: &str, from: Option<ReaderProcess>, tx: &impl ControlQueue) -> String {
+    let read = || crate::reader::parse(payload).map(|d| (d.window.clone(), d));
+    ask_for_reader(from, tx, read, Req::Deliver)
+}
+
+/// Answer a `show-agent` line, under the same proofs as `deliver`.
+fn show_agent(payload: &str, from: Option<ReaderProcess>, tx: &impl ControlQueue) -> String {
+    let read = || crate::reader::parse_show(payload).map(|s| (s.window.clone(), s));
+    ask_for_reader(from, tx, read, Req::ShowAgent)
+}
+
+/// Answer an `agent-state` line, under the same proofs as `deliver`. It reads
+/// and changes nothing, and still says nothing about this window's agents to a
+/// caller that is not Hotiron.
+fn agent_state(payload: &str, from: Option<ReaderProcess>, tx: &impl ControlQueue) -> String {
+    let read = || crate::reader::parse_state(payload).map(|s| (s.window.clone(), s));
+    ask_for_reader(from, tx, read, Req::AgentState)
+}
+
+/// Ask the window something for Hotiron. Who sent it comes first: a caller
+/// that is not Hotiron learns that and nothing about this window's agents.
+fn ask_for_reader<T>(
+    from: Option<ReaderProcess>,
+    tx: &impl ControlQueue,
+    read: impl FnOnce() -> Result<(String, T), String>,
+    req: impl FnOnce(T, ReaderProcess, mpsc::Sender<String>) -> Req,
+) -> String {
+    use crate::reader;
+    let Some(from) = from else {
+        return reader::refused(
+            "not_the_reader",
+            "only Hotiron, started by the Omarchy shell, may use this. An agent reaches another \
+             agent along a line its person draws in the Threshing Floor",
+        );
+    };
+    let (window, ask) = match read() {
+        Ok(a) => a,
+        Err(e) => return reader::refused("bad_request", &e),
+    };
+    let mine = crate::instance::key();
+    if window != mine {
+        return reader::refused(
+            "wrong_window",
+            &format!("this window is session {mine:?}, and that agent is in {window:?}"),
+        );
+    }
+    let (reply, said) = mpsc::channel();
+    if tx.send(req(ask, from, reply)).is_err() {
+        return reader::unknown("the window is closing");
+    }
+    said.recv_timeout(DELIVER_WAIT)
+        .unwrap_or_else(|_| reader::unknown("the window did not answer in time; ask again"))
+}
+
 /// Start the control server once per process. Call from `Workspace::build`.
 /// Failure to bind is a warning, never fatal — the terminal works without its
 /// control surface, it just can't be painted from the bar.
@@ -1373,6 +1480,9 @@ pub fn start(cx: &mut Context<Workspace>) {
                     Req::RequestTab(r, None) => ws.queue_tab_request(r, cx),
                     // That press was already made, in the desktop shell.
                     Req::RequestTab(r, Some(press)) => ws.queue_tab_press(r, press, cx),
+                    Req::Deliver(d, from, reply) => ws.reader_deliver(d, from, reply, cx),
+                    Req::ShowAgent(s, from, reply) => ws.reader_show(s, from, reply, cx),
+                    Req::AgentState(s, from, reply) => ws.reader_agent_state(s, from, reply, cx),
                     // Tab edits need no Window — the strip is workspace state.
                     Req::Tabs(ops) => ws.apply_tab_ops(ops, cx),
                     // The face is per-pane state, so this walks them. A
@@ -1751,14 +1861,16 @@ fn hypr_request(cmd: &str) -> Option<String> {
 /// the classic `dispatch focuswindow pid:N` is a Lua error. The classic form is
 /// still sent as a fallback when the Lua form errors, so a stock Hyprland
 /// works too. Blocking (~ms unix-socket round trip) — call off the UI thread.
-pub(crate) fn focus_this_window() {
+///
+/// `true` only when the compositor answered `ok`. Anything else, a desktop that
+/// is not Hyprland included, is "nobody confirmed it".
+pub(crate) fn focus_this_window() -> bool {
     let pid = std::process::id();
+    let ok = |reply: Option<String>| reply.is_some_and(|r| r.trim() == "ok");
     let lua = format!("dispatch hl.dsp.focus({{window=\"pid:{pid}\"}})");
     match hypr_request(&lua) {
-        Some(reply) if !reply.starts_with("error") => {}
-        _ => {
-            let _ = hypr_request(&format!("dispatch focuswindow pid:{pid}"));
-        }
+        Some(reply) if !reply.starts_with("error") => ok(Some(reply)),
+        _ => ok(hypr_request(&format!("dispatch focuswindow pid:{pid}"))),
     }
 }
 
@@ -2021,6 +2133,33 @@ pub(crate) fn descends_from(pid: u32, ancestor: u32) -> bool {
 /// One bounded walk is enough to authenticate a peer against every pane.
 pub(crate) fn peer_ancestry(pid: Option<u32>) -> impl Iterator<Item = u32> {
     std::iter::successors(pid, |at| ppid_of(*at).filter(|p| *p > 1 && p != at)).take(24)
+}
+
+/// Whether one process's arguments are Claude Code's background-session host:
+/// `claude bg-pty-host --bg-pty-host /tmp/cc-daemon-<uid>/…/pty/…`, the shape
+/// recorded on 2026-11-30 (issue 1542). Either spelling is enough, so a later
+/// Claude that drops one still matches.
+///
+/// It decides only the wording of a refusal, never a grant: a process that
+/// fakes these arguments earns a more specific "no", nothing more.
+pub(crate) fn is_claude_bg_pty_host<S: AsRef<str>>(argv: &[S]) -> bool {
+    argv.iter()
+        .any(|a| matches!(a.as_ref(), "--bg-pty-host" | "bg-pty-host"))
+}
+
+/// Whether any process on `chain` is Claude Code's background-session host
+/// ([`is_claude_bg_pty_host`]), read from `/proc/<pid>/cmdline`. A process
+/// that went or cannot be read counts as not one.
+pub(crate) fn under_claude_bg_pty_host(chain: &[u32]) -> bool {
+    chain.iter().any(|pid| {
+        std::fs::read(format!("/proc/{pid}/cmdline")).is_ok_and(|raw| {
+            let argv: Vec<_> = raw
+                .split(|b| *b == 0)
+                .map(String::from_utf8_lossy)
+                .collect();
+            is_claude_bg_pty_host(&argv)
+        })
+    })
 }
 
 /// One process on the way up from a connection's peer: who owns it and what
@@ -2859,6 +2998,71 @@ mod tests {
         assert_eq!(verify_caller(caller(7), &ancestry, shell).pane, Some(7));
     }
 
+    /// Claude Code's background-session host, as recorded on 2026-11-30
+    /// (issue 1542), is recognised by its arguments; a pane's own claude and
+    /// an ordinary shell are not.
+    #[test]
+    fn claude_bg_pty_host_is_recognised_by_its_arguments() {
+        assert!(is_claude_bg_pty_host(&[
+            "claude",
+            "bg-pty-host",
+            "--bg-pty-host",
+            "/tmp/cc-daemon-1000/x/pty/y",
+        ]));
+        assert!(is_claude_bg_pty_host(&[
+            "claude",
+            "--bg-pty-host",
+            "/tmp/s"
+        ]));
+        assert!(!is_claude_bg_pty_host(&["claude", "--session-id", "abc"]));
+        assert!(!is_claude_bg_pty_host(&[
+            "bash",
+            "-c",
+            "echo bg-pty-host-ish"
+        ]));
+        assert!(!is_claude_bg_pty_host::<&str>(&[]));
+    }
+
+    /// The /proc half reads a live process's real arguments: a process
+    /// carrying the host's arguments is found on a chain, this test process
+    /// is not, and a pid that is gone counts as not one.
+    ///
+    /// `sleep` is run directly with the host's name as its argv[0], so no
+    /// shell can exec over the marks. And the test waits for the arguments to
+    /// appear: `spawn` returns once `execve` has swapped the memory map, a
+    /// moment before the loader records where the arguments are, and in that
+    /// window `/proc/<pid>/cmdline` reads empty. A host that is already
+    /// serving a session is long past it; a process spawned a microsecond ago
+    /// under a parallel test run is not, which is how the first draft of
+    /// this test failed one module run in three.
+    #[test]
+    fn a_chain_through_a_bg_pty_host_is_found_in_proc() {
+        use std::os::unix::process::CommandExt;
+        let mut host = std::process::Command::new("sleep")
+            .arg0("bg-pty-host")
+            .arg("30")
+            .spawn()
+            .expect("spawn sleep");
+        let me = std::process::id();
+        assert!(!under_claude_bg_pty_host(&[me]));
+        // The question itself is what is waited on, so nothing can change
+        // between a wait that passed and the assertion after it (#1625). A
+        // stand-in that ended early also reads as an empty command line, so a
+        // failure says which of the two it was.
+        let found = crate::testsync::soon(|| under_claude_bg_pty_host(&[me, host.id()]));
+        assert!(
+            found,
+            "cmdline of {}: {:?}, ended: {:?}",
+            host.id(),
+            std::fs::read(format!("/proc/{}/cmdline", host.id()))
+                .map(|b| String::from_utf8_lossy(&b).into_owned()),
+            host.try_wait()
+        );
+        let _ = host.kill();
+        let _ = host.wait();
+        assert!(!under_claude_bg_pty_host(&[host.id()]));
+    }
+
     /// A word that starts with `-` is a flag unless it is a number, so
     /// `doc scroll -2400` scrolls and `doc scroll -x` is refused. Catches the
     /// number guard replaced by `true`.
@@ -2950,8 +3154,36 @@ mod tests {
             "a detached process came through no ssh"
         );
         let here = arrived_over_ssh(std::process::id());
-        let in_ssh = std::env::var_os("SSH_CONNECTION").is_some();
-        assert_eq!(here, Some(in_ssh), "SSH_CONNECTION set: {in_ssh}");
+        let in_ssh = ps_finds_roots_sshd_above(std::process::id());
+        assert_eq!(here, Some(in_ssh), "root's sshd above this test: {in_ssh}");
+    }
+
+    /// Whether a root-owned sshd is among `pid`'s parents, as `ps` tells it: a
+    /// second reading of the same chain that shares no code with the one under
+    /// test. `SSH_CONNECTION` is not that. A tmux server keeps it in every
+    /// window's environment after leaving the login that started it, so a test
+    /// run in one was told ssh was above it when it was not (#1618).
+    fn ps_finds_roots_sshd_above(pid: u32) -> bool {
+        let mut at = pid;
+        for _ in 0..64 {
+            let out = std::process::Command::new("ps")
+                .args(["-o", "ppid=,uid=,comm=", "-p", &at.to_string()])
+                .output()
+                .expect("ps");
+            let row = String::from_utf8_lossy(&out.stdout).into_owned();
+            let mut words = row.split_whitespace();
+            let parent: u32 = words.next().and_then(|w| w.parse().ok()).expect("a parent");
+            let uid = words.next().expect("an owner");
+            let comm = words.next().expect("a name");
+            if uid == "0" && matches!(comm, "sshd" | "sshd-session") {
+                return true;
+            }
+            if parent <= 1 {
+                return false;
+            }
+            at = parent;
+        }
+        panic!("more than 64 parents");
     }
 
     #[test]
@@ -3951,6 +4183,76 @@ mod tests {
         );
     }
 
+    const NOTES: &str =
+        r#"deliver {"key":"k1","window":"default","pane":1,"agent":"conv-1","text":"do it"}"#;
+
+    const GO: &str = r#"show-agent {"window":"default","agent":"conv-1"}"#;
+
+    const STATE: &str = r#"agent-state {"window":"default","agent":"conv-1","pane":1}"#;
+
+    /// An agent trying Hotiron's door: this test is one to the window, a
+    /// program of the same user that the desktop shell did not start. It is
+    /// turned away before its words are read, on a live window and on a
+    /// scripted one, and nothing reaches the window's queue.
+    ///
+    /// Mutation-tested: answering with a proof made without the check queues
+    /// the request and fails this.
+    #[test]
+    fn a_caller_the_shell_did_not_start_cannot_deliver_notes() {
+        for (tag, policy) in [
+            ("deliver-live", PolicyControl::Refused),
+            ("deliver-scripted", PolicyControl::Scripted),
+        ] {
+            let (replies, queued) =
+                serve_fence(tag, policy, &[NOTES, "deliver nonsense", GO, STATE]);
+            for r in &replies {
+                let v: serde_json::Value = serde_json::from_str(r).unwrap();
+                assert_eq!(
+                    (v["state"].as_str(), v["code"].as_str()),
+                    (Some("refused"), Some("not_the_reader")),
+                    "{r}"
+                );
+            }
+            assert!(queued.is_empty(), "{queued:?}");
+        }
+    }
+
+    /// Hotiron itself, asking the wrong window or sending what cannot be
+    /// read, is told which, and the window is not asked.
+    #[test]
+    fn the_reader_is_told_when_it_has_the_wrong_window_or_bad_words() {
+        let (tx, rx) = mpsc::channel::<Req>();
+        let ask = |payload: &str| {
+            let said = deliver(payload, Some(ReaderProcess::for_test()), &tx);
+            let v: serde_json::Value = serde_json::from_str(&said).unwrap();
+            v["code"].as_str().unwrap_or_default().to_string()
+        };
+        let json = NOTES.strip_prefix("deliver ").unwrap();
+        let here = json.replace("default", crate::instance::key());
+        let there = json.replace("default", "some-other-window");
+        assert_eq!(ask(&there), "wrong_window");
+        assert_eq!(ask("{}"), "bad_request");
+        let show = |payload: &str| show_agent(payload, Some(ReaderProcess::for_test()), &tx);
+        let go = GO.strip_prefix("show-agent ").unwrap();
+        assert!(show(&go.replace("default", "some-other-window")).contains("wrong_window"));
+        assert!(show(r#"{"window":"default","agent":"../x"}"#).contains("bad_request"));
+        let state = |payload: &str| agent_state(payload, Some(ReaderProcess::for_test()), &tx);
+        let st = STATE.strip_prefix("agent-state ").unwrap();
+        assert!(state(&st.replace("default", "some-other-window")).contains("wrong_window"));
+        assert!(state(r#"{"window":"default"}"#).contains("bad_request"));
+        assert!(rx.try_recv().is_err(), "neither reached the window");
+        // The right window is asked, and its own words come back.
+        let window = thread::spawn(move || match rx.recv().unwrap() {
+            Req::Deliver(d, _, reply) => {
+                assert_eq!((d.agent.as_str(), d.text.as_str()), ("conv-1", "do it"));
+                reply.send(crate::reader::refused("gone", "x")).unwrap();
+            }
+            other => panic!("{other:?}"),
+        });
+        assert_eq!(ask(&here), "gone");
+        window.join().unwrap();
+    }
+
     /// A window the operator deliberately launched `TD_MCP_SCRIPTED=1` obeys the
     /// person-acting verbs — the same explicit opt-in that unlocks the MCP
     /// switches. This is the one allow-path, and it is a property of the window,
@@ -4017,6 +4319,10 @@ mod tests {
                 run: Some("htop".into()),
                 ..Default::default()
             }),
+            // Takes a proof of its own, which a scripted window does not waive.
+            Cmd::Deliver("{}".into()),
+            Cmd::ShowAgent("{}".into()),
+            Cmd::AgentState("{}".into()),
         ];
         for c in &open {
             assert!(!is_person_acting(c), "{c:?} must pass the fence");

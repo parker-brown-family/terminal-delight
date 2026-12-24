@@ -1,22 +1,27 @@
 ---------------------------- MODULE OverlayStack ----------------------------
 (***************************************************************************)
-(* Four surfaces a person can raise over the panes, and the three places  *)
-(* the code decides about them, each written separately:                 *)
+(* Four surfaces raised over the panes, and the three places the code      *)
+(* decides about them, each written separately:                            *)
 (*                                                                         *)
-(*  draw order   app/src/main.rs, render: the composer lies inside the    *)
+(*  draw order   app/src/main.rs, render: the composer lies inside the     *)
 (*               screen box (entry_view.rs, render_composer); then the     *)
 (*               window's children in order: menu_overlay (the surface     *)
-(*               config), …, settings_overlay, …, help_overlay. Later is  *)
-(*               drawn on top.                                             *)
-(*  keys         the capture-phase chain (lang_picker_key, help_capture_  *)
-(*               key, settings_key, close_popups on Esc) runs before the   *)
-(*               pane; the composer reads its keys in the bubble phase     *)
+(*               config), …, settings_overlay, …, help_overlay, …, and     *)
+(*               tab_request_overlay last of all. Later is drawn on top.   *)
+(*  keys         the capture-phase chain (tab_request_key first, then      *)
+(*               lang_picker_key, help_capture_key, settings_key,          *)
+(*               close_popups on Esc) runs before the pane; the composer   *)
+(*               reads its keys in the bubble phase                        *)
 (*               (on_key, composer_key). help and settings pass Ctrl/Alt   *)
-(*               chords and F1 on, so those reach the pane's chords.       *)
-(*  Esc order    close_popups: composer, then settings, then the theme     *)
-(*               menu, then help.                                          *)
+(*               chords and F1 on, so those reach the pane's chords. The   *)
+(*               tab request passes nothing on: it owns every key.         *)
+(*  Esc order    tab_request_key's own Esc (answer_tab_request(false)),    *)
+(*               then close_popups: composer, then settings, then the      *)
+(*               theme menu, then help.                                    *)
 (*                                                                         *)
-(* The person can press a chord, type a letter, or press Esc.             *)
+(* The person can press a chord, type a letter, or press Esc. A tab        *)
+(* request (since 2026-11-30, `ctl request-tab`) arrives from outside the  *)
+(* window, over whatever is up, at a moment nobody chose.                  *)
 (***************************************************************************)
 EXTENDS Naturals, FiniteSets
 
@@ -26,10 +31,11 @@ CONSTANT Fixed
 
 \* The keys sheet (F1) is left out: it is drawn over all three and hears its
 \* keys first, so it keeps every promise here and only multiplies the states.
-Surfaces == {"composer", "palette", "book"}
+Surfaces == {"composer", "palette", "book", "request"}
 
-\* Draw order, lowest first (render).
-Z == [composer |-> 1, palette |-> 2, book |-> 3]
+\* Draw order, lowest first (render). The tab request card is the last of the
+\* root's children (`.children(tab_request_overlay)`).
+Z == [composer |-> 1, palette |-> 2, book |-> 3, request |-> 4]
 
 VARIABLES
     open,       \* the surfaces up
@@ -46,8 +52,9 @@ Init == open = {} /\ opened = "none" /\ escHit = "none" /\ typedTo = "none"
 
 \* A chord reaches the pane's chord handler unless a capture-phase surface is
 \* up that eats it. help and the book pass Ctrl chords and F1; the composer
-\* holds the window's focus, so the pane's chords do not fire.
-ChordsReachPane == "composer" \notin open
+\* holds the window's focus, so the pane's chords do not fire. The tab request
+\* eats every key while it is up (tab_request_key returns true), chords too.
+ChordsReachPane == "composer" \notin open /\ "request" \notin open
 
 Raise(s) ==
     /\ s \notin open
@@ -65,20 +72,40 @@ PressCtrlComma  == "book" \notin open /\ Raise("book")         \* Ctrl+, : pane:
 PressCtrlShiftE == Raise("composer")                            \* Ctrl+Shift+E : OpenComposer
 PressCtrlShiftD == Raise("palette")                             \* Ctrl+Shift+D : the pane's DESIGN menu
 
-\* A letter: the capture chain runs first (help, then the book); then, with
-\* the window focused for the composer, its bubble handler; else the pane.
+\* A tab request arrives (ctl.rs Req::RequestTab -> queue_tab_request): taken
+\* only when none is up (and not in the quiet after a dismissal, abstracted),
+\* drawn over whatever is open, and it puts nothing away.
+TabRequestArrives ==
+    /\ "request" \notin open
+    /\ open' = open \cup {"request"}
+    /\ opened' = "request"
+    /\ escHit' = "none" /\ typedTo' = "none"
+
+\* Enter, once the card has been up long enough (tab_request_armed): the
+\* request is answered yes and goes. Early, it is eaten and nothing happens.
+AnswerTheRequest ==
+    /\ "request" \in open
+    /\ open' = open \ {"request"}
+    /\ opened' = "none" /\ escHit' = "none" /\ typedTo' = "none"
+
+\* A letter: the capture chain runs first (the tab request, help, then the
+\* book); then, with the window focused for the composer, its bubble handler;
+\* else the pane.
 TypeLetter ==
     /\ open' = open
-    /\ typedTo' = CASE "book" \in open -> "book"
+    /\ typedTo' = CASE "request" \in open -> "request"
+                   [] "book" \in open -> "book"
                    [] "composer" \in open -> "composer"
                    [] OTHER -> "shell"
     /\ opened' = "none" /\ escHit' = "none"
 
-\* Esc: the capture chain (help, then the book's own Esc), then close_popups
-\* in its own order: composer, settings, theme menu, help.
+\* Esc: the capture chain (the tab request's own Esc, help, then the book's
+\* own Esc), then close_popups in its own order: composer, settings, theme
+\* menu, help.
 PressEsc ==
     /\ open /= {}
-    /\ LET hit == CASE "book" \in open -> "book"
+    /\ LET hit == CASE "request" \in open -> "request"
+                    [] "book" \in open -> "book"
                     [] "composer" \in open -> "composer"
                     [] OTHER -> "palette"
        IN /\ open' = open \ {hit}
@@ -86,12 +113,13 @@ PressEsc ==
     /\ opened' = "none" /\ typedTo' = "none"
 
 Next == PressCtrlComma \/ PressCtrlShiftE \/ PressCtrlShiftD \/ TypeLetter \/ PressEsc
+        \/ TabRequestArrives \/ AnswerTheRequest
 
 Spec == Init /\ [][Next]_vars
 
 (* --- the promises ------------------------------------------------------- *)
 
-\* What a chord raised is what the person sees on top.
+\* What a chord raised, or a request brought up, is what the person sees on top.
 RaisedIsOnTop == opened /= "none" => opened = Top
 
 \* A letter goes to the surface on top (or the shell when nothing is up).

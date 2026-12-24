@@ -80,11 +80,7 @@ pub fn load(config: &Path) -> Prefs {
 
 pub fn save(config: &Path, p: &Prefs) -> Result<(), String> {
     let text = toml::to_string(p).map_err(|e| e.to_string())?;
-    std::fs::create_dir_all(config).map_err(|e| e.to_string())?;
-    let path = prefs_path(config);
-    let tmp = path.with_extension("toml.tmp");
-    std::fs::write(&tmp, text).map_err(|e| e.to_string())?;
-    std::fs::rename(&tmp, &path).map_err(|e| e.to_string())
+    crate::session::write_atomic(&prefs_path(config), &text).map_err(|e| e.to_string())
 }
 
 /// One entry of `git worktree list --porcelain`.

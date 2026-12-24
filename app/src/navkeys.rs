@@ -730,5 +730,9 @@ mod tests {
         assert_eq!(nearest(&lines, -90, true), None);
         assert_eq!(nearest(&lines, 5, false), None);
         assert_eq!(nearest(&[], 0, true), None);
+        // Two older lines: the nearer one, not the oldest. With one older line
+        // `max` and `min` agree, which let that mutant survive on 2026-12-14.
+        assert_eq!(nearest(&lines, -10, true), Some(-40));
+        assert_eq!(nearest(&lines, -90, false), Some(-40));
     }
 }

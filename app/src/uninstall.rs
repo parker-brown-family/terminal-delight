@@ -760,7 +760,7 @@ mod tests {
         let _serial = crate::testsync::forks_and_locks();
         let dir = crate::testsync::Scratch::new("exited-child");
         let exe = dir.join("td-exited");
-        std::fs::copy("/usr/bin/true", &exe).unwrap();
+        crate::testsync::copy_program(std::path::Path::new("/usr/bin/true"), &exe);
         let mut child = std::process::Command::new(&exe).spawn().unwrap();
         let mut info = std::mem::MaybeUninit::<libc::siginfo_t>::uninit();
         // Observe exit without reaping: /proc must still contain the child.

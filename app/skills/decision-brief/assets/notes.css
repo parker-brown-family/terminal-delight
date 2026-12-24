@@ -176,3 +176,106 @@ dialog#d-export { max-width: 780px; }
   .concurrable { --concur-size: 96px; }
   .concur-q { font-size: 38px; }
 }
+
+/* ---- choices: a decision whose options are cards the reader picks between ----
+   Parker, 2026-12-10: "big cards with info, then some stats ... recommended choices get a
+   phosphor glow". The recommended card glows in the theme's accent; a picked card turns
+   the stamp's green and the others step back. Nothing moves on hover (web-ux H1): only
+   borders and light change. A stat with no --v is unknown, and draws hatched, never empty. */
+.choice .options {
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  gap: 16px; margin: 16px 0 4px;
+}
+.choice .option {
+  position: relative; display: flex; flex-direction: column; gap: 8px;
+  padding: 18px 18px 16px; border-radius: 16px; cursor: pointer;
+  border: 1px solid var(--glass-edge);
+  background: linear-gradient(165deg, color-mix(in srgb, var(--bg2) 70%, transparent), color-mix(in srgb, var(--bg0) 86%, transparent) 75%);
+  box-shadow: 0 14px 30px -18px #000000b0, inset 0 1px 0 #ffffff1f;
+  transition: border-color .15s, box-shadow .2s, opacity .2s, filter .2s;
+}
+.choice .option > h4 { margin: 0; font-size: 1.08em; line-height: 1.3; color: var(--fgb); }
+.choice .option > p { margin: 0; color: var(--fg); font-size: .94em; line-height: 1.5; }
+.choice .option > p.meta { font: 12px/1.4 var(--mono); letter-spacing: .02em; color: var(--dim); }
+.choice .option:hover { border-color: color-mix(in srgb, var(--fgb) 45%, var(--glass-edge)); }
+.choice .option:focus-visible { outline: 2px solid var(--s1); outline-offset: 3px; }
+
+.choice .option[data-rec] {
+  border-color: color-mix(in srgb, var(--acc) 80%, transparent);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--acc) 55%, transparent),
+    0 0 26px -2px color-mix(in srgb, var(--acc) 55%, transparent),
+    inset 0 0 28px color-mix(in srgb, var(--acc) 16%, transparent), inset 0 1px 0 #ffffff26;
+}
+/* The glow breathes: a slow rise and fall in a layer of its own, so only light changes and
+   nothing moves. Parker picked "Slow breathe" over "Steady" on 2026-12-10, adding "I am a
+   glutton for zany effects here". */
+.choice .option[data-rec]::before {
+  content: ""; position: absolute; inset: -1px; border-radius: inherit; pointer-events: none;
+  box-shadow: 0 0 38px 4px color-mix(in srgb, var(--acc) 70%, transparent),
+    inset 0 0 34px color-mix(in srgb, var(--acc) 26%, transparent);
+  opacity: .25; animation: choice-breathe 3s ease-in-out infinite;
+}
+@keyframes choice-breathe { 0%, 100% { opacity: .25; } 50% { opacity: 1; } }
+.choice.has-pick .option[data-rec]:not(.picked)::before { animation: none; opacity: 0; }
+.choice .option.picked[data-rec]::before { animation: none; opacity: 0; }
+.rec-pill, .choice .option.picked::after {
+  position: absolute; top: -11px; right: 16px; padding: 3px 10px; border-radius: 999px;
+  font: 700 10px/1.3 var(--mono); letter-spacing: .14em; text-transform: uppercase; white-space: nowrap;
+}
+.rec-pill {
+  color: var(--fgb); border: 1px solid color-mix(in srgb, var(--acc) 85%, transparent);
+  background: color-mix(in srgb, var(--acc) 34%, var(--bg0));
+  box-shadow: 0 0 14px color-mix(in srgb, var(--acc) 55%, transparent);
+}
+.choice .option.picked {
+  border-color: #6fe3a3;
+  box-shadow: 0 0 0 2px #6fe3a3, 0 0 30px -4px #6fe3a3aa, inset 0 0 30px #6fe3a31c, inset 0 1px 0 #ffffff2e;
+}
+.choice .option.picked::after {
+  content: "\2713  picked"; color: #08140d; background: #6fe3a3; border: 1px solid #6fe3a3;
+}
+.choice .option.picked > .rec-pill { right: auto; left: 16px; }
+.choice.has-pick .option:not(.picked) { opacity: .58; filter: saturate(.7); }
+.choice.has-pick .option:not(.picked):hover { opacity: .85; }
+
+.choice .stats {
+  list-style: none; margin: 4px 0 0; padding: 10px 0 0; display: grid; gap: 7px 10px;
+  grid-template-columns: auto 1fr auto; border-top: 1px solid var(--line);
+}
+/* One set of columns for every row, so the bars start and end together and compare. */
+.choice .stats li {
+  display: grid; grid-column: 1 / -1; grid-template-columns: subgrid;
+  align-items: center; margin: 0; padding: 0;
+  font: 11.5px/1.3 var(--mono); color: var(--dim);
+}
+.choice .stats li::before {
+  content: ""; grid-column: 2; grid-row: 1; height: 7px; border-radius: 4px;
+  background: linear-gradient(90deg, var(--acc) 0 calc(var(--v) * 100%), color-mix(in srgb, var(--dim) 22%, transparent) 0);
+}
+.choice .stats li:not([style*="--v"])::before {
+  background: repeating-linear-gradient(135deg, color-mix(in srgb, var(--dim) 34%, transparent) 0 4px, transparent 4px 8px);
+}
+.choice .stats li > span { grid-column: 1; grid-row: 1; }
+.choice .stats li > b { grid-column: 3; grid-row: 1; text-align: right; color: var(--fgb); font-weight: 650; }
+.choice .option.picked .stats li::before {
+  background: linear-gradient(90deg, #6fe3a3 0 calc(var(--v) * 100%), color-mix(in srgb, var(--dim) 22%, transparent) 0);
+}
+.choice .option.picked .stats li:not([style*="--v"])::before {
+  background: repeating-linear-gradient(135deg, color-mix(in srgb, var(--dim) 34%, transparent) 0 4px, transparent 4px 8px);
+}
+/* The colour split a picked card's glitch puts on its words, red and blue apart. */
+.choice .option.fx-split, .choice .option.fx-split * { text-shadow: -1.5px 0 #ff2a6daa, 1.5px 0 #2de2ffaa; }
+@media (prefers-reduced-motion: reduce) {
+  .choice .option, .choice .option::before { animation: none !important; transition: none !important; }
+}
+
+/* Copy map's confirmation: it says the map is on the clipboard, then gets out of the way. */
+.notes-toast {
+  position: fixed; left: 50%; bottom: 76px; z-index: 950; max-width: min(560px, calc(100vw - 32px));
+  transform: translate(-50%, 8px); opacity: 0; pointer-events: none;
+  padding: 10px 16px; border-radius: 12px; font: 13px/1.4 var(--mono, ui-monospace, monospace);
+  color: var(--surface-1, #111); background: var(--warning, #e8b04a);
+  box-shadow: 0 8px 24px rgb(0 0 0 / .35); transition: opacity .18s ease, transform .18s ease;
+}
+.notes-toast.on { opacity: 1; transform: translate(-50%, 0); }
+@media (prefers-reduced-motion: reduce) { .notes-toast { transition: none; } }

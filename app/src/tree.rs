@@ -1744,6 +1744,29 @@ mod tests {
         }
     }
 
+    /// Closes two survivors of the 2026-12-14 mutation sample: nothing in this
+    /// file called `active_after_removal`, so taking the LAST removed slot or
+    /// dropping the clamp to what is left both passed.
+    #[test]
+    fn the_active_tab_after_a_removal_stays_put_or_lands_where_the_run_was() {
+        // A tab before the active one closes: the active one keeps its tab.
+        assert_eq!(active_after_removal(4, &[1, 2], 4), 2);
+        // The active tab is in the run that closed: land where the run began.
+        assert_eq!(active_after_removal(1, &[1, 2], 4), 1);
+        // Never past the end of what is left.
+        assert_eq!(active_after_removal(5, &[1], 3), 2);
+        assert_eq!(active_after_removal(3, &[], 0), 0);
+    }
+
+    /// Closes a survivor of the 2026-12-14 mutation sample: with the moving id
+    /// LAST, restoring it and appending it agree, so a middle id is moved here.
+    #[test]
+    fn a_reorder_onto_a_missing_neighbour_puts_the_id_back_where_it_was() {
+        let mut ids = vec![1, 2, 3, 4];
+        reorder(&mut ids, 2, 99, true);
+        assert_eq!(ids, vec![1, 2, 3, 4]);
+    }
+
     #[test]
     fn reordering_ids_moves_one_and_disturbs_nothing_else() {
         let mut ids = vec![1, 2, 3, 4];

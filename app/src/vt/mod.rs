@@ -26,6 +26,11 @@ use std::time::Instant;
 mod types;
 pub use types::*;
 
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "slice 2 of issue 388 is the first caller")
+)]
+pub mod handover;
 pub mod pty;
 pub mod pump;
 pub mod socket;
@@ -47,6 +52,8 @@ mod hold;
 mod kitty;
 #[cfg(not(feature = "core-alacritty"))]
 mod rio;
+#[cfg(not(feature = "core-alacritty"))]
+mod styles;
 #[cfg(not(feature = "core-alacritty"))]
 mod text;
 #[cfg(not(feature = "core-alacritty"))]

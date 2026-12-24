@@ -110,8 +110,17 @@ fn digest(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
 }
 
+#[cfg(not(test))]
 fn data_root() -> Option<PathBuf> {
     crate::briefkit::default_root().and_then(|p| p.parent().map(|p| p.join("skill-manager")))
+}
+
+/// Beside the test program, so a test run never writes into the person's own
+/// data folder.
+#[cfg(test)]
+fn data_root() -> Option<PathBuf> {
+    let program = std::env::current_exe().ok()?;
+    Some(program.parent()?.join("td-test-data/skill-manager"))
 }
 
 /// Version the helper and its entire bundle, so an older session host cannot
@@ -119,12 +128,16 @@ fn data_root() -> Option<PathBuf> {
 pub fn install() -> io::Result<PathBuf> {
     static INSTALLED: std::sync::OnceLock<Result<PathBuf, String>> = std::sync::OnceLock::new();
     INSTALLED
-        .get_or_init(|| install_inner().map_err(|e| e.to_string()))
+        .get_or_init(|| {
+            data_root()
+                .ok_or_else(|| "no data directory for TD skills".to_owned())
+                .and_then(|data| install_under(&data).map_err(|e| e.to_string()))
+        })
         .clone()
         .map_err(io::Error::other)
 }
 
-fn install_inner() -> io::Result<PathBuf> {
+fn install_under(data: &Path) -> io::Result<PathBuf> {
     use std::os::unix::fs::{symlink, PermissionsExt};
     if !std::process::Command::new("python3")
         .arg("--version")
@@ -142,9 +155,7 @@ fn install_inner() -> io::Result<PathBuf> {
         hash.update(file.bytes);
     }
     let key = format!("{:x}", hash.finalize());
-    let root = data_root()
-        .ok_or_else(|| io::Error::other("no data directory for TD skills"))?
-        .join(&key[..20]);
+    let root = data.join(&key[..20]);
     std::fs::create_dir_all(root.join("bin"))?;
     let helper = root.join("bridge.py");
     if !helper.exists() {
@@ -794,6 +805,38 @@ mod tests {
         );
     }
 
+    /// Two windows that start on the same new build install into one folder at
+    /// the same moment, and `install` keeps whatever answer it gets for good.
+    #[test]
+    fn installs_into_one_folder_at_once_all_succeed() {
+        let data = std::env::temp_dir().join(format!("td-skills-many-{}", std::process::id()));
+        const INSTALLERS: usize = 4;
+        for _ in 0..5 {
+            let _ = std::fs::remove_dir_all(&data);
+            let gate = std::sync::Barrier::new(INSTALLERS);
+            let roots: Vec<io::Result<PathBuf>> = std::thread::scope(|scope| {
+                let installers: Vec<_> = (0..INSTALLERS)
+                    .map(|_| {
+                        scope.spawn(|| {
+                            gate.wait();
+                            install_under(&data)
+                        })
+                    })
+                    .collect();
+                installers.into_iter().map(|i| i.join().unwrap()).collect()
+            });
+            for root in roots {
+                let root = root.expect("an install failed beside another");
+                assert_eq!(
+                    std::fs::read_to_string(root.join("bridge.py")).unwrap(),
+                    BRIDGE
+                );
+                assert!(root.join("activate.bash").is_file());
+            }
+        }
+        std::fs::remove_dir_all(&data).unwrap();
+    }
+
     #[test]
     fn shell_activation_preserves_personal_functions_and_aliases() {
         let root = install().unwrap();
@@ -841,13 +884,10 @@ mod tests {
         let config = dir.join("skills.json");
         std::fs::write(&config, r#"{"active":false}"#).unwrap();
         let fake = dir.join("provider.py");
-        std::fs::write(
+        crate::testsync::write_program(
             &fake,
             "#!/usr/bin/python3\nimport json,sys\nprint(json.dumps(sys.argv[1:]))\nsys.exit(27)\n",
-        )
-        .unwrap();
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+        );
         let mut env = HashMap::from([("PATH".into(), "/usr/bin:/bin".into())]);
         shell_environment(&mut env).unwrap();
         assert!(env["PATH"].ends_with(":/usr/bin:/bin"));
@@ -1169,7 +1209,6 @@ mod tests {
     /// it anyway, through the shell, carrying settings the shell could mangle.
     #[test]
     fn a_wake_goes_back_through_the_real_bridge_after_its_folder_is_pruned() {
-        use std::os::unix::fs::PermissionsExt;
         let root = install().unwrap();
         let shim = root.join("bin/claude");
         let dir = std::env::temp_dir().join(format!("td-wake-round-trip-{}", std::process::id()));
@@ -1188,14 +1227,12 @@ mod tests {
         // Stands in for Claude: records its words and the settings file they
         // name, which will not outlive it.
         let fake = dir.join("claude");
-        std::fs::write(
+        crate::testsync::write_program(
             &fake,
             "#!/usr/bin/env python3\nimport json,os,sys\nfrom pathlib import Path\na=sys.argv[1:]\n\
              s=Path(a[a.index('--settings')+1]).read_text()\n\
              Path(os.environ['ARGV_LOG']).write_text(json.dumps({'argv':a,'settings':json.loads(s)}))\n",
-        )
-        .unwrap();
-        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+        );
         let log = dir.join("argv.json");
         let launch = |mut command: std::process::Command| -> (Vec<String>, serde_json::Value) {
             let output = command

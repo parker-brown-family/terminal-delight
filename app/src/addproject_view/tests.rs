@@ -34,11 +34,10 @@ impl Drop for Scratch {
 /// far machine's login shell would. Two hosts misbehave on purpose.
 fn fake_ssh(dir: &Path, far_home: &Path) -> PathBuf {
     let script = dir.join("ssh");
-    let _fork = crate::testsync::forks_and_locks();
-    std::fs::write(
+    crate::testsync::write_program(
         &script,
-        format!(
-            "#!/bin/sh\n[ \"$1\" = probe ] && exit 0\n\
+        &format!(
+            "#!/bin/sh\n\
              while [ \"$1\" != \"--\" ]; do shift; done\nshift\nhost=$1\nshift\n\
              echo \"$host\" >> '{log}'\n\
              case $host in\n  \
@@ -49,16 +48,6 @@ fn fake_ssh(dir: &Path, far_home: &Path) -> PathBuf {
             log = dir.join("hosts").display(),
             home = far_home.display(),
         ),
-    )
-    .unwrap();
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
-    drop(_fork);
-    // A file just written cannot be run while a child forked on another
-    // thread still holds it open for writing (ETXTBSY): wait until it can.
-    assert!(
-        crate::testsync::soon(|| Command::new(&script).arg("probe").status().is_ok()),
-        "the stand-in ssh never became runnable"
     );
     script
 }
@@ -1511,4 +1500,48 @@ fn a_long_paste_stands_in_the_composer_as_one_token(cx: &mut gpui::TestAppContex
             .map(|(t, _, p)| entry::unfold(t, p))
     });
     assert_eq!(kept, Some(format!("do this: {plan}")));
+}
+
+/// Issue 1399: the composer's card ends one padding below its key hint, the
+/// same as it starts one padding above its title, at every window width. A
+/// card whose height was worked out before its lines wrapped ran on for a band
+/// of empty space under the hint at one width and cut its last line at another.
+#[gpui::test]
+fn the_composers_card_ends_one_gap_below_its_last_line(cx: &mut gpui::TestAppContext) {
+    let _warp = crate::warp::WARP_SERIAL
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let (ws, cx) = window(cx);
+    redraw(cx);
+    let long = "fix the flaky socket test in the host crate, then write up what it was \
+                and why the retry hid it, and open a pull request against the \
+                integration branch with the reasoning in the description";
+    for sentence in ["tidy the readme", long] {
+        cx.update(|w, cx| {
+            ws.update(cx, |ws, cx| {
+                ws.open_composer(w, cx);
+                let c = ws.composer.as_mut().unwrap();
+                c.machines = vec![here()];
+                c.text = EditBuffer::at_end(sentence);
+            })
+        });
+        for width in [1400., 1000., 760., 600., 480.] {
+            cx.simulate_resize(size(px(width), px(900.)));
+            redraw(cx);
+            let card = cx.debug_bounds("composer-column").expect("the card");
+            let title = cx.debug_bounds("composer-title").expect("its title");
+            let hint = cx.debug_bounds("composer-hint").expect("its key hint");
+            let above = title.top() - card.top();
+            let below = card.bottom() - hint.bottom();
+            assert!(
+                (below - above).abs() <= px(1.),
+                "at {width}px with {sentence:?}: {below:?} under the hint, \
+                 {above:?} over the title (card {card:?}, hint {hint:?})"
+            );
+            assert!(
+                card.right() <= px(width) && card.left() >= px(0.),
+                "at {width}px the card stays inside the window: {card:?}"
+            );
+        }
+    }
 }

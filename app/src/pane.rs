@@ -533,6 +533,13 @@ pub(crate) struct FloatingDoc {
     /// changes size ([`crate::docopen::glow_home`]). Moving or resizing it by
     /// hand ends that, and it stays where it was put.
     seated: bool,
+    /// A person went to the agent under this square, so it is drawn clear of
+    /// the prompt ([`crate::docopen::clear_of_prompt`]) until a hand moves it.
+    lifted: bool,
+    /// And the keyboard is the agent's: the page's reading keys wait until a
+    /// press on the square asks for them back. A note being written keeps its
+    /// caret all the while.
+    keys_to_agent: bool,
 }
 
 impl FloatingDoc {
@@ -558,6 +565,8 @@ impl FloatingDoc {
             below: None,
             to_read: false,
             in_glow: false,
+            lifted: false,
+            keys_to_agent: false,
             untouched: false,
             seated: false,
         }
@@ -571,6 +580,8 @@ impl FloatingDoc {
             rect: self.rect,
             note: self.note,
             in_glow: self.in_glow,
+            lifted: self.lifted,
+            keys_to_agent: self.keys_to_agent,
             untouched: self.untouched,
             seated: self.seated,
             below: self.below.as_ref().map(|b| Box::new(b.carry())),
@@ -1182,6 +1193,15 @@ fn bare_name_reading(rows: &[Vec<char>], vrow: usize, vcol: usize) -> Option<Lin
     })
 }
 
+/// What a completed cut link was read from: the rows cut around it, which of
+/// them was clicked, and the transcript's length and time.
+type CutKey = (
+    Vec<crate::cutlink::CutRow>,
+    usize,
+    u64,
+    Option<std::time::SystemTime>,
+);
+
 /// What the cell under a click links to by OSC 8, the escape a program uses
 /// to put a target behind the text it prints.
 #[derive(Debug, Clone, PartialEq)]
@@ -1315,14 +1335,16 @@ fn carry_link_colour(rows: &[Vec<char>], wraps: &[bool], palettes: &mut [Vec<Hsl
 /// Precision is the width test: a row counts as a wrap only when it reaches
 /// ~`cols` — i.e. the first word of the next row could not have fit after it —
 /// so text wrapped at a *narrower* fixed column (email at 72, source at 100) is
-/// left untouched. A row filled to exactly `cols` is a mid-token wrap and is
-/// glued with no space; a shorter-but-still-full row wrapped at a word boundary
+/// left untouched. A row filled to exactly `cols` partway through a token too
+/// long to have moved down whole is a mid-token wrap and is glued with no space
+/// (one that ended at a word is rejoined with its space, see
+/// `doc::full_row_join`); a shorter-but-still-full row wrapped at a word boundary
 /// (its trailing space trimmed) is rejoined with a single space. Blank lines
 /// stay as paragraph breaks; indented, code-fenced, and rule/box-drawing rows
 /// are never merged. The native `selection_to_string` already strips genuine
 /// terminal soft-wrap, so those rows arrive pre-joined and pass through here
 /// unchanged. Pure: unit-tested without a live grid.
-fn reflow_wrapped_copy(text: &str, cols: usize) -> String {
+pub(crate) fn reflow_wrapped_copy(text: &str, cols: usize) -> String {
     let rows: Vec<&str> = text.split('\n').collect();
     reflow_wrapped_copy_spans(&rows, cols)
         .into_iter()
@@ -1361,6 +1383,17 @@ struct LogicalLine {
 /// like a wrap and glues the whole screen into one line. Pure: testable without
 /// a live grid.
 fn reflow_wrapped_copy_spans(rows: &[&str], cols: usize) -> Vec<LogicalLine> {
+    reflow_rows(rows, &[], cols)
+}
+
+/// [`reflow_wrapped_copy_spans`] for rows read straight off the grid, with each
+/// row's soft-wrap flag: `soft[i]` says the terminal itself wrapped row `i` into
+/// row `i + 1`. Such a pair is one line cut by character, wherever the cut fell,
+/// so it joins as it stands and never goes to `wrap_join`'s guess; a row the
+/// terminal wrapped must arrive untrimmed, since a space in its last column is
+/// part of the line. Rows with no flag (or past the end of `soft`) are judged by
+/// the width test as before.
+fn reflow_rows(rows: &[&str], soft: &[bool], cols: usize) -> Vec<LogicalLine> {
     let one_per_row = |rows: &[&str]| -> Vec<LogicalLine> {
         rows.iter()
             .enumerate()
@@ -1383,6 +1416,14 @@ fn reflow_wrapped_copy_spans(rows: &[&str], cols: usize) -> Vec<LogicalLine> {
         let raw = *raw;
         let row_len = raw.chars().count();
         let indent = raw.len() - raw.trim_start_matches(' ').len();
+        let continues = i > 0 && soft.get(i - 1).copied().unwrap_or(false);
+        if continues {
+            if let Some((mut acc, _, prev_indent, first, _)) = cur.take() {
+                acc.push_str(raw);
+                cur = Some((acc, row_len, prev_indent, first, i));
+                continue;
+            }
+        }
         if raw.trim().is_empty() {
             if let Some((text, _, _, first, last)) = cur.take() {
                 out.push(LogicalLine { text, first, last });
@@ -1401,19 +1442,26 @@ fn reflow_wrapped_copy_spans(rows: &[&str], cols: usize) -> Vec<LogicalLine> {
                 // indent that two rows share is a margin, not structure, so the
                 // pair is judged as if it were not there; an indent that differs
                 // from the row above is still structure and still breaks. Every
-                // joined row shares the margin, so `acc` opens with it too.
-                let m = if indent == prev_indent { indent } else { 0 };
+                // joined row shares the margin, so `acc` opens with it too. A row
+                // one column deeper than the margin may be a wrapped row carrying
+                // the space it was cut at; `wrap_join` decides, judged past the
+                // margin as well.
+                let m = if indent == prev_indent || indent == prev_indent + 1 {
+                    prev_indent
+                } else {
+                    0
+                };
                 let joined = wrap_join(&acc[m..], prev_len - m, &raw[m..], cols.saturating_sub(m));
                 let raw = &raw[m..];
                 match joined {
                     WrapJoin::Glue => {
                         acc.push_str(raw);
-                        cur = Some((acc, row_len, indent, first, i));
+                        cur = Some((acc, row_len, prev_indent, first, i));
                     }
                     WrapJoin::Space => {
                         acc.push(' ');
                         acc.push_str(raw);
-                        cur = Some((acc, row_len, indent, first, i));
+                        cur = Some((acc, row_len, prev_indent, first, i));
                     }
                     WrapJoin::Break => {
                         out.push(LogicalLine {
@@ -1505,7 +1553,7 @@ const COMMAND_VERBS: &[&str] = &[
 /// boring parts cut out. Copying it produces something that looks authoritative
 /// and cannot work. Such lines get no chip at all: not a warning, not a disabled
 /// state. Silence is the correct affordance for text that must not be copied.
-fn is_copyable_command(line: &str) -> bool {
+pub(crate) fn is_copyable_command(line: &str) -> bool {
     let t = line.trim();
     if t.chars().count() < 4 {
         return false;
@@ -3017,6 +3065,8 @@ pub(crate) struct FloatCarry {
     in_glow: bool,
     untouched: bool,
     seated: bool,
+    lifted: bool,
+    keys_to_agent: bool,
     /// The square a clip covers, carried with it.
     below: Option<Box<FloatCarry>>,
 }
@@ -3368,6 +3418,12 @@ pub struct TerminalView {
     /// chip asks on every Alt-held move, and the answer reads the file's first
     /// bytes, so the same link under a still pointer is not read twice.
     doc_memo: std::cell::RefCell<Option<(String, Option<crate::docopen::DocTarget>)>>,
+    /// The transcript of the agent in this pane, once the window has bound it.
+    /// Read only to complete a link the agent cut short ([`crate::cutlink`]).
+    wb_transcript: Option<std::path::PathBuf>,
+    /// The last cut link completed, and what it came to: the pointer asks on
+    /// every move with Alt held, and the answer is a file read away.
+    cut_memo: std::cell::RefCell<Option<(CutKey, Option<String>)>>,
     /// The document this pane was opened to show, on its Document face. See
     /// [`DocFace`].
     doc: Option<DocFace>,
@@ -4720,7 +4776,7 @@ impl TerminalView {
             Some(page) if top.view.read(cx).target().kind.plays() => page,
             _ => top,
         };
-        doc.in_glow.then(|| doc.view.clone())
+        (doc.in_glow && !doc.keys_to_agent).then(|| doc.view.clone())
     }
 
     /// The document [`crate::docopen::read_from`] names for this pane now,
@@ -4918,6 +4974,12 @@ impl TerminalView {
     /// The host's durable name for this pane, if it has one.
     pub fn pane_id(&self) -> Option<u64> {
         self.pane_id
+    }
+
+    /// A key its person pressed here at `at_ms`.
+    #[cfg(test)]
+    pub(crate) fn fixture_person_key(&self, at_ms: u64) {
+        self.person_key_ms.set(Some(at_ms));
     }
 
     #[cfg(test)]
@@ -5124,6 +5186,7 @@ impl TerminalView {
             // record is the cross-conversation write this key exists to stop.
             // Nothing on disk is touched — the record outlives the process.
             self.wb_conv = None;
+            self.wb_transcript = None;
             // And what it handed over: the chip names the agent in this pane,
             // and the next one has handed over nothing yet. The record keeps
             // the departed conversation's list for the day it is resumed.
@@ -5297,6 +5360,7 @@ impl TerminalView {
         if !self.mode.is_agent()
             || !self.agent_access.takes_writes()
             || self.rest.dormancy.asleep().is_some()
+            || self.stream_elsewhere().is_some()
         {
             return false;
         }
@@ -5311,6 +5375,20 @@ impl TerminalView {
         };
         self.session.notifier.notify(bytes);
         true
+    }
+
+    /// Why this pane's screen is not its terminal's any more: shown in another
+    /// window, or its stream ended. The grid stays as it was last sent, so an
+    /// agent left at its prompt still looks at rest, and nothing typed here
+    /// reaches it (issue 1491). `None` for a pane whose terminal is its own.
+    pub(crate) fn stream_elsewhere(&self) -> Option<&'static str> {
+        if self.superseded {
+            Some("its terminal is shown in another window")
+        } else if self.exited {
+            Some("its terminal's stream ended")
+        } else {
+            None
+        }
     }
 
     /// Whether the program in this pane has asked for bracketed paste.
@@ -5342,7 +5420,6 @@ impl TerminalView {
     /// readily as a resting one, so `Ready` here is the idle furniture on
     /// screen and nothing else.
     pub(crate) fn prompt_seen(&self) -> crate::prompt::Seen {
-        use crate::hud::AgentState;
         use crate::prompt::Seen;
         if self.rest.dormancy.asleep().is_some() || self.rest.dormancy.is_resting() {
             return Seen::Dormant;
@@ -5350,20 +5427,23 @@ impl TerminalView {
         if !self.mode.is_agent() {
             return Seen::Gone;
         }
+        // A frozen screen is not a worker at rest, however idle it looks.
+        if self.stream_elsewhere().is_some() {
+            return Seen::Unreadable;
+        }
         let rows = self.live_rows();
         let cached = match self.status_memo.borrow().as_ref() {
             Some((seen, st)) if std::rc::Rc::ptr_eq(seen, &rows) => Some(st.state),
             _ => None,
         };
         let state = cached.unwrap_or_else(|| crate::hud::parse_status_line(&rows).state);
-        match state {
-            AgentState::Idle => Seen::Ready,
-            AgentState::Working => Seen::Working,
-            AgentState::Blocked => Seen::Blocked,
-            AgentState::Error => Seen::Errored,
-            AgentState::Resting | AgentState::Asleep => Seen::Dormant,
-            AgentState::Finished | AgentState::Unknown => Seen::Unreadable,
-        }
+        Seen::of_screen(state, &rows)
+    }
+
+    /// Whether this pane's screen shows a running turn beyond doubt, which is
+    /// what a steer is typed on.
+    pub(crate) fn turn_is_running(&self) -> bool {
+        self.mode.is_agent() && crate::hud::turn_is_running(&self.live_rows())
     }
 
     /// This pane as the Threshing Floor's rules see it.
@@ -5996,6 +6076,8 @@ impl TerminalView {
             float: None,
             float_zones: std::rc::Rc::new(std::cell::RefCell::new(Vec::new())),
             doc_memo: std::cell::RefCell::new(None),
+            wb_transcript: None,
+            cut_memo: std::cell::RefCell::new(None),
             doc: None,
             doc_opened_by: None,
             notes_beside: (None, None),
@@ -7201,14 +7283,26 @@ impl TerminalView {
     /// rows it spans. Trailing padding is trimmed per row FIRST — without that
     /// every row reads as full-width to `wrap_join`'s width test and the whole
     /// screen glues into a single line.
+    ///
+    /// A row the terminal soft-wrapped keeps its padding, because it has none: it
+    /// reached the last column, and a space there is part of the line. Its
+    /// flag goes along, so the reflow joins it exactly instead of guessing.
     fn grid_logical_lines(&self) -> Vec<LogicalLine> {
-        let (grid, _) = self.grid_snapshot();
+        let (grid, wraps) = self.grid_snapshot();
         let rows: Vec<String> = grid
             .iter()
-            .map(|r| r.iter().collect::<String>().trim_end().to_string())
+            .enumerate()
+            .map(|(i, r)| {
+                let row: String = r.iter().collect();
+                if wraps[i] && i + 1 < grid.len() {
+                    row
+                } else {
+                    row.trim_end().to_string()
+                }
+            })
             .collect();
         let borrowed: Vec<&str> = rows.iter().map(String::as_str).collect();
-        reflow_wrapped_copy_spans(&borrowed, self.grid.cols)
+        reflow_rows(&borrowed, &wraps, self.grid.cols)
     }
 
     fn link_under(&self, pos: gpui::Point<Pixels>) -> Option<String> {
@@ -7218,11 +7312,78 @@ impl TerminalView {
     /// What a click at `pos` opens, and the grid rows its link covers. A path
     /// is resolved against the pane's cwd; see [`pick_link`] for which of the
     /// readings of a broken link is taken.
+    ///
+    /// A link the agent cut short with `…` is answered whole, or, when nothing
+    /// says what it was, as it stands: still ending in its `…`, which
+    /// [`crate::cutlink::is_cut`] tells a caller not to open.
     fn link_span_under(&self, pos: gpui::Point<Pixels>) -> Option<(String, usize, usize)> {
         let cwd = self.runtime().cwd;
+        if let Some((cut, row)) = self.cut_link_under(pos) {
+            return Some((cut, row, row));
+        }
         pick_link(&self.link_readings_under(pos), cwd.as_deref(), |p| {
             std::path::Path::new(p).exists()
         })
+    }
+
+    /// The cut link under the pointer and the grid row it is on: the whole
+    /// link where the terminal or the agent's transcript has it, else the text
+    /// on the screen. `None` when the pointer is on no cut link, and for a
+    /// bare cut path nothing completes, which is no more a link than any other
+    /// path that is not there.
+    fn cut_link_under(&self, pos: gpui::Point<Pixels>) -> Option<(String, usize)> {
+        let (vrow, vcol, _) = self.viewport_cell(pos);
+        let vrow = self.paint_row_to_grid_row(vrow);
+        let (grid, _) = self.grid_snapshot();
+        let (rows, at) = crate::cutlink::cut_rows(&grid, vrow, vcol)?;
+        let prefix = rows[at].prefix.as_str();
+        let drawn = format!("{prefix}…");
+        // The program may have put the whole link behind the text it cut:
+        // Claude Code does for a web address.
+        let behind = {
+            let term = self.session.term.lock();
+            let line = Line(vrow as i32 - term.display_offset() as i32);
+            term.hyperlink(TermPoint::new(line, Column(vcol)))
+                .map(|l| l.uri().to_string())
+        };
+        if let Some(uri) = behind {
+            // Any other target is the hyperlink rule's, which has its own
+            // answer for text that does not match what is behind it.
+            return uri.starts_with(prefix).then_some((uri, vrow));
+        }
+        // A name can end in `…` honestly, and the disk says when one does.
+        if reveal_target(&drawn).is_some_and(|p| std::path::Path::new(&p).exists()) {
+            return None;
+        }
+        let whole = self.whole_link(&rows, at);
+        if whole.is_none() && !drawn.contains("://") {
+            return None;
+        }
+        Some((whole.unwrap_or(drawn), vrow))
+    }
+
+    /// The link a cut row was cut from, out of this pane's transcript.
+    fn whole_link(&self, rows: &[crate::cutlink::CutRow], at: usize) -> Option<String> {
+        let path = self.wb_transcript.as_deref()?;
+        let meta = std::fs::metadata(path).ok()?;
+        let key = (rows.to_vec(), at, meta.len(), meta.modified().ok());
+        if let Some((seen, whole)) = self.cut_memo.borrow().as_ref() {
+            if *seen == key {
+                return whole.clone();
+            }
+        }
+        let body = crate::mcp_tail::read_tail_public(path)?;
+        let whole = crate::cutlink::whole(rows, at, &crate::cutlink::replies(&body));
+        *self.cut_memo.borrow_mut() = Some((key, whole.clone()));
+        whole
+    }
+
+    /// The window bound this pane's agent to its transcript.
+    pub(crate) fn set_transcript(&mut self, path: &std::path::Path) {
+        if self.wb_transcript.as_deref() != Some(path) {
+            self.wb_transcript = Some(path.to_path_buf());
+            self.cut_memo.take();
+        }
     }
 
     /// The URL or path token under the pointer, as the grid spells it, before
@@ -7245,6 +7406,9 @@ impl TerminalView {
     fn side_target_under(&self, pos: gpui::Point<Pixels>) -> Option<crate::flyout_view::SideOpen> {
         let cwd = self.runtime().cwd;
         if let Some(l) = self.link_under(pos) {
+            if crate::cutlink::is_cut(&l) {
+                return None;
+            }
             if let Some(open) = crate::flyout_view::side_of(&l, cwd.as_deref()) {
                 return Some(open);
             }
@@ -10453,6 +10617,17 @@ impl TerminalView {
         {
             let mods = click_mods(ev.modifiers);
             let link = self.link_under(ev.position);
+            // A link cut short that nothing could complete. Half an address
+            // is not one to open: a web page would answer it, with something
+            // else (Parker, 2026-12-22: a cut `file://` link was called a
+            // file that is not there yet).
+            if link.as_deref().is_some_and(crate::cutlink::is_cut) {
+                let (row, _, _) = self.viewport_cell(ev.position);
+                let ui = crate::lang::current().strings().ui;
+                self.say(ui.link_cut_short.to_string(), Some(row), cx);
+                cx.stop_propagation();
+                return;
+            }
             // A link to a local file that is not on disk opened nothing and
             // said nothing: the desktop's opener failed quietly and Alt found
             // no document (Parker, 2026-11-18, on a link an agent wrote before
@@ -12277,7 +12452,7 @@ impl Render for TerminalView {
         self.float_zones.borrow_mut().clear();
         // right-click context menu (Copy / Paste / Open link), anchored at the cursor
         let ctx_menu_el = self.ctx_menu.map(|pos| {
-            let link = self.link_under(pos);
+            let link = self.link_under(pos).filter(|l| !crate::cutlink::is_cut(l));
             // A code file or a pull request link offers the flyout too.
             let side = (self.bench.face() == crate::workbench::Face::Terminal)
                 .then(|| self.side_target_under(pos))
@@ -15437,6 +15612,7 @@ mod tests {
             // a branch merging in parallel, which is the argument rather than
             // an embarrassment.
             "wb_conv",
+            "wb_transcript",
             "wb_conv_bond",
             "wb_writer",
             "wb_unfiled",
@@ -17805,6 +17981,146 @@ mod tests {
         assert_eq!(
             reflow_wrapped_copy(text, cols),
             "gcloud compute instances describe internal-tools now"
+        );
+    }
+
+    /// Issues 1573 and 1574, and the cases on either side of each fix. 1573: a
+    /// word wrap that fills its row exactly ended at a space, so it rejoins with
+    /// one; only a token too long to have moved down whole was cut, and glues.
+    /// 1574: a wrapped command's short tail that is mostly dashes is not a rule;
+    /// real rules, ASCII or drawn, still bound the paragraph.
+    #[test]
+    fn reflow_tells_a_full_row_from_a_cut_token_and_a_dashed_tail_from_a_rule() {
+        const RULED: &str = "a full width heading line here\n{}\nbody paragraph text follows on";
+        let ruled = |rule: &str| RULED.replace("{}", rule);
+        let cases: Vec<(&str, String, usize, String)> = vec![
+            // 1573: the row fills the pane exactly at a word boundary.
+            (
+                "a word wrap that fills its row keeps its space",
+                "git log --oneline\nstatus".into(),
+                17,
+                "git log --oneline status".into(),
+            ),
+            (
+                "the same behind Claude Code's two-column margin",
+                "  git log --oneline\n  status".into(),
+                19,
+                "  git log --oneline status".into(),
+            ),
+            // Near misses for 1573: a cut token still glues.
+            (
+                "a token longer than the row is cut and glues",
+                "abcdefghij\nklmno world".into(),
+                10,
+                "abcdefghijklmno world".into(),
+            ),
+            (
+                "a long URL started mid-row is cut and glues",
+                "curl https://example\n.com/a/very/long/pa".into(),
+                20,
+                "curl https://example.com/a/very/long/pa".into(),
+            ),
+            (
+                "a hyphenating wrapper's break at the edge glues",
+                "git checkout feature/wrap-\njoin now".into(),
+                26,
+                "git checkout feature/wrap-join now".into(),
+            ),
+            // 1574: a short dashed tail of a wrapped command.
+            (
+                "a tail of `-- =` is the end of the command",
+                "cargo > > log -C '.a.b --oneline -- /home/me/Work/repo\n-- =".into(),
+                55,
+                "cargo > > log -C '.a.b --oneline -- /home/me/Work/repo -- =".into(),
+            ),
+            (
+                "a tail of `-- -q` is the end of the command",
+                "cargo test --locked --package terminal-delight\n-- -q".into(),
+                47,
+                "cargo test --locked --package terminal-delight -- -q".into(),
+            ),
+            // Near misses for 1574: real rules keep their lines.
+            (
+                "a drawn rule",
+                ruled(&"─".repeat(30)),
+                30,
+                ruled(&"─".repeat(30)),
+            ),
+            (
+                "a dashed rule",
+                ruled(&"-".repeat(30)),
+                30,
+                ruled(&"-".repeat(30)),
+            ),
+            (
+                "an equals rule",
+                ruled(&"=".repeat(30)),
+                30,
+                ruled(&"=".repeat(30)),
+            ),
+            (
+                "a titled rule",
+                ruled("── Summary ───────────────────"),
+                30,
+                ruled("── Summary ───────────────────"),
+            ),
+            (
+                "a dotted rule",
+                ruled(&"·".repeat(30)),
+                30,
+                ruled(&"·".repeat(30)),
+            ),
+        ];
+        let mut wrong = Vec::new();
+        for (what, text, cols, want) in &cases {
+            let got = reflow_wrapped_copy(text, *cols);
+            if &got != want {
+                wrong.push(format!("{what}: got {got:?}, want {want:?}"));
+            }
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+
+    /// The copy chip reads the grid itself, where a shell's long line was wrapped
+    /// by the terminal: cut by character, wherever the column ran out. Those rows
+    /// join exactly as the flag says, even where the guess for an agent's own
+    /// wrapping would read the cut as a space (`--packag` + `e`), and a space the
+    /// cut fell on survives.
+    #[test]
+    fn reflow_joins_the_terminals_own_wraps_exactly() {
+        let text = |rows: &[&str], soft: &[bool], cols: usize| -> Vec<String> {
+            reflow_rows(rows, soft, cols)
+                .into_iter()
+                .map(|l| l.text)
+                .collect()
+        };
+        // Cut mid-word by the terminal at 30 columns.
+        assert_eq!(
+            text(
+                &["$ cargo test --locked --packag", "e terminal-delight"],
+                &[true, false],
+                30
+            ),
+            ["$ cargo test --locked --package terminal-delight"]
+        );
+        // Cut on a space: the row keeps its last column, and so its space.
+        assert_eq!(
+            text(&["$ git log --oneline ", "status"], &[true, false], 20),
+            ["$ git log --oneline status"]
+        );
+        // Cut just before a space, which opens the next row.
+        assert_eq!(
+            text(&["$ git log --oneline", " status"], &[true, false], 19),
+            ["$ git log --oneline status"]
+        );
+        // An unflagged pair of rows still goes to the width guess.
+        assert_eq!(
+            text(&["$ git log --oneline", "status"], &[false, false], 19),
+            ["$ git log --oneline status"]
+        );
+        assert_eq!(
+            text(&["short", "next line"], &[false, false], 30),
+            ["short", "next line"]
         );
     }
 

@@ -833,7 +833,14 @@ pub fn build_map(
     concurs: &ConcurMap,
     anchors: &[(&str, &str)],
 ) -> String {
-    build_map_with(file_label, notes, concurs, anchors, &PictureLines::new())
+    map_of(
+        file_label,
+        notes,
+        concurs,
+        anchors,
+        &PictureLines::new(),
+        false,
+    )
 }
 
 /// The pictures pasted onto a document's elements, as a map lists them: for
@@ -847,16 +854,38 @@ pub type PictureLines = std::collections::BTreeMap<String, Vec<String>>;
 /// counts them, and one more line of legend says what they are. A picture on
 /// an element the page no longer has, which a rebuilt brief leaves behind, is
 /// listed at the end under its old id: the header counted it, and a picture
-/// counted and not listed is one nobody can find. With no pictures it is
-/// `build_map`, byte for byte, which the fixtures hold; and the mirror a save
-/// writes into the brief never passes any, so the file `notes.js` shares is
-/// the same with or without them.
+/// counted and not listed is one nobody can find.
+///
+/// A note or a concur on an element the page no longer has is listed there
+/// too, under its old id and the title it was written against (issue 1356).
+/// notes.js counts such a note in the header and never lists it, and the
+/// mirror a save writes into the brief still does exactly that, through
+/// [`build_map`]: the `orphan-note` fixture pins it, and the file is shared
+/// with the browser. Only the map Terminal Delight hands over, by ↪ and by
+/// copy map, carries the words, so an agent is not sent a count it cannot
+/// account for. `brief.py resolve` reads such a block as a comment whose
+/// target is missing. With no pictures and nothing on a missing element it
+/// is `build_map`, byte for byte, which the fixtures hold.
 pub fn build_map_with(
     file_label: &str,
     notes: &NoteMap,
     concurs: &ConcurMap,
     anchors: &[(&str, &str)],
     pictures: &PictureLines,
+) -> String {
+    map_of(file_label, notes, concurs, anchors, pictures, true)
+}
+
+/// The map, with what sits on elements the page lost listed at the end
+/// (`list_gone`) or, as notes.js does, only counted. Pictures are listed
+/// either way; the mirror never passes any.
+fn map_of(
+    file_label: &str,
+    notes: &NoteMap,
+    concurs: &ConcurMap,
+    anchors: &[(&str, &str)],
+    pictures: &PictureLines,
+    list_gone: bool,
 ) -> String {
     let (count, els, cc) = (notes.count(), notes.elements(), concurs.count());
     let pics: usize = pictures.values().map(Vec::len).sum();
@@ -896,18 +925,44 @@ pub fn build_map_with(
         }
         out.push(String::new());
     }
-    let gone: Vec<_> = pictures
-        .iter()
-        .filter(|(nid, lines)| {
-            !lines.is_empty() && !anchors.iter().any(|&(live, _)| live == nid.as_str())
-        })
-        .collect();
+    let live = |nid: &str| anchors.iter().any(|&(a, _)| a == nid);
+    // Notes and concurs in the order the file keeps them, then pictures on
+    // ids that hold neither, in the order their list keeps them.
+    let mut gone: Vec<&str> = Vec::new();
+    if list_gone {
+        for (nid, _) in notes.0.iter().chain(concurs.0.iter()) {
+            let held = !notes.on(nid).is_empty() || concurs.has(nid);
+            if held && !live(nid) && !gone.contains(&nid) {
+                gone.push(nid);
+            }
+        }
+    }
+    for (nid, lines) in pictures {
+        if !lines.is_empty() && !live(nid) && !gone.contains(&nid.as_str()) {
+            gone.push(nid.as_str());
+        }
+    }
     if !gone.is_empty() {
         out.push("On elements no longer in the page:".into());
         out.push(String::new());
-        for (nid, lines) in gone {
-            out.push(format!("[{nid}]"));
-            out.extend(lines.iter().map(|line| format!("  · {line}")));
+        for nid in gone {
+            let (list, agreed) = if list_gone {
+                (notes.on(nid), concurs.has(nid))
+            } else {
+                (Vec::new(), false)
+            };
+            let title = list.iter().find_map(|n| n.title).filter(|t| !t.is_empty());
+            out.push(format!(
+                "[{nid}]{}{}",
+                title.map(|t| format!(" {t}")).unwrap_or_default(),
+                if agreed { "  ✓ concur" } else { "" }
+            ));
+            for n in &list {
+                out.push(format!("  · {}", one_line(n.text)));
+            }
+            if let Some(lines) = pictures.get(nid) {
+                out.extend(lines.iter().map(|line| format!("  · {line}")));
+            }
             out.push(String::new());
         }
     }
@@ -2141,6 +2196,88 @@ mod tests {
         assert!(!map.contains("This passage was cut"), "{map}");
     }
 
+    /// Issue 1356. The same fixture, as ↪ and copy map hand it over: the note
+    /// the header counts is listed at the end under its old id and the title
+    /// it was written against, as a picture on a lost element is, so the
+    /// agent can account for every note the header counts. The mirror above
+    /// stays as notes.js writes it.
+    ///
+    /// Mutation: with `list_gone` ignored (only pictures listed), this fails
+    /// on the missing `[finding-a-passage-since-cut]` block.
+    #[test]
+    fn a_note_whose_anchor_is_gone_is_listed_in_the_map_td_hands_over() {
+        let case = fixtures().join("cases/orphan-note");
+        let bytes = std::fs::read(case.join("brief.html")).unwrap();
+        let read = read(&bytes);
+        let notes = read.notes.unwrap().unwrap();
+        let concurs = read.concurs.unwrap();
+        let a = anchors(&case);
+        let mirror = build_map("brief.html", &notes, &concurs, &pairs(&a));
+        let map = build_map_with(
+            "brief.html",
+            &notes,
+            &concurs,
+            &pairs(&a),
+            &PictureLines::new(),
+        );
+        assert!(
+            map.starts_with(&mirror),
+            "the anchored blocks are notes.js's:\n{map}"
+        );
+        let gone = notes.on("finding-a-passage-since-cut");
+        assert_eq!(gone.len(), 1, "the fixture holds one orphan note");
+        let title = gone[0].title.map(|t| format!(" {t}")).unwrap_or_default();
+        let want = format!(
+            "On elements no longer in the page:\n\n\
+             [finding-a-passage-since-cut]{title}\n  · {}\n",
+            gone[0].text
+        );
+        assert!(map.ends_with(&want), "{map}");
+        let listed = map.lines().filter(|l| l.starts_with("  · ")).count();
+        assert_eq!(
+            listed,
+            notes.count(),
+            "every counted note is listed:\n{map}"
+        );
+    }
+
+    /// A concur on a lost decision is counted in the header too, so it is
+    /// listed with it; a picture on the same lost id shares its block.
+    #[test]
+    fn a_concur_and_a_picture_on_a_lost_element_share_one_block() {
+        let mut notes = NoteMap::default();
+        notes.append("sec-cut", "Cut section", "Keep this", "2026-11-04 10:00");
+        let mut concurs = ConcurMap::default();
+        concurs
+            .0
+            .insert("ask-cut".into(), Json::Str("2026-11-04 10:01".into()));
+        concurs
+            .0
+            .insert("sec-cut".into(), Json::Str("2026-11-04 10:02".into()));
+        let mut pictures = PictureLines::new();
+        pictures.insert("sec-cut".into(), vec!["[doc-image #1] (/s/1.png)".into()]);
+        let map = build_map_with(
+            "b.html",
+            &notes,
+            &concurs,
+            &[("sec-live", "Here")],
+            &pictures,
+        );
+        assert!(
+            map.ends_with(
+                "On elements no longer in the page:\n\n\
+                 [sec-cut] Cut section  ✓ concur\n  · Keep this\n  · [doc-image #1] (/s/1.png)\n\n\
+                 [ask-cut]  ✓ concur\n"
+            ),
+            "{map}"
+        );
+        let mirror = build_map("b.html", &notes, &concurs, &[("sec-live", "Here")]);
+        assert!(
+            !mirror.contains("sec-cut"),
+            "the mirror stays notes.js's: {mirror}"
+        );
+    }
+
     #[test]
     fn a_concur_rides_on_its_decisions_line_even_without_a_note() {
         let case = fixtures().join("cases/concur-era-pristine");
@@ -2382,9 +2519,87 @@ mod tests {
         out
     }
 
+    /// What an installed skill's fixtures hold, file by file, sorted.
+    #[derive(Debug, PartialEq)]
+    enum Installed {
+        /// A copy outside any git checkout: its files as they are on disk.
+        Copy(Vec<(PathBuf, Vec<u8>)>),
+        /// A checkout: its files at its `origin/main`, the commit
+        /// scripts/sync-brief-fixtures copies from by default.
+        Published {
+            commit: String,
+            files: Vec<(PathBuf, Vec<u8>)>,
+        },
+        /// A checkout that knows no `origin/main`, so what the skill has
+        /// published cannot be read here.
+        Unknown(String),
+    }
+
+    /// The skill installed at `dir`, as published. A commit not yet pushed,
+    /// or an edit not yet committed, is not the skill (SOURCE: the copy is
+    /// always taken from a commit, and syncing defaults to origin/main), so
+    /// neither is what TD's copy is held to: a checkout is read at its
+    /// `origin/main`, never at its working tree.
+    fn installed(dir: &Path) -> Installed {
+        let git = |args: &[&str]| -> Option<Vec<u8>> {
+            let out = std::process::Command::new("git")
+                .arg("-C")
+                .arg(dir)
+                .args(args)
+                .env_remove("GIT_DIR")
+                .env_remove("GIT_WORK_TREE")
+                .stderr(std::process::Stdio::null())
+                .output()
+                .ok()?;
+            out.status.success().then_some(out.stdout)
+        };
+        let text = |b: Vec<u8>| String::from_utf8(b).unwrap().trim_end().to_owned();
+        let Some(prefix) = git(&["rev-parse", "--show-prefix"]).map(text) else {
+            return Installed::Copy(
+                files(dir)
+                    .into_iter()
+                    .map(|f| {
+                        let bytes = std::fs::read(dir.join(&f)).unwrap();
+                        (f, bytes)
+                    })
+                    .collect(),
+            );
+        };
+        let Some(commit) = git(&[
+            "rev-parse",
+            "--verify",
+            "--quiet",
+            "--short",
+            "origin/main^{commit}",
+        ])
+        .map(text) else {
+            return Installed::Unknown(format!(
+                "{} is in a checkout with no origin/main",
+                dir.display()
+            ));
+        };
+        let names = git(&["ls-tree", "-r", "-z", "--name-only", &commit, "--", "."])
+            .expect("ls-tree of a commit that rev-parse found");
+        let mut files: Vec<(PathBuf, Vec<u8>)> = names
+            .split(|&b| b == 0)
+            .filter(|n| !n.is_empty())
+            .map(|n| {
+                let name = std::str::from_utf8(n).unwrap();
+                let blob = format!("{commit}:{prefix}{name}");
+                let bytes = git(&["cat-file", "blob", &blob]).expect("a blob ls-tree listed");
+                (PathBuf::from(name), bytes)
+            })
+            .collect();
+        files.sort();
+        Installed::Published { commit, files }
+    }
+
     /// TD's copy of the skill's fixtures is the skill's, byte for byte, when
-    /// the skill is installed on this machine. Without it, the test says it
-    /// compared nothing rather than passing as if it had.
+    /// the skill is installed on this machine: as the skill has published it
+    /// (see `installed`), so a commit the skill has not pushed cannot stop
+    /// this machine installing TD. Without the skill, or without a way to
+    /// read what it published, the test says it compared nothing rather than
+    /// passing as if it had.
     #[test]
     fn the_vendored_fixtures_match_the_skill_when_it_is_installed() {
         use std::io::Write;
@@ -2396,27 +2611,99 @@ mod tests {
         );
         let home = std::env::var_os("HOME").unwrap_or_default();
         let skill = Path::new(&home).join(".claude/skills/decision-brief/fixtures/notes-format");
-        if !skill.is_dir() {
+        let nothing = |why: String| {
             let _ = writeln!(
                 std::io::stderr().lock(),
-                "the_vendored_fixtures_match_the_skill_when_it_is_installed: no skill at {}, so nothing was compared",
-                skill.display()
+                "the_vendored_fixtures_match_the_skill_when_it_is_installed: {why}, so nothing was compared"
             );
-            return;
+        };
+        if !skill.is_dir() {
+            return nothing(format!("no skill at {}", skill.display()));
         }
+        let (whose, theirs) = match installed(&skill) {
+            Installed::Copy(files) => (format!("the copy at {}", skill.display()), files),
+            Installed::Published { commit, files } => (
+                format!("parker-brown-family/agent-skills@{commit}, the skill's origin/main here"),
+                files,
+            ),
+            Installed::Unknown(why) => return nothing(why),
+        };
         let mine: Vec<PathBuf> = files(&ours)
             .into_iter()
             .filter(|p| p != Path::new("SOURCE"))
             .collect();
-        let theirs = files(&skill);
-        assert_eq!(mine, theirs, "the same files, SOURCE aside");
-        for f in &mine {
+        let names: Vec<PathBuf> = theirs.iter().map(|(p, _)| p.clone()).collect();
+        assert_eq!(mine, names, "the same files as {whose}, SOURCE aside");
+        for (f, bytes) in &theirs {
             assert!(
-                std::fs::read(ours.join(f)).unwrap() == std::fs::read(skill.join(f)).unwrap(),
-                "{} differs from the skill's: copy the fixtures again and name the commit in SOURCE",
+                std::fs::read(ours.join(f)).unwrap() == *bytes,
+                "{} differs from {whose}: run scripts/sync-brief-fixtures, which names the commit in SOURCE",
                 f.display()
             );
         }
+    }
+
+    /// The skill on Parker's machine took a merge on 2026-12-17 that was
+    /// never pushed, and from then on this suite failed and the follower
+    /// could install no build, though TD's copy matched every published
+    /// commit. A local commit, an uncommitted edit and an untracked file are
+    /// all left out; what the checkout last fetched as origin/main is read.
+    #[test]
+    fn an_installed_skill_is_read_as_published_not_as_edited() {
+        let root = std::env::temp_dir().join(format!("td-skill-published-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let fx = root.join("decision-brief/fixtures/notes-format");
+        std::fs::create_dir_all(fx.join("cases/one")).unwrap();
+        std::fs::write(fx.join("README.md"), "published\n").unwrap();
+        std::fs::write(fx.join("cases/one/brief.html"), "<p>one</p>\n").unwrap();
+        let git = |args: &[&str]| {
+            let ok = std::process::Command::new("git")
+                .arg("-C")
+                .arg(&root)
+                .args(args)
+                .env_remove("GIT_DIR")
+                .env_remove("GIT_WORK_TREE")
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env("GIT_AUTHOR_NAME", "fixture")
+                .env("GIT_AUTHOR_EMAIL", "fixture@example.invalid")
+                .env("GIT_COMMITTER_NAME", "fixture")
+                .env("GIT_COMMITTER_EMAIL", "fixture@example.invalid")
+                .status()
+                .unwrap()
+                .success();
+            assert!(ok, "git {args:?}");
+        };
+        git(&["init", "-q"]);
+        git(&["add", "-A"]);
+        git(&["commit", "-q", "-m", "published"]);
+        git(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
+        std::fs::write(fx.join("README.md"), "committed, not pushed\n").unwrap();
+        git(&["commit", "-q", "-am", "local"]);
+        std::fs::write(fx.join("README.md"), "edited\n").unwrap();
+        std::fs::write(fx.join("cases/one/new.txt"), "untracked\n").unwrap();
+
+        let published = vec![
+            (PathBuf::from("README.md"), b"published\n".to_vec()),
+            (
+                PathBuf::from("cases/one/brief.html"),
+                b"<p>one</p>\n".to_vec(),
+            ),
+        ];
+        match installed(&fx) {
+            Installed::Published { files, .. } => assert_eq!(files, published),
+            other => panic!("{other:?}"),
+        }
+
+        git(&["update-ref", "-d", "refs/remotes/origin/main"]);
+        assert!(matches!(installed(&fx), Installed::Unknown(_)));
+
+        std::fs::remove_dir_all(root.join(".git")).unwrap();
+        match installed(&fx) {
+            Installed::Copy(files) => assert_eq!(files.len(), 3, "{files:?}"),
+            other => panic!("{other:?}"),
+        }
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     /// The finder follows the reference writer's pattern, looseness and all.

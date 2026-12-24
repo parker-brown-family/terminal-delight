@@ -397,6 +397,12 @@ pub struct Recipe {
     /// What to say to the agent first, if anything. Optional on purpose: an
     /// agent launched with no instruction is a person who wants to type one.
     pub opener: Option<String>,
+    /// A saved Claude conversation to start from, as a fork of it
+    /// (`--resume <id> --fork-session`): the new agent has everything said
+    /// there, reads it from the cache that conversation already paid for, and
+    /// leaves it as it was. Claude only; the caller checks the id is a
+    /// session id (`team::session_id_ok`), because it lands on the line.
+    pub fork: Option<String>,
 }
 
 impl Recipe {
@@ -411,6 +417,11 @@ impl Recipe {
         let mut parts: Vec<String> = vec![self.harness.binary().to_string()];
         match self.harness {
             Harness::Claude => {
+                if let Some(id) = &self.fork {
+                    parts.push("--resume".into());
+                    parts.push(argument(id));
+                    parts.push("--fork-session".into());
+                }
                 if let Some(model) = &self.model {
                     parts.push("--model".into());
                     parts.push(argument(model));
@@ -544,19 +555,14 @@ fn argument(value: &str) -> String {
 }
 
 fn with_desktop_environment(line: &str, read: impl Fn(&str) -> Option<String>) -> String {
-    let assignments: Vec<_> = [
-        "DISPLAY",
-        "WAYLAND_DISPLAY",
-        "XDG_RUNTIME_DIR",
-        "XAUTHORITY",
-    ]
-    .into_iter()
-    .filter_map(|key| {
-        read(key)
-            .filter(|value| !value.is_empty())
-            .map(|value| format!("{key}={}", shell_quote(&value)))
-    })
-    .collect();
+    let assignments: Vec<_> = crate::hostproto::DESKTOP_KEYS
+        .into_iter()
+        .filter_map(|key| {
+            read(key)
+                .filter(|value| !value.is_empty())
+                .map(|value| format!("{key}={}", shell_quote(&value)))
+        })
+        .collect();
     if assignments.is_empty() {
         line.to_string()
     } else {
@@ -789,7 +795,36 @@ mod tests {
             reach: Reach::Anywhere,
             cwd: PathBuf::from("/home/parker/Work/terminal-delight"),
             opener: None,
+            fork: None,
         }
+    }
+
+    /// A fork resumes the saved conversation as a new one, and the first
+    /// prompt still comes after `--`, as somebody's words and not a flag.
+    #[test]
+    fn a_fork_resumes_its_conversation_as_a_new_one_and_the_prompt_follows() {
+        let id = "583e18a1-2939-46ea-babd-8088c4ee6eb1";
+        let mut r = recipe(Harness::Claude, "high");
+        r.fork = Some(id.into());
+        r.opener = Some("--review this".into());
+        let line = r.command_line(None);
+        let fork = format!("--resume {id} --fork-session");
+        let at = line.find(&fork).expect(&line);
+        let words = line.find(" -- '--review this'").expect(&line);
+        assert!(at < words, "{line}");
+        assert!(line.starts_with("claude "), "{line}");
+        r.fork = None;
+        assert!(
+            !r.command_line(None).contains("--resume"),
+            "a cold start resumes nothing"
+        );
+        let mut codex = recipe(Harness::Codex, "high");
+        codex.fork = Some(id.into());
+        assert!(
+            !codex.command_line(None).contains(id),
+            "only Claude is told to fork: {}",
+            codex.command_line(None)
+        );
     }
 
     #[test]
@@ -854,9 +889,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("td-briefed-env-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let fake = dir.join("claude");
-        std::fs::write(&fake, "#!/bin/sh\nprintf '%s' \"$TD_BRIEFED\"\n").unwrap();
-        use std::os::unix::fs::PermissionsExt as _;
-        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::testsync::write_program(&fake, "#!/bin/sh\nprintf '%s' \"$TD_BRIEFED\"\n");
         std::fs::write(dir.join("briefing.txt"), "hello").unwrap();
         let line = recipe(Harness::Claude, "high")
             .command_line_with_adapter(Some(&dir.join("briefing.txt")), None)

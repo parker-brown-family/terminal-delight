@@ -1,56 +1,76 @@
 # Vendored usage collectors
 
-The three files beside this one are **byte-identical copies** of Omarchy's agent
-usage collectors, compiled into the terminal-delight binary by
+The four collectors beside this file are copies of Omarchy's agent usage
+collectors, compiled into the terminal-delight binary by
 [`crate::usage`](../usage.rs) and written back out to
 `~/.cache/terminal-delight/agent-usage/` to be run.
 
-| File | Upstream |
-|---|---|
-| `omarchy-agent-usage-claude` | `omarchy/bin/omarchy-agent-usage-claude` |
-| `omarchy-agent-usage-codex` | `omarchy/bin/omarchy-agent-usage-codex` |
-| `omarchy-agent-usage-fireworks` | `omarchy/bin/omarchy-agent-usage-fireworks` |
+| File | Upstream | Taken from | Edited here |
+|---|---|---|---|
+| `omarchy-agent-usage-claude` | `omarchy/bin/omarchy-agent-usage-claude` | package `4.0.1-1`, 2026-09-02 | no |
+| `omarchy-agent-usage-codex` | `omarchy/bin/omarchy-agent-usage-codex` | `quattro` at `4cd8a08` (`v4.0.2`), 2026-09-15 | yes, see below |
+| `omarchy-agent-usage-fireworks` | `omarchy/bin/omarchy-agent-usage-fireworks` | package `4.0.1-1`, 2026-09-02 | no |
+| `omarchy-agent-usage-grok` | `omarchy/bin/omarchy-agent-usage-grok` | upstream, unedited (#934) | no |
 
 - **Source:** <https://github.com/basecamp/omarchy>, MIT.
-- **Vendored from:** the `omarchy` package, version `4.0.1-1`, on 2026-09-02 —
-  except `omarchy-agent-usage-codex`, re-synced on 2026-09-15 from upstream
-  `quattro` at `4cd8a08`, released in `v4.0.2`, which repairs the app-server
-  probe against a current `codex`.
 
 Worth re-checking whenever an agent vendor ships a CLI change: these collectors
 shell out to the agent's own binary, so an argument upstream has already renamed
-goes on failing quietly here until the file is copied across again.
+goes on failing quietly here until the collector learns it.
 
-## Why byte-identical
+## Why they were byte-identical, and why that ended
 
-They are copied without a single edit, and that is the whole maintenance plan: a
-`cmp` against an installed Omarchy is the entire audit, and a re-sync is a `cp`.
-The moment we start patching them — to move a cache directory, to rename a key —
-every future upstream fix becomes a merge instead of a copy, for a gain of
-nothing a comment could not have delivered.
+They were copied without a single edit so that a `cmp` against an installed
+Omarchy was the entire audit and a re-sync was a `cp`. That plan stopped working
+upstream: by Omarchy `4.6.1` every one of these collectors imports a shared
+module, `shell/plugins/agents/collectors.py` (about 3,900 lines), from
+`$OMARCHY_PATH`, and none runs on its own any more. A plain `cp` of a current
+upstream collector would fail on a machine without Omarchy.
 
-The visible consequence is that a collector run keeps upstream's paths even on a
-machine with no Omarchy on it:
+So these four are ours now (decided 2026-12-22, for issue #1402, "vendored usage
+collectors have drifted from Omarchy"). The other choice was vendoring the shared
+module as well: 3,900 lines, most of them about seating several accounts, for
+four scripts that already run. A fix upstream has made is ported by hand, as a
+marked edit, rather than by copying the file:
+
+- **`omarchy-agent-usage-codex`** reads every bucket in the app-server's
+  `rateLimitsByLimitId` rather than only `rateLimits` (a model's own allowance,
+  such as an "Astra" limit, becomes its own limits, labelled
+  "Astra Session (5-hour)", "Astra Weekly (7-day)"), and publishes the free
+  full resets the account holds as `resetCredits: {available, nextExpiresAt}`.
+  Ported from upstream `4.6.1`'s `limit_window`, `window_title`,
+  `rate_limit_buckets`, `bucket_limits` and `reset_credits` (issue #1543). Two
+  differences from upstream: a scoped limit's `label` carries its model's name
+  and its span, because Terminal Delight shows a limit by its label and reads
+  its length from the span; and a reply that lists credits with none available
+  publishes `available: 0` where upstream omits the field, because that zero
+  is known. A reply without the field still omits it.
+
+The visible consequence of the copies keeping upstream's paths is that a
+collector run uses them even on a machine with no Omarchy on it:
 
 - `~/.cache/omarchy/agent-usage/` — the collectors' own cache.
 - `~/.config/omarchy/agents/fireworks.json` — where the Fireworks collector reads
   a configured funding figure, if you want a balance rather than just tokens.
 
-That is a directory name, not a dependency. Nothing in these scripts calls
+That is a directory name, not a dependency. Nothing in these copies calls
 Omarchy, Hyprland, or a bar: they are Python 3 **stdlib only**, and they read the
 agent's own files and ask the vendor for the authoritative limits. See
 `docs/features/04-plugins.md` for the full argument.
 
-## Re-syncing
+## Checking for drift
 
-```
-cmp app/src/vendor/omarchy-agent-usage-claude /usr/share/omarchy/bin/omarchy-agent-usage-claude
-```
+Our files differ from upstream's for good, so comparing the two says nothing.
+[`UPSTREAM`](UPSTREAM) records instead which version of each upstream file
+somebody here last read, as a git blob, and the weekly
+`collector-drift-watch` workflow raises an issue when upstream has moved past it.
 
-If it differs, copy the upstream file over ours, run `cargo test usage::`, and say
-in the commit which Omarchy version you took it from. The record contract is the
-thing to watch: `crate::usage::Record::from_json` parses what these print, and a
-field that changes name upstream goes quiet here rather than loud.
+Then read the upstream commits for fixes to the parts that talk to a vendor (an
+app-server method, an endpoint, a response field), port what applies, run
+`cargo test usage::`, record the edit in the table above, and put the new blobs
+in `UPSTREAM`. The record contract is the thing to watch:
+`crate::usage::Record::from_json` parses what these print, and a field that
+changes name upstream goes quiet here rather than loud.
 
 ## Where the records go
 

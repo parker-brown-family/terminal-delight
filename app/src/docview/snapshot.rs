@@ -423,6 +423,16 @@ fn protocol(e: CdpError, what: &'static str) -> EngineError {
     }
 }
 
+/// Whether Chromium refused a call because the page it was made in went to
+/// another document under it, as a script's `location.href =` does while a
+/// probe is still waiting. Chromium says so with the generic server error
+/// code and one of these two messages.
+fn navigated_under(e: &CdpError) -> bool {
+    matches!(e, CdpError::Remote { code: -32000, message }
+        if message.contains("Inspected target navigated or closed")
+            || message.contains("Execution context was destroyed"))
+}
+
 fn str_field(v: &Value, key: &str) -> Result<String, EngineError> {
     v.get(key)
         .and_then(Value::as_str)
@@ -726,14 +736,22 @@ impl SnapshotEngine {
         expression: &str,
         what: &'static str,
     ) -> Result<Value, EngineError> {
-        let r = cdp
-            .call(
-                Some(session),
-                "Runtime.evaluate",
-                json!({ "expression": expression, "returnByValue": true, "awaitPromise": true }),
-                CALL,
-            )
-            .map_err(|e| protocol(e, what))?;
+        Self::evaluated(Self::run_script(cdp, session, expression), what)
+    }
+
+    /// Run `expression` in the page and hand back Chromium's reply as it came.
+    fn run_script(cdp: &Cdp, session: &SessionId, expression: &str) -> Result<Value, CdpError> {
+        cdp.call(
+            Some(session),
+            "Runtime.evaluate",
+            json!({ "expression": expression, "returnByValue": true, "awaitPromise": true }),
+            CALL,
+        )
+    }
+
+    /// The value a script's reply carries, or what went wrong, named by `what`.
+    fn evaluated(reply: Result<Value, CdpError>, what: &'static str) -> Result<Value, EngineError> {
+        let r = reply.map_err(|e| protocol(e, what))?;
         if let Some(ex) = r.get("exceptionDetails") {
             let text = ex
                 .pointer("/exception/description")
@@ -1410,14 +1428,20 @@ impl PageEngine for SnapshotEngine {
             // no longer answers the probe, and its pictures would be of
             // another file. It is closed, and the caller draws the brief
             // from its file again.
-            let settled = Self::evaluate(
+            //
+            // The script may navigate while the probe is still waiting, and
+            // then Chromium refuses the probe instead of answering it: that
+            // page has left as surely as one that answered `null`.
+            let settled = match Self::run_script(
                 &cdp,
                 &s,
                 &format!(
                     "window.__terminalDelight ? window.__terminalDelight.settle({least}, {quiet}, {most}) : null"
                 ),
-                "wait for the page to settle",
-            )?;
+            ) {
+                Err(e) if navigated_under(&e) => Value::Null,
+                reply => Self::evaluated(reply, "wait for the page to settle")?,
+            };
             let left = settled.is_null()
                 || settled.get("left").and_then(Value::as_bool) == Some(true);
             if left {
@@ -1696,6 +1720,36 @@ impl Drop for SnapshotEngine {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A press whose script navigates can race the settle probe, and Chromium
+    /// then refuses the probe with one of these instead of answering it (CI
+    /// run 50868246284 on dev/0.5.6). Those say the page left; any other
+    /// refusal is still a refusal.
+    #[test]
+    fn a_probe_refused_because_the_page_navigated_reads_as_the_page_leaving() {
+        let remote = |code: i64, message: &str| CdpError::Remote {
+            code,
+            message: message.into(),
+        };
+        assert!(navigated_under(&remote(
+            -32000,
+            "Inspected target navigated or closed"
+        )));
+        assert!(navigated_under(&remote(
+            -32000,
+            "Execution context was destroyed."
+        )));
+        assert!(!navigated_under(&remote(
+            -32000,
+            "Cannot find context with specified id"
+        )));
+        assert!(!navigated_under(&remote(
+            -32601,
+            "Inspected target navigated or closed"
+        )));
+        assert!(!navigated_under(&CdpError::Timeout));
+        assert!(!navigated_under(&CdpError::Closed));
+    }
 
     #[test]
     fn the_browser_is_driven_over_a_pipe_and_never_a_port() {

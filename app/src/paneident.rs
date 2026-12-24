@@ -988,32 +988,59 @@ mod tests {
     fn a_real_child_named_like_an_agent_is_found_under_its_parent() {
         // Spawning a process called `claude` changes what every other test in
         // this file sees under its own pid — see the note on the ledger test.
+        // And theirs change what this one sees, guard or no guard (the skills
+        // tests start a stand-in through a wake script), so the walk starts
+        // from a shell of this test's own and not from the shared test process
+        // (#1629).
         let _guard = crate::testsync::forks_and_locks();
         let dir = std::env::temp_dir().join(format!("td-agentunder-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let fake = dir.join("claude");
-        // `comm` comes from the executable name, so a copy of `sleep` called
-        // `claude` is indistinguishable from one to every reader here.
-        std::fs::copy("/usr/bin/sleep", &fake).unwrap();
-        let mut child = match std::process::Command::new(&fake).arg("30").spawn() {
-            Ok(c) => c,
-            Err(_) => return, // no /usr/bin/sleep: nothing to prove, nothing to fail
-        };
+        // `comm` comes from the executable name, so a copy of the shell called
+        // `claude` is indistinguishable from one to every reader here. The
+        // shell, because it runs under any name: a copy of `sleep` did not on
+        // Ubuntu 26.04, whose `sleep` is one of many programs in one file
+        // ("coreutils: unknown program 'claude'"), and this test then passed
+        // on the dead stand-in nobody had reaped.
+        // Copied so this process never holds it open for writing: a copy a
+        // fork on another thread still held was refused as "Text file busy",
+        // and this test used to return quietly on that, proving nothing.
+        crate::testsync::copy_program(std::path::Path::new("/bin/sh"), &fake);
+        // The stand-in lives until its input ends. `<&3`, because a shell gives
+        // a background command no input of its own.
+        let mut parent = std::process::Command::new("/bin/sh")
+            .args(["-c", r#"exec 3<&0; "$0" -c 'read _' <&3 & echo $!; wait"#])
+            .arg(&fake)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .expect("a shell to be the parent");
+        let mut line = String::new();
+        std::io::BufRead::read_line(
+            &mut std::io::BufReader::new(parent.stdout.take().expect("its output")),
+            &mut line,
+        )
+        .expect("the child's pid");
+        let child: u32 = line.trim().parse().expect("a pid");
         // The child's comm is set by exec, which has not necessarily happened
-        // the instant spawn returns.
-        let mut found = None;
-        for _ in 0..50 {
-            found = vitals::agent_under(std::process::id());
-            if found == Some(child.id()) {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        let got = found;
-        let _ = child.kill();
-        let _ = child.wait();
+        // the instant the shell names it.
+        let mut got = None;
+        crate::testsync::soon(|| {
+            got = vitals::agent_under(parent.id());
+            got == Some(child)
+        });
+        // Alive when it was found, and not a corpse with the right name.
+        let state = std::fs::read_to_string(format!("/proc/{child}/stat"))
+            .ok()
+            .and_then(|s| s.rsplit(") ").next()?.chars().next());
+        drop(parent.stdin.take());
+        let _ = parent.wait();
         std::fs::remove_dir_all(&dir).ok();
-        assert_eq!(got, Some(child.id()), "the walk did not find the agent");
+        assert_eq!(got, Some(child), "the walk did not find the agent");
+        assert!(
+            state.is_some_and(|s| s != 'Z'),
+            "the stand-in was not running: {state:?}"
+        );
     }
 
     /// An empty project directory is not a directory full of possibilities.

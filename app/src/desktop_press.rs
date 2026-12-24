@@ -141,11 +141,16 @@ fn step_of(pid: u32) -> Option<(Step, u32)> {
 }
 
 /// Ask the shell running as `pid` whether the press behind `claim` happened.
-/// Only a plain `yes` in time is one.
 fn shell_confirms(pid: u32, claim: &Claim) -> bool {
+    shell_says_yes(pid, [claim.who.as_str(), "pressed", claim.code.as_str()])
+}
+
+/// Ask the shell running as `pid` one question over its own IPC: a target, a
+/// function and its argument. Only a plain `yes` in time is one.
+fn shell_says_yes(pid: u32, question: [&str; 3]) -> bool {
     let Ok(mut asked) = Command::new(SHELL_EXE)
         .args(["ipc", "--pid", &pid.to_string(), "call"])
-        .args([claim.who.as_str(), "pressed", claim.code.as_str()])
+        .args(question)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -172,6 +177,47 @@ fn shell_confirms(pid: u32, claim: &Claim) -> bool {
             }
         }
     }
+}
+
+/// Proof that the process on the other end of a connection is Hotiron, the
+/// page reader, as the desktop shell started it. Made only by [`Self::of`], so
+/// the door that types a person's notes ([`crate::reader`]) cannot be reached
+/// by code that skipped the check.
+///
+/// It says *which program* is calling and not that a person pressed anything:
+/// the press is made in that program's own window, which neither this one nor
+/// the shell can see.
+#[derive(Debug)]
+pub(crate) struct ReaderProcess(());
+
+/// What Hotiron's plugin answers to in the shell's IPC, and the question:
+/// `started <pid>`, which is `yes` for the process it started itself.
+const READER_TARGET: &str = "hotiron";
+const READER_QUESTION: &str = "started";
+
+impl ReaderProcess {
+    /// The proof, when `peer` is the shell's own child and the shell's
+    /// Hotiron plugin says it started that very process.
+    pub(crate) fn of(peer: Option<u32>) -> Option<Self> {
+        let peer = peer?;
+        let shell = DesktopPress::started_by_shell(Some(peer))?;
+        let (_, parent) = step_of(peer)?;
+        reader_vouched(parent, shell, || {
+            shell_says_yes(shell, [READER_TARGET, READER_QUESTION, &peer.to_string()])
+        })
+        .then_some(ReaderProcess(()))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn for_test() -> Self {
+        ReaderProcess(())
+    }
+}
+
+/// The reader itself and nothing it started: a program it opened, such as a
+/// browser showing a page's link, is the shell's grandchild.
+fn reader_vouched(parent: u32, shell: u32, plugin_says: impl FnOnce() -> bool) -> bool {
+    parent == shell && plugin_says()
 }
 
 impl DesktopPress {
@@ -253,6 +299,23 @@ mod tests {
         assert!(!from_shell(&[caller()], ME));
         assert!(!from_shell(&[shell()], ME));
         assert!(!from_shell(&[], ME));
+    }
+
+    /// Hotiron is the shell's own child, and its plugin says so. A program
+    /// Hotiron opened, and one an agent had Omarchy's menu start, are not it.
+    #[test]
+    fn only_the_process_the_plugin_started_is_the_reader() {
+        assert!(reader_vouched(7, 7, || true));
+        assert!(
+            !reader_vouched(7, 7, || false),
+            "the plugin did not start it"
+        );
+        assert!(!reader_vouched(8, 7, || panic!(
+            "a grandchild is not asked about"
+        )));
+        // This process has a parent and no desktop shell above it.
+        assert!(ReaderProcess::of(Some(std::process::id())).is_none());
+        assert!(ReaderProcess::of(None).is_none());
     }
 
     /// An agent in a terminal window the desktop opened does descend from the

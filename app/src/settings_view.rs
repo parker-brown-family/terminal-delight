@@ -202,6 +202,11 @@ impl Workspace {
         {
             self.wt_look(cx);
         }
+        // Issue 196: this machine's other sessions are looked for as the
+        // Environments page lands, in any window, scratch ones included.
+        if self.settings.as_ref().map(|b| b.page) == Some(Page::Environments) {
+            self.local_look(cx);
+        }
     }
 
     fn wt_cwds(&self, cx: &App) -> Vec<PathBuf> {
@@ -865,6 +870,12 @@ fn settings_items_in(l: lang::Lang) -> Vec<Item> {
         (Page::Access, s.s_access, s.r_writes, s.r_writes_sub),
         (Page::Access, s.s_access, s.r_images, s.r_images_sub),
         (Page::Access, s.s_team, t.team.st_title, t.team.st_sub),
+        (
+            Page::Access,
+            s.s_team,
+            t.team.reader_title,
+            t.team.reader_sub,
+        ),
         (Page::Access, s.s_team, s.r_floor, s.r_floor_sub),
         (Page::Maintenance, s.s_usage, s.r_savings, s.r_savings_sub),
         (Page::Maintenance, s.s_usage, s.r_bug, s.r_bug_sub),
@@ -1826,7 +1837,7 @@ impl Workspace {
     }
 
     /// A read-only value on the right of a row.
-    fn st_value(th: &theme::Theme, sk: &skin::Skin, text: String) -> Ctl {
+    pub(super) fn st_value(th: &theme::Theme, sk: &skin::Skin, text: String) -> Ctl {
         div()
             .flex_shrink_0()
             .max_w(px(320.))
@@ -2507,6 +2518,23 @@ impl Workspace {
                                 self.mcp.team,
                                 |ws, cx| {
                                     ws.mcp.team = !ws.mcp.team;
+                                    ws.save(cx);
+                                },
+                                cx,
+                            ),
+                        ),
+                        // Beside the Floor because it answers the same
+                        // question, who may type into an agent.
+                        row(
+                            t.team.reader_title,
+                            t.team.reader_sub,
+                            self.st_switch(
+                                th,
+                                sk1,
+                                "st-reader",
+                                self.mcp.reader,
+                                |ws, cx| {
+                                    ws.mcp.reader = !ws.mcp.reader;
                                     ws.save(cx);
                                 },
                                 cx,
@@ -4072,5 +4100,133 @@ mod tests {
             (false, false),
             "and the second Esc puts the book away"
         );
+    }
+
+    /// Issue 196: Settings › Environments lists this machine's other sessions
+    /// under This machine, with an open button on one nobody is showing and
+    /// none on one a window holds (a second window would take its panes). The
+    /// list is looked for as the page lands, in a scratch window too (the one
+    /// `book_window` makes, which runs no poller). While a window is on its way
+    /// no button is offered, so a second press cannot open the session twice.
+    #[gpui::test]
+    fn this_machine_lists_its_other_sessions_and_offers_the_free_ones(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let _warp = crate::warp::WARP_SERIAL
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        fn two() -> Vec<instance::OtherSession> {
+            let other = |id: &str, state| instance::OtherSession {
+                id: id.to_string(),
+                saved: Some(std::time::SystemTime::now()),
+                panes: Some(3),
+                workspace: Some("4".into()),
+                state,
+            };
+            vec![
+                other("3", instance::SessionState::Idle),
+                other("2", instance::SessionState::InWindow),
+            ]
+        }
+        let (ws, cx) = book_window(cx);
+        redraw(cx);
+        ws.update(cx, |ws, _| ws.far_floor.local_lister = Some(two));
+        ws.update(cx, |ws, cx| ws.open_settings(Some(Page::Environments), cx));
+        redraw(cx);
+        assert!(
+            ws.read_with(cx, |ws, _| ws.far_floor.local.is_some()),
+            "landing on the page lists the sessions"
+        );
+        assert!(
+            cx.debug_bounds("local-open-0").is_some(),
+            "a session nobody is showing gets an open button"
+        );
+        assert!(
+            cx.debug_bounds("local-open-1").is_none(),
+            "a session a window shows gets none"
+        );
+        ws.update(cx, |ws, cx| {
+            ws.far_floor.local_opening = Some(("3".into(), std::time::Instant::now()));
+            cx.notify();
+        });
+        redraw(cx);
+        assert!(
+            cx.debug_bounds("local-open-0").is_none(),
+            "no button while a window is on its way"
+        );
+    }
+
+    /// A machine can hold any number of saved sessions (Parker's held 75 when
+    /// this was written), and a Settings page never scrolls. So the list stops
+    /// at a height of its own and scrolls inside it: the page still fits, in
+    /// both skins the other pages are held to, and the last session's button
+    /// is reached with the wheel.
+    ///
+    /// Mutation-tested: without the box's height the page overruns its
+    /// viewport; with the height and no scrolling the last button stays below
+    /// the box.
+    #[gpui::test]
+    fn eighty_sessions_leave_the_page_unscrolled_and_every_one_reachable(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let _warp = crate::warp::WARP_SERIAL
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        fn eighty() -> Vec<instance::OtherSession> {
+            (0..80)
+                .map(|i| instance::OtherSession {
+                    id: format!("saved-{i}"),
+                    saved: Some(std::time::SystemTime::now()),
+                    panes: Some(3),
+                    workspace: Some("4".into()),
+                    state: instance::SessionState::Saved,
+                })
+                .collect()
+        }
+        let (ws, cx) = book_window(cx);
+        ws.update(cx, |ws, _| ws.far_floor.local_lister = Some(eighty));
+        for skin in [None, Some("terminimalist")] {
+            if let Some(name) = skin {
+                cx.update(|_, cx| skin::select(cx, name).unwrap());
+            }
+            ws.update(cx, |ws, cx| ws.open_settings(Some(Page::Environments), cx));
+            redraw(cx);
+            let viewport = cx.debug_bounds("st-page").expect("page viewport");
+            let content = cx.debug_bounds("st-column").expect("page content");
+            assert!(
+                content.bottom() <= viewport.bottom() + px(2.),
+                "{skin:?}: 80 sessions overrun the page: content {content:?}, viewport {viewport:?}"
+            );
+            let list = cx.debug_bounds("local-sessions").expect("the list");
+            let first = cx.debug_bounds("local-open-0").expect("the first session");
+            assert!(
+                first.top() >= list.top() && first.bottom() <= list.bottom(),
+                "{skin:?}: the first session shows: {first:?} in {list:?}"
+            );
+            let last = cx.debug_bounds("local-open-79").expect("the last session");
+            assert!(
+                last.top() > list.bottom(),
+                "{skin:?}: the last one starts below the fold: {last:?} in {list:?}"
+            );
+            cx.simulate_event(gpui::ScrollWheelEvent {
+                position: list.center(),
+                delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(-100_000.))),
+                modifiers: Default::default(),
+                touch_phase: gpui::TouchPhase::Moved,
+            });
+            redraw(cx);
+            let last = cx.debug_bounds("local-open-79").expect("the last session");
+            assert!(
+                last.top() >= list.top() && last.bottom() <= list.bottom(),
+                "{skin:?}: the wheel reaches the last session: {last:?} in {list:?}"
+            );
+            cx.simulate_event(gpui::ScrollWheelEvent {
+                position: list.center(),
+                delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(100_000.))),
+                modifiers: Default::default(),
+                touch_phase: gpui::TouchPhase::Moved,
+            });
+            redraw(cx);
+        }
     }
 }
