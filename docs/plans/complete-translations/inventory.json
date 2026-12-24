@@ -1944,7 +1944,7 @@
       "key": "ctl_config",
       "en": "CONFIG",
       "reader": "person",
-      "decision": "Existing product/menu name, intentionally shared across languages by lang.rs SAME_AS_ENGLISH. Preserve established naming and avoid duplicate field."
+      "decision": "Superseded by Parker’s screenshot review: reuse and translate chrome.cfg_config, cfg_ui and ui_hdr in all languages; no duplicate field."
     }
   ],
   "native_findings": [
@@ -1961,7 +1961,7 @@
     {
       "surface": "CONFIG menu",
       "finding": "CONFIG remains English in the screenshots.",
-      "resolution": "Intentional established product/menu name, already allowed in lang.rs; preserve it."
+      "resolution": "Parker requested localization after reviewing the live Japanese window. Configuration labels now translate, and help/notification references interpolate the same captions."
     },
     {
       "surface": "Text-control painter tile",

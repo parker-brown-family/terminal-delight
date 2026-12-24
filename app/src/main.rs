@@ -26691,7 +26691,7 @@ impl Workspace {
                         |d, family| d.font_family(family),
                     )
                     .child(if sk.text_controls() {
-                        state.label().to_string()
+                        state.label_in(self.lang).to_string()
                     } else {
                         glyph.to_string()
                     })

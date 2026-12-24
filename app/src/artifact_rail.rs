@@ -475,7 +475,7 @@ impl Workspace {
                         .flex_none()
                         .text_color(ink)
                         .child(if sk.text_controls() {
-                            c.state.label()
+                            c.state.label_in(self.lang)
                         } else {
                             state_glyph(c.state)
                         }),

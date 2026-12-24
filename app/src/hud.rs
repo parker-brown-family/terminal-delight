@@ -539,6 +539,17 @@ mod tests {
             assert_eq!(st.label_in(Lang::En), st.label());
             for l in Lang::ALL {
                 assert!(!st.label_in(l).is_empty(), "{st:?} in {l:?}");
+                if l != Lang::En
+                    && matches!(
+                        st,
+                        AgentState::Idle
+                            | AgentState::Resting
+                            | AgentState::Asleep
+                            | AgentState::Unknown
+                    )
+                {
+                    assert_ne!(st.label_in(l), st.label(), "{st:?} in {l:?}");
+                }
             }
         }
         assert_eq!(AgentState::Finished.label(), "done");

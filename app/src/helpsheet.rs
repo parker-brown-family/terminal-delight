@@ -24,6 +24,25 @@ use crate::lang::Strings;
 #[cfg(test)]
 mod translation_tests {
     #[test]
+    fn feature_directions_name_the_same_menus_the_person_sees() {
+        for l in crate::lang::Lang::ALL {
+            let s = l.strings();
+            let rows: Vec<_> = super::features(s)
+                .into_iter()
+                .flat_map(|section| section.rows)
+                .collect();
+            for key in [s.ui.ui_hdr, s.hs.fk_updates] {
+                let row = rows.iter().find(|row| row.key == key).unwrap();
+                assert!(row.desc.contains(s.ui.cfg_config), "{l:?}: {row:?}");
+                assert!(!row.desc.contains('{'), "{l:?}: {row:?}");
+            }
+            if l != crate::lang::Lang::En {
+                assert!(!rows.iter().any(|row| row.key == "UI CONFIG"));
+            }
+        }
+    }
+
+    #[test]
     fn physical_key_names_remain_canonical_in_the_packs() {
         for source in [
             include_str!("lang.rs"),
@@ -315,7 +334,10 @@ pub fn features(s: &Strings) -> Vec<Section> {
                 row(s.kf_perpane, s.f_perpane),
                 row(s.kf_grade, s.f_grade),
                 row(h.fk_skins, h.fd_skins),
-                row("UI CONFIG", h.fd_uiconfig),
+                row(
+                    s.ui.ui_hdr,
+                    crate::lang::fill(h.fd_uiconfig, &[("config", s.ui.cfg_config)]),
+                ),
             ],
         ),
         feature(
@@ -333,7 +355,10 @@ pub fn features(s: &Strings) -> Vec<Section> {
                 row(format!("🤖 {}", s.kf_mcp), h.fd_mcp),
                 row(h.fk_restricted, h.fd_restricted),
                 row("terminal-delight ctl", h.fd_ctl),
-                row(h.fk_updates, h.fd_updates),
+                row(
+                    h.fk_updates,
+                    crate::lang::fill(h.fd_updates, &[("config", s.ui.cfg_config)]),
+                ),
                 row(format!("🌐 {}", h.fk_langs), h.fd_langs),
                 row(format!("🐞 {}", h.fk_bug), h.fd_bug),
                 row("Omarchy", h.fd_omarchy),

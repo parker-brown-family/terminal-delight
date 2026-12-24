@@ -21,7 +21,7 @@ Release intent is **0.5.2**, GitHub milestone 4. The integration destination is 
 
 ## Reader Decisions
 
-Three detailed host warnings were excluded after their callers proved to be engine/CLI code. Their translated source batch remains as provenance; no unused UI fields were installed. CONFIG keeps its established menu name and existing cognate policy.
+Three detailed host warnings were excluded after their callers proved to be engine/CLI code. Their translated source batch remains as provenance; no unused UI fields were installed. The first pass retained CONFIG as an established menu name. Parker's live Japanese screenshot review superseded that decision: configuration captions now translate, and help and notification directions interpolate those same menu names.
 
 The old engineering-state issue permits invalidation when no English engineering line is drawn for people. That is now the case: the human panel uses translated coordination data, while `Reading::report` remains the English MCP report. No speculative typed-readout refactor is needed.
 
@@ -46,3 +46,11 @@ One existing font-wiring source guard initially failed because it assumed the co
 The October browser component could create tabs but omitted the network policy required by the current Chrome extension when attaching. An official signature-verified replacement restored navigation, DOM, Pro selection, uploads, downloads and screenshots. The private system incident records the component backup and verification; its package-management follow-up remains outside the app change.
 
 Post-hoc difficulty: 6/10. Native verification caught the most consequential omission: icon-derived words bypassed the first literal inventory.
+
+## Screenshot Cleanup
+
+Difficulty: 3/10. Reuse existing state captions and localize three existing configuration captions. The artifact rail and top counter now render `AgentState::label_in`; stable `label` values still identify states for agents and element ids. The Japanese memory tooltip already uses translated captions; RAM and binary memory units retain their standard notation. The original 179-field batch remains unchanged, with the three updated configuration fields verified separately in `config-cleanup.json`.
+
+The cleanup stays on a local branch under Parker's no-push instruction. No hosted pipeline is needed to validate it.
+
+The final cleanup source passes 3,344 Rust tests across ten targets (18 default-ignored), strict clippy, formatting, the build, ten Python tests and both batch verifications. Fifteen hidden native captures were reviewed: all nine configuration menus, German/Japanese settings trays and artifact rails, and 420 × 720 menus in both languages. Captured rail cards exercise idle; the shared label-contract test covers resting, asleep and unknown in every language. `cleanup-validation.json` records exact scope and receipts. No daily-window installation or cutover was performed for this local follow-up.

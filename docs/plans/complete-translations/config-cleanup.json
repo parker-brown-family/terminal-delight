@@ -1,0 +1,54 @@
+{
+  "target": "app/src/lang/chrome.rs",
+  "struct": "Chrome",
+  "entries": [
+    {
+      "key": "cfg_config",
+      "en": "CONFIG",
+      "context": "Configuration menu caption; localized at Parker’s request after the native screenshot review. English keeps its existing name.",
+      "translations": {
+        "en": "CONFIG",
+        "es": "AJUSTES",
+        "de": "EINSTELLUNGEN",
+        "fr": "PARAMÈTRES",
+        "ru": "НАСТРОЙКИ",
+        "zh": "设置",
+        "ja": "設定",
+        "ko": "설정",
+        "hi": "सेटिंग्स"
+      }
+    },
+    {
+      "key": "ui_hdr",
+      "en": "UI CONFIG",
+      "context": "Configuration menu caption; localized at Parker’s request after the native screenshot review. English keeps its existing name.",
+      "translations": {
+        "en": "UI CONFIG",
+        "es": "INTERFAZ",
+        "de": "UI-EINSTELLUNGEN",
+        "fr": "INTERFACE",
+        "ru": "ИНТЕРФЕЙС",
+        "zh": "界面设置",
+        "ja": "表示設定",
+        "ko": "화면 설정",
+        "hi": "इंटरफ़ेस"
+      }
+    },
+    {
+      "key": "cfg_ui",
+      "en": "UI CONFIG…",
+      "context": "Configuration menu caption; localized at Parker’s request after the native screenshot review. English keeps its existing name.",
+      "translations": {
+        "en": "UI CONFIG…",
+        "es": "INTERFAZ…",
+        "de": "UI-EINSTELLUNGEN…",
+        "fr": "INTERFACE…",
+        "ru": "ИНТЕРФЕЙС…",
+        "zh": "界面设置…",
+        "ja": "表示設定…",
+        "ko": "화면 설정…",
+        "hi": "इंटरफ़ेस…"
+      }
+    }
+  ]
+}

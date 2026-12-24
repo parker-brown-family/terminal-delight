@@ -410,7 +410,11 @@ impl Workspace {
             return;
         }
         let ui = self.lang.strings().ui;
-        let (title, body) = (ui.upd_notify_title, ui.upd_notify_body);
+        let title = ui.upd_notify_title;
+        let body = crate::lang::fill(
+            ui.upd_notify_body,
+            &[("config", ui.cfg_config), ("updates", ui.cfg_updates)],
+        );
         cx.background_executor()
             .spawn(async move {
                 let found = update::check(choices.channel, &BuildInfo::this());
@@ -422,7 +426,7 @@ impl Workspace {
                         let _ = std::process::Command::new("notify-send")
                             .args(notify::notify_args(
                                 &title.replace("{version}", &o.describe()),
-                                body,
+                                &body,
                             ))
                             .stdin(std::process::Stdio::null())
                             .stdout(std::process::Stdio::null())

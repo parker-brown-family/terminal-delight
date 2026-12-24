@@ -3190,10 +3190,6 @@ mod tests {
         // German says UPDATES too, and French spells STABLE the same way.
         "chrome.cfg_updates",
         "chrome.upd_stable",
-        // Names, not words: Parker's CONFIG menu and UI CONFIG section, and the
-        // face chips, which read TERM | BENCH in every language.
-        "chrome.cfg_config",
-        "chrome.cfg_ui",
         // French shares "Agents" with English, and Spanish and French the
         // abbreviation "min".
         "chrome.cfg_agents",
@@ -3202,7 +3198,7 @@ mod tests {
         // RAM is an international acronym; German and French retain Swap.
         "chrome.am_ram",
         "chrome.am_swap",
-        "chrome.ui_hdr",
+        // The face chips read TERM | BENCH in every language.
         "chrome.ui_face",
         // French shares these with English.
         "chrome.cfg_surfaces",

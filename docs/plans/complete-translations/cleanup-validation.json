@@ -1,0 +1,196 @@
+{
+  "scope": "Screenshot follow-up: three existing configuration fields, artifact rail and top state counter, help and update-notification menu references.",
+  "base_commit": "8913e9501239900b767b5db77770af06711e5674",
+  "release_intent": "0.5.2",
+  "integration_branch": "dev/0.5.1",
+  "delivery": "Local only under Parker’s no-push instruction. The daily window has not been installed or swapped onto this cleanup.",
+  "rust": {
+    "passed": 3344,
+    "ignored": 18,
+    "targets": 10,
+    "log": "/tmp/td-screenshot-cleanup-tests-final.log"
+  },
+  "clippy": {
+    "result": "pass",
+    "log": "/tmp/td-screenshot-cleanup-clippy-final.log"
+  },
+  "build": {
+    "result": "pass",
+    "log": "/tmp/td-screenshot-cleanup-build-final.log"
+  },
+  "format": "pass",
+  "python_tests": 10,
+  "batch_verification": [
+    "179 original fields x 9 languages",
+    "3 updated configuration fields x 9 languages"
+  ],
+  "captures": [
+    {
+      "path": "/home/parker/Work/reports/2026-11-04-td-translations/cleanup-captures/de-artifacts-1200x900/receipt.json",
+      "lang": "de",
+      "scene": "artifacts",
+      "logical_geometry": [
+        1200,
+        900
+      ],
+      "binary_sha256": "c2ca785f69b66e93e42a3336bd491c9dd52af218859a0262502e577001305e5f",
+      "visual_verdict": "Reviewed: localized menu captions or rail state fit the captured slot; authored fixture titles remain unchanged."
+    },
+    {
+      "path": "/home/parker/Work/reports/2026-11-04-td-translations/cleanup-captures/de-tray-1200x900/receipt.json",
+      "lang": "de",
+      "scene": "tray",
+      "logical_geometry": [
+        1200,
+        900
+      ],
+      "binary_sha256": "c2ca785f69b66e93e42a3336bd491c9dd52af218859a0262502e577001305e5f",
+      "visual_verdict": "Reviewed: localized menu captions or rail state fit the captured slot; authored fixture titles remain unchanged."
+    },
+    {
+      "path": "/home/parker/Work/reports/2026-11-04-td-translations/cleanup-captures/de-workspace-1200x900/receipt.json",
+      "lang": "de",
+      "scene": "workspace",
+      "logical_geometry": [
+        1200,
+        900
+      ],
+      "binary_sha256": "c2ca785f69b66e93e42a3336bd491c9dd52af218859a0262502e577001305e5f",
+      "visual_verdict": "Reviewed: localized menu captions or rail state fit the captured slot; authored fixture titles remain unchanged."
+    },
+    {
+      "path": "/home/parker/Work/reports/2026-11-04-td-translations/cleanup-captures/de-workspace-420x720/receipt.json",
+      "lang": "de",
+      "scene": "workspace",
+      "logical_geometry": [
+        420,
+        720
+      ],
+      "binary_sha256": "c2ca785f69b66e93e42a3336bd491c9dd52af218859a0262502e577001305e5f",
+      "visual_verdict": "Reviewed: localized menu captions or rail state fit the captured slot; authored fixture titles remain unchanged."
+    },
+    {
+      "path": "/home/parker/Work/reports/2026-11-04-td-translations/cleanup-captures/en-workspace-1200x900/receipt.json",
+      "lang": "en",
+      "scene": "workspace",
+      "logical_geometry": [
+        1200,
+        900
+      ],
+      "binary_sha256": "c2ca785f69b66e93e42a3336bd491c9dd52af218859a0262502e577001305e5f",
+      "visual_verdict": "Reviewed: localized menu captions or rail state fit the captured slot; authored fixture titles remain unchanged."
+    },
+    {
+      "path": "/home/parker/Work/reports/2026-11-04-td-translations/cleanup-captures/es-workspace-1200x900/receipt.json",
+      "lang": "es",
+      "scene": "workspace",
+      "logical_geometry": [
+        1200,
+        900
+      ],
+      "binary_sha256": "c2ca785f69b66e93e42a3336bd491c9dd52af218859a0262502e577001305e5f",
+      "visual_verdict": "Reviewed: localized menu captions or rail state fit the captured slot; authored fixture titles remain unchanged."
+    },
+    {
+      "path": "/home/parker/Work/reports/2026-11-04-td-translations/cleanup-captures/fr-workspace-1200x900/receipt.json",
+      "lang": "fr",
+      "scene": "workspace",
+      "logical_geometry": [
+        1200,
+        900
+      ],
+      "binary_sha256": "c2ca785f69b66e93e42a3336bd491c9dd52af218859a0262502e577001305e5f",
+      "visual_verdict": "Reviewed: localized menu captions or rail state fit the captured slot; authored fixture titles remain unchanged."
+    },
+    {
+      "path": "/home/parker/Work/reports/2026-11-04-td-translations/cleanup-captures/hi-workspace-1200x900/receipt.json",
+      "lang": "hi",
+      "scene": "workspace",
+      "logical_geometry": [
+        1200,
+        900
+      ],
+      "binary_sha256": "c2ca785f69b66e93e42a3336bd491c9dd52af218859a0262502e577001305e5f",
+      "visual_verdict": "Reviewed: localized menu captions or rail state fit the captured slot; authored fixture titles remain unchanged."
+    },
+    {
+      "path": "/home/parker/Work/reports/2026-11-04-td-translations/cleanup-captures/ja-artifacts-1200x900/receipt.json",
+      "lang": "ja",
+      "scene": "artifacts",
+      "logical_geometry": [
+        1200,
+        900
+      ],
+      "binary_sha256": "c2ca785f69b66e93e42a3336bd491c9dd52af218859a0262502e577001305e5f",
+      "visual_verdict": "Reviewed: localized menu captions or rail state fit the captured slot; authored fixture titles remain unchanged."
+    },
+    {
+      "path": "/home/parker/Work/reports/2026-11-04-td-translations/cleanup-captures/ja-tray-1200x900/receipt.json",
+      "lang": "ja",
+      "scene": "tray",
+      "logical_geometry": [
+        1200,
+        900
+      ],
+      "binary_sha256": "c2ca785f69b66e93e42a3336bd491c9dd52af218859a0262502e577001305e5f",
+      "visual_verdict": "Reviewed: localized menu captions or rail state fit the captured slot; authored fixture titles remain unchanged."
+    },
+    {
+      "path": "/home/parker/Work/reports/2026-11-04-td-translations/cleanup-captures/ja-workspace-1200x900/receipt.json",
+      "lang": "ja",
+      "scene": "workspace",
+      "logical_geometry": [
+        1200,
+        900
+      ],
+      "binary_sha256": "c2ca785f69b66e93e42a3336bd491c9dd52af218859a0262502e577001305e5f",
+      "visual_verdict": "Reviewed: localized menu captions or rail state fit the captured slot; authored fixture titles remain unchanged."
+    },
+    {
+      "path": "/home/parker/Work/reports/2026-11-04-td-translations/cleanup-captures/ja-workspace-420x720/receipt.json",
+      "lang": "ja",
+      "scene": "workspace",
+      "logical_geometry": [
+        420,
+        720
+      ],
+      "binary_sha256": "c2ca785f69b66e93e42a3336bd491c9dd52af218859a0262502e577001305e5f",
+      "visual_verdict": "Reviewed: localized menu captions or rail state fit the captured slot; authored fixture titles remain unchanged."
+    },
+    {
+      "path": "/home/parker/Work/reports/2026-11-04-td-translations/cleanup-captures/ko-workspace-1200x900/receipt.json",
+      "lang": "ko",
+      "scene": "workspace",
+      "logical_geometry": [
+        1200,
+        900
+      ],
+      "binary_sha256": "c2ca785f69b66e93e42a3336bd491c9dd52af218859a0262502e577001305e5f",
+      "visual_verdict": "Reviewed: localized menu captions or rail state fit the captured slot; authored fixture titles remain unchanged."
+    },
+    {
+      "path": "/home/parker/Work/reports/2026-11-04-td-translations/cleanup-captures/ru-workspace-1200x900/receipt.json",
+      "lang": "ru",
+      "scene": "workspace",
+      "logical_geometry": [
+        1200,
+        900
+      ],
+      "binary_sha256": "c2ca785f69b66e93e42a3336bd491c9dd52af218859a0262502e577001305e5f",
+      "visual_verdict": "Reviewed: localized menu captions or rail state fit the captured slot; authored fixture titles remain unchanged."
+    },
+    {
+      "path": "/home/parker/Work/reports/2026-11-04-td-translations/cleanup-captures/zh-workspace-1200x900/receipt.json",
+      "lang": "zh",
+      "scene": "workspace",
+      "logical_geometry": [
+        1200,
+        900
+      ],
+      "binary_sha256": "c2ca785f69b66e93e42a3336bd491c9dd52af218859a0262502e577001305e5f",
+      "visual_verdict": "Reviewed: localized menu captions or rail state fit the captured slot; authored fixture titles remain unchanged."
+    }
+  ],
+  "unit_coverage": "Existing state-label contract test additionally refuses raw English fallbacks for Idle, Resting, Asleep and Unknown in all non-English languages. Spanish error is a legitimate cognate and remains unchanged.",
+  "native_limits": "Native artifact captures exercise Idle; Resting, Asleep and Unknown use that same render call and are covered by the label contract. The memory popup is reviewed from Parker’s live screenshot and unchanged. Older width audit remains open."
+}
