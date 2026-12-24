@@ -3059,6 +3059,65 @@ mod tests {
         assert_eq!(stage(&b, 1).word(), "failed");
     }
 
+    /// The fifteen-minute ending frees the line while the worker may still be
+    /// in the first prompt's turn: its screen is unreadable, not at rest. The
+    /// next prompt to that worker is still typed only on a settled Ready look,
+    /// never on the Working or Unreadable looks that follow the ending.
+    /// (verify/flows/PromptAcross.tla has no Unreadable reading, so this is
+    /// the only check of the path; see the swarm's drift table.) Mutation: a
+    /// waiting prompt that types on `Seen::Unreadable` fails it at the first
+    /// Unreadable look after the ending (run 2026-12-14).
+    #[test]
+    fn after_an_unreadable_prompt_ends_the_next_still_waits_for_rest() {
+        let mut b = PromptBook::default();
+        b.send(new(1, 1, 500, None)).unwrap();
+        let ended = T0 + 60_000 + UNREADABLE_ENDS_MS;
+        // Sent a minute before the first ends, so its own ten-minute wait for
+        // rest (WAIT_FOR_REST_MS, counted from its send) is not what ends it.
+        // From another sender: one sender cannot queue a second prompt to a
+        // worker (`Refusal::PromptBusy`), so a queue is two senders.
+        let mut second = new(2, 2, 500, None);
+        second.now_ms = ended - 60_000;
+        assert!(matches!(b.send(second), Ok(Taken::New(_))));
+        b.tick(T0 - SETTLE_MS, |_| worker(Seen::Ready));
+        b.tick(T0, |_| worker(Seen::Ready));
+        b.tick(T0 + E, |_| {
+            with_rows(worker(Seen::Ready), &["> [Threshing Floor prompt 1, f"])
+        });
+        b.tick(T0 + E + 400, |_| worker(Seen::Working));
+        b.tick(T0 + 60_000, |_| worker(Seen::Unreadable));
+        b.tick(ended, |_| worker(Seen::Unreadable));
+        assert_eq!(stage(&b, 1).word(), "failed");
+        assert_eq!(stage(&b, 2).word(), "waiting", "{:?}", stage(&b, 2));
+        // Still busy, or still unreadable: the second prompt is not typed.
+        let mut t = ended;
+        for seen in [
+            Seen::Working,
+            Seen::Unreadable,
+            Seen::Working,
+            Seen::Unreadable,
+        ] {
+            for _ in 0..3 {
+                t += SETTLE_MS;
+                b.tick(t, |_| worker(seen));
+                assert_eq!(
+                    stage(&b, 2).word(),
+                    "waiting",
+                    "typed into (or given up on) a worker reading {seen:?}: {:?}",
+                    stage(&b, 2)
+                );
+            }
+        }
+        // At rest, and settled there: now it goes.
+        let mut typed = false;
+        for _ in 0..4 {
+            t += SETTLE_MS;
+            b.tick(t, |_| worker(Seen::Ready));
+            typed |= stage(&b, 2).word() == "typing";
+        }
+        assert!(typed, "never typed at rest: {:?}", stage(&b, 2));
+    }
+
     /// A worker restarted from sleep for a prompt is told what it lost, under    /// A worker restarted from sleep for a prompt is told what it lost, under
     /// the header, which stays the first line; a worker only thawed from rest
     /// is the same process and is told nothing.

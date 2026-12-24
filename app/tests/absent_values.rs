@@ -44,8 +44,8 @@
 //! `json!({}).get("n").and_then(serde_json::Value::as_u64)` + newline +
 //! `.unwrap_or(0)` in `surface.rs` turned `no_unreviewed_json_number_defaults_to_zero`
 //! red with `surface.rs: 1 found, 0 allowed`; the same line as a `//` comment
-//! stayed green; applying the `usage.rs` fix without lowering its allowance
-//! turned it red with `usage.rs: 4 found, 5 allowed`. The test-module cut and
+//! stayed green; merging the `usage.rs` fix without lowering its allowance
+//! turned it red with `usage.rs: 3 found, 5 allowed`. The test-module cut and
 //! the comment strip are also pinned by `the_matcher_takes_the_collapse_and_leaves_its_neighbours`.
 
 use std::collections::BTreeMap;
@@ -91,11 +91,12 @@ const ALLOWED: &[(&str, usize, &str)] = &[
     ),
     (
         "usage.rs",
-        5,
-        "KNOWN REAL, not yet fixed: a limit with no `percent` is drawn as 0% used, \
-         and a balance with no `funded` as fully drained. The fix is written as \
-         a patch beside the December 2026 audit because the file was open in \
-         another branch; lower this to the sites the patch leaves when it lands",
+        3,
+        "prompt, session and token counts: the record's own totals, one day's \
+         tokens and one model's split. A collector that cannot count prompts \
+         says so with `hasPromptStats` and the line is dropped; a count left \
+         out without that flag still reads as zero. The limit and balance \
+         sites this list was written for carry an `Option` since 2026-12-21",
     ),
     (
         "vitals.rs",
