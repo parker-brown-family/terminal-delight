@@ -125,6 +125,11 @@ reaches 1.0. Until then, `0.x` minor bumps may include breaking changes.
 
 ### Fixes
 
+- **The countdown to a refill shows its first digit.** In a look with wide type,
+  the allowance cards cut the front off the time left, so 4.5 days read as
+  ".5 days", and in French 4,5 jours read as "5 jours". The column is now as
+  wide as the longest time in it, in every look and language, and a model's name
+  beside its bar is no longer cut short.
 - **Re-snapshots preserve `ORIGIN` cursor position and reset scroll margins and
   alt screen.** `gridwire::encode_snapshot` now restores `TermMode::ORIGIN`
   (`?6h`/`?6l`) before cursor placement (preventing `?6h` from homing the cursor

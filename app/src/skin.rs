@@ -1371,6 +1371,19 @@ impl Skin {
         d.font_family(self.data_family.clone())
     }
 
+    /// How wide `txt` is drawn by [`Skin::data`] in bold at `size`, which is
+    /// already scaled like the argument of [`Skin::text_px`]. A column that
+    /// hides its overflow has to be sized with this: a skin picks both the
+    /// face and a floor under the type, so no constant fits every skin.
+    pub fn data_width(&self, window: &gpui::Window, txt: String, size: f32) -> f32 {
+        let mut run = window.text_style().to_run(txt.len());
+        run.font = gpui::font(self.data_family.clone()).bold();
+        let line = window
+            .text_system()
+            .shape_line(txt.into(), self.text_px(size), &[run], None);
+        f32::from(line.width())
+    }
+
     /// Optical chrome type, independent of material and measured terminal cells.
     pub fn text_px(&self, size: f32) -> Pixels {
         px((size * self.type_scale).max(self.type_min_px * self.scale))

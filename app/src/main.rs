@@ -28439,6 +28439,7 @@ impl Workspace {
         &self,
         th: &theme::Theme,
         s: f32,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> Option<gpui::Div> {
         // UI CONFIG: the allowance rails are a switch. Hidden, they stay one
@@ -28473,8 +28474,20 @@ impl Workspace {
         // build it"). Each card's lines are chip, rail, clock. The clock cell
         // took the trailing percentage's place: the reset timer "is more
         // important than the percentage spent because the spent percentage is
-        // obviously visible". It is wide enough for "6.2 days".
-        let clock_w = 52.0;
+        // obviously visible". It is measured in the skin's own data face and
+        // size: a fixed 52 shaved the stock look's first digit and, under
+        // TERMINIMALIST's 12 px floor, cut it off, so a reset 4.5 days out
+        // read as ".5 days".
+        let clock_w = slot::clock_col(
+            self.slot_records().zip(&rows).flat_map(|(rec, row)| {
+                rec.limits.iter().filter_map(|l| {
+                    let t = usage::until_in(&l.resets_at, now, self.lang)?;
+                    let size = row.clock_pt(&l.label) * SLOT_RAIL_GROWTH * s;
+                    Some(sk.data_width(window, t, size))
+                })
+            }),
+            s,
+        );
         let chip_w = 14.0;
         let week_h = 15.0 * s;
         let sub_h = 9.0 * s;
@@ -28485,6 +28498,10 @@ impl Workspace {
         // cell have taken theirs. This is the number the degradation ladder is
         // resolved against, not the bar's own width.
         let rail_w = (self.left_bar_w - mark_w - clock_w - chip_w - 26.0).max(8.0);
+        // A model's name shares the rail's space with its bar. It may take the
+        // larger part of it, and a name longer than that ends in an ellipsis:
+        // a bare cut at 28 drew "Fable" as "Fabl".
+        let name_max = (rail_w * 0.6).max(28.0);
         let remaining_mode = self.slot_remaining;
         // Under a pip skin both windows are COUNTED rather than estimated: the
         // long window as a row of tall pips, the short one as short pips, one
@@ -28667,7 +28684,7 @@ impl Workspace {
             // an unknown week with no label; a week the collector named but
             // sent no number for keeps its label, and its record's model
             // limits are still readings.
-            let extras: Vec<(String, Option<f32>, Option<String>)> =
+            let extras: Vec<(&str, Option<f32>, Option<String>)> =
                 if row.week.is_unknown() && row.week_label.is_empty() {
                     Vec::new()
                 } else {
@@ -28677,7 +28694,7 @@ impl Workspace {
                         .map(|l| {
                             let clock = usage::until_in(&l.resets_at, now, self.lang)
                                 .filter(|t| Some(t) != week_clock.as_ref());
-                            (slot::model_of(&l.label), l.percent, clock)
+                            (l.label.as_str(), l.percent, clock)
                         })
                         .collect()
                 };
@@ -28774,7 +28791,7 @@ impl Workspace {
                     .text_color(text.alpha(0.62))
                     .children(txt)
             };
-            let clock = |t: Option<String>, size: f32, alpha: f32| {
+            let clock = |t: Option<String>, label: &str, alpha: f32| {
                 div()
                     .flex_none()
                     .w(px(clock_w * s))
@@ -28782,7 +28799,7 @@ impl Workspace {
                     .justify_end()
                     .overflow_hidden()
                     .whitespace_nowrap()
-                    .text_size(sk.text_px(size * SLOT_RAIL_GROWTH * s))
+                    .text_size(sk.text_px(row.clock_pt(label) * SLOT_RAIL_GROWTH * s))
                     .font_weight(gpui::FontWeight::BOLD)
                     .map(|d| sk.data(d))
                     .text_color(text.alpha(if t.is_some() { alpha * dim } else { 0.40 }))
@@ -28805,10 +28822,10 @@ impl Workspace {
                         .child(chip(&row.week_label))
                         .child(div().flex_1().min_w(px(0.)).child(week))
                         .when(show_clocks, |d| {
-                            d.child(clock(week_clock.clone(), 7.5, 0.95))
+                            d.child(clock(week_clock.clone(), &row.week_label, 0.95))
                         }),
                 );
-            for (name, frac, t) in &extras {
+            for (label, frac, t) in &extras {
                 lines = lines.child(
                     div()
                         .flex()
@@ -28820,12 +28837,11 @@ impl Workspace {
                         .child(
                             div()
                                 .flex_none()
-                                .max_w(px(28.0 * s))
-                                .overflow_hidden()
-                                .whitespace_nowrap()
+                                .max_w(px(name_max * s))
+                                .truncate()
                                 .text_size(sk.text_px(4.5 * SLOT_RAIL_GROWTH * s))
                                 .text_color(text.alpha(0.55))
-                                .child(name.clone()),
+                                .child(slot::model_of(label)),
                         )
                         // A model limit with no number is hatched like any
                         // other window with no reading, never an empty bar.
@@ -28858,7 +28874,7 @@ impl Workspace {
                         // up. A dash here would say "reset unknown", which is
                         // the opposite of what is known.
                         .when(show_clocks, |d| match t {
-                            Some(_) => d.child(clock(t.clone(), 5.0, 0.7)),
+                            Some(_) => d.child(clock(t.clone(), label, 0.7)),
                             None => d.child(div().flex_none().w(px(clock_w * s))),
                         }),
                 );
@@ -28874,7 +28890,7 @@ impl Workspace {
                         .child(chip(&row.session_label))
                         .child(div().flex_1().min_w(px(0.)).child(session))
                         .when(show_clocks, |d| {
-                            d.child(clock(session_clock.clone(), 5.5, 0.75))
+                            d.child(clock(session_clock.clone(), &row.session_label, 0.75))
                         }),
                 )
             });
@@ -31337,7 +31353,7 @@ impl Workspace {
     /// a glance, and it is only safe to hide tabs from the strip because they
     /// are all still here, still counted, and still able to interrupt you
     /// through the branch they hang from.
-    fn render_left_bar(&self, cx: &mut Context<Self>) -> Option<gpui::Div> {
+    fn render_left_bar(&self, window: &Window, cx: &mut Context<Self>) -> Option<gpui::Div> {
         if !self.left_bar {
             *self.bay_bounds.lock().unwrap() = None;
             return None;
@@ -31597,7 +31613,7 @@ impl Workspace {
                 // not a pixel more whatever the slot is holding — but it
                 // shrinks rather than starving the tree when the bar cannot
                 // hold both.
-                .children(self.render_bar_slot(&th, s, cx).map(|slot| {
+                .children(self.render_bar_slot(&th, s, window, cx).map(|slot| {
                     div()
                         .flex_shrink(1.)
                         .min_h(px(0.))
@@ -42767,7 +42783,7 @@ impl Render for Workspace {
             .flex_row()
             .flex_1()
             .min_h_0()
-            .children(self.render_left_bar(cx))
+            .children(self.render_left_bar(window, cx))
             .child(screen)
             // The right-bar flyout, docked: a flex sibling that costs the
             // terminals its width and covers none of them (`flyout_view.rs`).
