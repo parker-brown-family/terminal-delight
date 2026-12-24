@@ -1166,7 +1166,7 @@ impl Host {
     /// holds `writing` — which is what lets `persist_layout` look and write
     /// under one hold rather than two (`verify/layout-writers`).
     fn adopt_while_writing(&self, path: &std::path::Path) {
-        let found = std::fs::read_to_string(&path).ok();
+        let found = std::fs::read_to_string(path).ok();
         if *self.last_written.held() == found {
             return;
         }

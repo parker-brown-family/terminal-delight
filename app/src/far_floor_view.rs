@@ -2183,7 +2183,8 @@ mod tests {
             }
         };
         // (ceiling, agents listed, notes carried, the reach each is given)
-        let cases: [(Option<Rung>, usize, bool, [Option<Reach>; 2]); 5] = [
+        type Case = (Option<Rung>, usize, bool, [Option<Reach>; 2]);
+        let cases: [Case; 5] = [
             (None, 0, false, [None, None]),
             (
                 Some(Rung::See),
