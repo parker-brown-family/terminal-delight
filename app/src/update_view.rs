@@ -26,6 +26,8 @@ pub(crate) struct UpdateState {
     installed: Option<Installed>,
     error: Option<String>,
     armed_full: bool,
+    /// The first press of Restart the session host, waiting for the second.
+    armed_host: bool,
     armed_older: bool,
     armed_rollback: bool,
     /// The machine's session hosts, read in the background when the panel
@@ -39,6 +41,7 @@ impl Workspace {
         self.update_menu = true;
         let u = &mut self.update;
         u.armed_full = false;
+        u.armed_host = false;
         u.armed_older = false;
         u.armed_rollback = false;
         u.error = None;
@@ -78,6 +81,7 @@ impl Workspace {
     pub(crate) fn close_updates(&mut self) {
         self.update_menu = false;
         self.update.armed_full = false;
+        self.update.armed_host = false;
         self.update.armed_older = false;
         self.update.armed_rollback = false;
     }
@@ -365,18 +369,10 @@ impl Workspace {
                 return;
             }
         };
-        if let Some(attach) = &self.attach {
-            if let Err(e) = attach.link.shutdown() {
-                self.update.error = Some(format!("the session host did not stop: {e}"));
-                cx.notify();
-                return;
-            }
-            let deadline = Instant::now() + Duration::from_secs(5);
-            while !matches!(hostctl::probe_host(own), hostctl::HostProbe::NoSocket)
-                && Instant::now() < deadline
-            {
-                std::thread::sleep(Duration::from_millis(50));
-            }
+        if let Err(e) = self.update_stop_own_host() {
+            self.update.error = Some(e);
+            cx.notify();
+            return;
         }
         let fallback = self
             .update
@@ -397,6 +393,64 @@ impl Workspace {
             if let Err(e) = update::relaunch_after_exit(&entry, own) {
                 eprintln!("terminal-delight: {e}");
             }
+        }
+        cx.quit();
+    }
+
+    /// Ask this session's host to save the session and stop, and wait until
+    /// its socket has gone. Only this session's: the request goes down this
+    /// window's own link. A window that holds its own terminals has no host
+    /// to stop.
+    fn update_stop_own_host(&self) -> Result<(), String> {
+        let Some(attach) = &self.attach else {
+            return Ok(());
+        };
+        attach
+            .link
+            .shutdown()
+            .map_err(|e| format!("the session host did not stop: {e}"))?;
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !matches!(
+            hostctl::probe_host(instance::key()),
+            hostctl::HostProbe::NoSocket
+        ) && Instant::now() < deadline
+        {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        Ok(())
+    }
+
+    /// Restart the session host, and the window with it, so both run the
+    /// installed build (issue 1446). Asks twice. The layout goes to the host
+    /// first, the host writes the session and stops, and the window starts
+    /// again on the build a new window would get; that window starts a new
+    /// host from the saved session. Other sessions are not touched, so unlike
+    /// Restart everything now this is not refused while they run.
+    fn update_restart_host(&mut self, cx: &mut Context<Self>) {
+        if !self.update.armed_host {
+            self.update.armed_host = true;
+            cx.notify();
+            return;
+        }
+        self.update.armed_host = false;
+        let entry = self
+            .update
+            .installed
+            .as_ref()
+            .map(|i| i.entry.clone())
+            .or_else(|| self.update.install.as_ref().and_then(Install::entry))
+            .or_else(|| std::env::current_exe().ok());
+        let Some(entry) = entry else {
+            return;
+        };
+        self.save(cx);
+        if let Err(e) = self.update_stop_own_host() {
+            self.update.error = Some(e);
+            cx.notify();
+            return;
+        }
+        if let Err(e) = update::relaunch_after_exit(&entry, instance::key()) {
+            eprintln!("terminal-delight: {e}");
         }
         cx.quit();
     }
@@ -875,6 +929,48 @@ impl Workspace {
             panel = self.full_restart_row(panel, &row, panes, cx);
         }
 
+        // A host on an older build than the window, or a release that fixed
+        // something inside the host: the one action that restarts it.
+        let fix_installed = u.installed.is_some()
+            && matches!(&u.check, Some(Ok(c)) if c.offer.as_ref().is_some_and(|o| o.host_restart));
+        if offers_host_restart(
+            self.attach.is_some(),
+            u.sessions
+                .as_ref()
+                .map(|s| s.alive.iter().any(|k| k == instance::key())),
+            fix_installed,
+            u.sessions.as_ref().map(|s| s.hosts_run_this),
+        ) {
+            if u.sessions.as_ref().is_some_and(|s| !s.hosts_run_this) {
+                panel = panel.child(note(ui.upd_host_stale.into(), true));
+            }
+            let n = panes.to_string();
+            let blurb = if u.armed_host {
+                ui.upd_host_confirm.replace("{n}", &n)
+            } else {
+                ui.upd_host_blurb.replace("{n}", &n)
+            };
+            panel = panel.child(
+                row(
+                    "\u{27f2}",
+                    ui.upd_host_name.into(),
+                    blurb,
+                    !u.busy,
+                    true,
+                    "update-restart-host",
+                )
+                .when(!u.busy, |d| {
+                    d.on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|ws, _: &MouseDownEvent, _w, cx| {
+                            cx.stop_propagation();
+                            ws.update_restart_host(cx);
+                        }),
+                    )
+                }),
+            );
+        }
+
         // The way back.
         if let (Some(kept), true, None) = (&u.record.previous, installable, &u.installed) {
             // Going back the full way ends this session's terminals, so it
@@ -1006,6 +1102,22 @@ impl Workspace {
     }
 }
 
+/// Whether the UPDATES panel offers Restart the session host.
+///
+/// Only to a window attached to this session's own host on this machine
+/// (`own_alive`: its socket answers), and only when restarting it changes
+/// something: the release just installed fixed something inside the host, or
+/// the host is known to run other bytes than this window. Unknown, before the
+/// hosts have been read, is not a reason to offer it.
+fn offers_host_restart(
+    attached: bool,
+    own_alive: Option<bool>,
+    fix_installed: bool,
+    hosts_run_this: Option<bool>,
+) -> bool {
+    attached && own_alive == Some(true) && (fix_installed || hosts_run_this == Some(false))
+}
+
 /// `3 min ago`, `5 h ago`, `2 d ago` — numbers and units only, which read the
 /// same in every language the panel speaks.
 fn ago(secs: u64) -> String {
@@ -1014,5 +1126,28 @@ fn ago(secs: u64) -> String {
         60..=3599 => format!("{} min", secs / 60),
         3600..=86_399 => format!("{} h", secs / 3600),
         _ => format!("{} d", secs / 86_400),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::offers_host_restart;
+
+    #[test]
+    fn restart_the_session_host_is_offered_only_where_it_changes_something() {
+        // A release that fixed the host, installed, in a window on its host.
+        assert!(offers_host_restart(true, Some(true), true, Some(true)));
+        // The host still runs another build than the window (the 0.5.3 case:
+        // the window restarted onto the new build, the host did not).
+        assert!(offers_host_restart(true, Some(true), false, Some(false)));
+        // Nothing to gain: same bytes, no host fix.
+        assert!(!offers_host_restart(true, Some(true), false, Some(true)));
+        // Not read yet is not a reason.
+        assert!(!offers_host_restart(true, Some(true), false, None));
+        assert!(!offers_host_restart(true, None, true, None));
+        // A window holding its own terminals has no host to restart, and one
+        // whose session has no local host (a far machine's) is not ours to end.
+        assert!(!offers_host_restart(false, Some(true), true, Some(false)));
+        assert!(!offers_host_restart(true, Some(false), true, Some(false)));
     }
 }

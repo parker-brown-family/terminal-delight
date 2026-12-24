@@ -342,7 +342,10 @@ pub fn parse_status_line(rows: &[String]) -> AgentStatus {
         AgentState::Working
     } else if lower.iter().any(|l| has_error(l)) {
         AgentState::Error
-    } else if lower.iter().any(|l| is_blocked_prompt(l)) {
+    } else if lower[asking_from(rows)..]
+        .iter()
+        .any(|l| is_blocked_prompt(l))
+    {
         AgentState::Blocked
     } else if lower.iter().any(|l| is_at_rest(l))
         || ends_on_a_finished_turn(rows)
@@ -478,14 +481,167 @@ fn has_codex_composer(rows: &[String]) -> bool {
 
 /// Claude Code's input box with nothing typed in it: a row that is only `❯`,
 /// directly under a rule of `─`. It is on screen whenever a turn has ended,
-/// however short the pane, and a working spinner or a question above it is
-/// decided before this is asked. Seen 2026-11-17 on a six-row tiled pane whose
+/// however short the pane, and a working spinner above it is decided before
+/// this is asked; a question's words above it are history ([`asking_from`]). Seen 2026-11-17 on a six-row tiled pane whose
 /// footer and done line were both unreadable as rest.
 fn has_empty_claude_composer(rows: &[String]) -> bool {
-    rows.windows(2).any(|w| {
-        let rule = w[0].trim();
-        !rule.is_empty() && rule.chars().all(|c| c == '\u{2500}') && w[1].trim() == "\u{276f}"
+    empty_claude_composer_at(rows).is_some()
+}
+
+/// The row of the lowest empty Claude Code input box's `❯`, if one is up.
+fn empty_claude_composer_at(rows: &[String]) -> Option<usize> {
+    rows.windows(2)
+        .rposition(|w| {
+            let rule = w[0].trim();
+            !rule.is_empty() && rule.chars().all(|c| c == '\u{2500}') && w[1].trim() == "\u{276f}"
+        })
+        .map(|i| i + 1)
+}
+
+/// The first row a question to the person can be on. Claude Code draws its
+/// empty input box only while nothing is asking: a permission prompt, a
+/// question or a plan to approve takes the box's place. So the words of a
+/// question above an empty box are the agent's own prose, scrolled up into
+/// history. A writer that ended its turn with "I'm waiting for your findings
+/// or the request to commit" read as blocked, and its director's prompt
+/// waited ten minutes and failed (#1527).
+fn asking_from(rows: &[String]) -> usize {
+    empty_claude_composer_at(rows).map_or(0, |i| i + 1)
+}
+
+/// Claude Code's input box, words in it or not: a rule of `─`, a `❯` row that
+/// is not a menu's numbered option, and the closing rule under it. The first
+/// and last rows of the lowest one on screen. Claude Code draws it only while
+/// nothing is asking the person (see [`asking_from`]), so a box is evidence
+/// that no dialog has taken its place.
+fn claude_box_at(rows: &[String]) -> Option<(usize, usize)> {
+    let rule = |r: &String| {
+        let t = r.trim();
+        t.chars().count() >= 4 && t.chars().all(|c| c == '\u{2500}')
+    };
+    let top = rows.windows(2).rposition(|w| {
+        rule(&w[0]) && w[1].starts_with('\u{276f}') && !cursor_on_an_option(&w[1])
+    })?;
+    let end = rows.iter().skip(top + 2).position(rule)?;
+    Some((top, top + 2 + end))
+}
+
+/// The row of Codex's composer: the lowest `› ` row that is not a menu's
+/// numbered option and has Codex's footer somewhere under it. Words pasted
+/// into it can push that footer down, so unlike [`has_codex_composer`] this
+/// does not count the rows between.
+fn codex_composer_at(rows: &[String]) -> Option<usize> {
+    let at = rows
+        .iter()
+        .rposition(|r| r.starts_with("\u{203a} ") && !cursor_on_an_option(r))?;
+    rows[at + 1..]
+        .iter()
+        .any(|f| {
+            let l = f.to_ascii_lowercase();
+            l.contains("gpt-") || l.contains("\u{2190} for agents") || l.contains("context left")
+        })
+        .then_some(at)
+}
+
+/// A menu's cursor sitting on one of its numbered options, `❯ 2. No` in Claude
+/// Code and `› 1. Yes, proceed` in Codex. Any number, not only the first: a
+/// person can move the cursor and walk away.
+fn cursor_on_an_option(row: &str) -> bool {
+    let t = row.trim_start();
+    let Some(rest) = t
+        .strip_prefix('\u{276f}')
+        .or_else(|| t.strip_prefix('\u{203a}'))
+    else {
+        return false;
+    };
+    let rest = rest.trim_start();
+    let digits = rest.chars().take_while(char::is_ascii_digit).count();
+    digits > 0 && rest[digits..].starts_with('.')
+}
+
+/// Is something on this screen asking the person? Read apart from the state,
+/// because [`parse_status_line`] decides working first and rest without
+/// knowing every picker, and a prompt typed on either word alone could land in
+/// a permission question (pull request 1643).
+///
+/// Every sign the readers know is counted: the questions [`is_blocked_prompt`]
+/// looks for, the pickers `screenread::row_wants_human` does, and a cursor on
+/// any numbered option. Where the agent's own input box is on screen, only
+/// what is drawn under it counts; the same words above it are the agent's
+/// prose, or another screen quoted. With no box, any sign anywhere counts.
+pub fn asks_the_person(rows: &[String]) -> bool {
+    let from = [
+        claude_box_at(rows).map(|(_, end)| end + 1),
+        empty_claude_composer_at(rows).map(|i| i + 1),
+        codex_composer_at(rows).map(|i| i + 1),
+    ]
+    .into_iter()
+    .flatten()
+    .max()
+    .unwrap_or(0);
+    rows[from..].iter().any(|r| {
+        is_blocked_prompt(&r.to_ascii_lowercase())
+            || crate::screenread::row_wants_human(r)
+            || cursor_on_an_option(r)
     })
+}
+
+/// Does this screen show, beyond doubt, a turn that is running NOW? For the one
+/// caller that types into a running turn, a steer. [`rows_say_working`] is
+/// looser on purpose: it takes any row anywhere that reads like a status line,
+/// which an old row, or one quoted in the agent's prose, also does.
+///
+/// Three things must hold together, and a screen that shows less is not proof:
+/// nothing is asking; the agent's own input box is up; and the running turn is
+/// said where the program says it. For Claude Code that is `esc to interrupt`
+/// in the footer under the box, or the spinner line above it with nothing newer
+/// between (layout read off a live pane, 2026-12-21). For Codex it is the
+/// `• Working (` row, the last thing above its composer.
+pub fn turn_is_running(rows: &[String]) -> bool {
+    if asks_the_person(rows) {
+        return false;
+    }
+    // What the program last drew at the left edge above its box. Its tips,
+    // to-do rows and tool results are indented; a new message, a finished
+    // turn's line and a person's words are not.
+    let last_above = |top: usize| {
+        rows[..top]
+            .iter()
+            .rev()
+            .find(|r| r.starts_with(|c: char| !c.is_whitespace()))
+    };
+    if let Some((top, end)) = claude_box_at(rows) {
+        return rows[end + 1..]
+            .iter()
+            .any(|r| r.to_ascii_lowercase().contains("esc to interrupt"))
+            || last_above(top).is_some_and(|r| is_running_spinner(r));
+    }
+    codex_composer_at(rows)
+        .and_then(last_above)
+        .is_some_and(|r| crate::screenread::codex_working_row(r))
+}
+
+/// The spinner line of a turn in flight, at the left edge: a frame, one word
+/// ending in `…`, then a bracket with an elapsed time in any of its fields. The
+/// clock is not always first: `✢ Skedaddling… (running PostToolUse hooks… 2/3 ·
+/// 1m 40s · ↓ 8.6k tokens)`, off a live pane on 2026-12-21.
+fn is_running_spinner(row: &str) -> bool {
+    let mut chars = row.chars();
+    if !chars.next().is_some_and(|c| SPINNER_FRAMES.contains(&c)) {
+        return false;
+    }
+    let rest = chars.as_str().trim_start();
+    let word: String = rest.chars().take_while(|c| c.is_alphabetic()).collect();
+    let Some(inner) = rest[word.len()..]
+        .strip_prefix('\u{2026}')
+        .and_then(|r| r.trim_start().strip_prefix('('))
+    else {
+        return false;
+    };
+    word.chars().count() >= 3
+        && inner
+            .split('\u{b7}')
+            .any(|f| is_time(&f.to_ascii_lowercase()))
 }
 
 fn is_blocked_prompt(l: &str) -> bool {
@@ -1022,6 +1178,61 @@ mod tests {
             let st = parse_status_line(&rows(&[row, idle]));
             assert_eq!(st.state, AgentState::Error, "{row}");
         }
+    }
+
+    /// The writer's last screen from #1527, from its transcript: a summary
+    /// whose last sentence holds a question's words, the done line, and the
+    /// empty input box. That is an agent at rest, and the same words with the
+    /// box gone, as a real dialog leaves the screen, still ask.
+    ///
+    /// Mutation-tested: looking for questions on every row again (the old
+    /// parse) fails it at its first assertion.
+    #[test]
+    fn a_question_in_the_agents_own_prose_above_its_empty_box_is_not_blocked() {
+        let rule = "\u{2500}".repeat(40);
+        let finished = [
+            "- **Unknown:** the 280 minimum is the plan's measurement.",
+            "The ready signal is in place, and I'm waiting for your findings or the request to commit.",
+            "## Links",
+            "| Slice 1 report | file:///tmp/report-1.md |",
+            "",
+            "\u{273b} Cogitated for 4m 2s",
+            "",
+            rule.as_str(),
+            "\u{276f} ",
+            rule.as_str(),
+            "  \u{23f5}\u{23f5} auto mode on (shift+tab to cycle)",
+        ];
+        assert_eq!(parse_status_line(&rows(&finished)).state, AgentState::Idle);
+        for prose in [
+            "Do you want to keep the old limits?",
+            "Would you like to review it first? (y/n)",
+            "Press Enter to continue reading the log.",
+        ] {
+            let mut screen = finished.to_vec();
+            screen[1] = prose;
+            assert_eq!(
+                parse_status_line(&rows(&screen)).state,
+                AgentState::Idle,
+                "{prose:?} above the empty box is history"
+            );
+        }
+        // A real dialog: the box is gone and the question is live.
+        let dialog = [
+            "I'm waiting for your findings.",
+            rule.as_str(),
+            " Bash command",
+            "   git commit -m slice-1",
+            " Do you want to proceed?",
+            " \u{276f} 1. Yes",
+            "   2. No",
+        ];
+        assert_eq!(parse_status_line(&rows(&dialog)).state, AgentState::Blocked);
+        // An empty box further up, history under a dialog drawn after it,
+        // does not hide that dialog.
+        let mut stale = finished[..9].to_vec();
+        stale.extend_from_slice(&dialog[1..]);
+        assert_eq!(parse_status_line(&rows(&stale)).state, AgentState::Blocked);
     }
 
     #[test]

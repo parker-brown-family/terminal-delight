@@ -1326,8 +1326,10 @@ fn carry_link_colour(rows: &[Vec<char>], wraps: &[bool], palettes: &mut [Vec<Hsl
 /// Precision is the width test: a row counts as a wrap only when it reaches
 /// ~`cols` — i.e. the first word of the next row could not have fit after it —
 /// so text wrapped at a *narrower* fixed column (email at 72, source at 100) is
-/// left untouched. A row filled to exactly `cols` is a mid-token wrap and is
-/// glued with no space; a shorter-but-still-full row wrapped at a word boundary
+/// left untouched. A row filled to exactly `cols` partway through a token too
+/// long to have moved down whole is a mid-token wrap and is glued with no space
+/// (one that ended at a word is rejoined with its space, see
+/// `doc::full_row_join`); a shorter-but-still-full row wrapped at a word boundary
 /// (its trailing space trimmed) is rejoined with a single space. Blank lines
 /// stay as paragraph breaks; indented, code-fenced, and rule/box-drawing rows
 /// are never merged. The native `selection_to_string` already strips genuine
@@ -1372,6 +1374,17 @@ struct LogicalLine {
 /// like a wrap and glues the whole screen into one line. Pure: testable without
 /// a live grid.
 fn reflow_wrapped_copy_spans(rows: &[&str], cols: usize) -> Vec<LogicalLine> {
+    reflow_rows(rows, &[], cols)
+}
+
+/// [`reflow_wrapped_copy_spans`] for rows read straight off the grid, with each
+/// row's soft-wrap flag: `soft[i]` says the terminal itself wrapped row `i` into
+/// row `i + 1`. Such a pair is one line cut by character, wherever the cut fell,
+/// so it joins as it stands and never goes to `wrap_join`'s guess; a row the
+/// terminal wrapped must arrive untrimmed, since a space in its last column is
+/// part of the line. Rows with no flag (or past the end of `soft`) are judged by
+/// the width test as before.
+fn reflow_rows(rows: &[&str], soft: &[bool], cols: usize) -> Vec<LogicalLine> {
     let one_per_row = |rows: &[&str]| -> Vec<LogicalLine> {
         rows.iter()
             .enumerate()
@@ -1394,6 +1407,14 @@ fn reflow_wrapped_copy_spans(rows: &[&str], cols: usize) -> Vec<LogicalLine> {
         let raw = *raw;
         let row_len = raw.chars().count();
         let indent = raw.len() - raw.trim_start_matches(' ').len();
+        let continues = i > 0 && soft.get(i - 1).copied().unwrap_or(false);
+        if continues {
+            if let Some((mut acc, _, prev_indent, first, _)) = cur.take() {
+                acc.push_str(raw);
+                cur = Some((acc, row_len, prev_indent, first, i));
+                continue;
+            }
+        }
         if raw.trim().is_empty() {
             if let Some((text, _, _, first, last)) = cur.take() {
                 out.push(LogicalLine { text, first, last });
@@ -1412,19 +1433,26 @@ fn reflow_wrapped_copy_spans(rows: &[&str], cols: usize) -> Vec<LogicalLine> {
                 // indent that two rows share is a margin, not structure, so the
                 // pair is judged as if it were not there; an indent that differs
                 // from the row above is still structure and still breaks. Every
-                // joined row shares the margin, so `acc` opens with it too.
-                let m = if indent == prev_indent { indent } else { 0 };
+                // joined row shares the margin, so `acc` opens with it too. A row
+                // one column deeper than the margin may be a wrapped row carrying
+                // the space it was cut at; `wrap_join` decides, judged past the
+                // margin as well.
+                let m = if indent == prev_indent || indent == prev_indent + 1 {
+                    prev_indent
+                } else {
+                    0
+                };
                 let joined = wrap_join(&acc[m..], prev_len - m, &raw[m..], cols.saturating_sub(m));
                 let raw = &raw[m..];
                 match joined {
                     WrapJoin::Glue => {
                         acc.push_str(raw);
-                        cur = Some((acc, row_len, indent, first, i));
+                        cur = Some((acc, row_len, prev_indent, first, i));
                     }
                     WrapJoin::Space => {
                         acc.push(' ');
                         acc.push_str(raw);
-                        cur = Some((acc, row_len, indent, first, i));
+                        cur = Some((acc, row_len, prev_indent, first, i));
                     }
                     WrapJoin::Break => {
                         out.push(LogicalLine {
@@ -5316,6 +5344,7 @@ impl TerminalView {
         if !self.mode.is_agent()
             || !self.agent_access.takes_writes()
             || self.rest.dormancy.asleep().is_some()
+            || self.stream_elsewhere().is_some()
         {
             return false;
         }
@@ -5330,6 +5359,20 @@ impl TerminalView {
         };
         self.session.notifier.notify(bytes);
         true
+    }
+
+    /// Why this pane's screen is not its terminal's any more: shown in another
+    /// window, or its stream ended. The grid stays as it was last sent, so an
+    /// agent left at its prompt still looks at rest, and nothing typed here
+    /// reaches it (issue 1491). `None` for a pane whose terminal is its own.
+    pub(crate) fn stream_elsewhere(&self) -> Option<&'static str> {
+        if self.superseded {
+            Some("its terminal is shown in another window")
+        } else if self.exited {
+            Some("its terminal's stream ended")
+        } else {
+            None
+        }
     }
 
     /// Whether the program in this pane has asked for bracketed paste.
@@ -5361,7 +5404,6 @@ impl TerminalView {
     /// readily as a resting one, so `Ready` here is the idle furniture on
     /// screen and nothing else.
     pub(crate) fn prompt_seen(&self) -> crate::prompt::Seen {
-        use crate::hud::AgentState;
         use crate::prompt::Seen;
         if self.rest.dormancy.asleep().is_some() || self.rest.dormancy.is_resting() {
             return Seen::Dormant;
@@ -5369,20 +5411,23 @@ impl TerminalView {
         if !self.mode.is_agent() {
             return Seen::Gone;
         }
+        // A frozen screen is not a worker at rest, however idle it looks.
+        if self.stream_elsewhere().is_some() {
+            return Seen::Unreadable;
+        }
         let rows = self.live_rows();
         let cached = match self.status_memo.borrow().as_ref() {
             Some((seen, st)) if std::rc::Rc::ptr_eq(seen, &rows) => Some(st.state),
             _ => None,
         };
         let state = cached.unwrap_or_else(|| crate::hud::parse_status_line(&rows).state);
-        match state {
-            AgentState::Idle => Seen::Ready,
-            AgentState::Working => Seen::Working,
-            AgentState::Blocked => Seen::Blocked,
-            AgentState::Error => Seen::Errored,
-            AgentState::Resting | AgentState::Asleep => Seen::Dormant,
-            AgentState::Finished | AgentState::Unknown => Seen::Unreadable,
-        }
+        Seen::of_screen(state, &rows)
+    }
+
+    /// Whether this pane's screen shows a running turn beyond doubt, which is
+    /// what a steer is typed on.
+    pub(crate) fn turn_is_running(&self) -> bool {
+        self.mode.is_agent() && crate::hud::turn_is_running(&self.live_rows())
     }
 
     /// This pane as the Threshing Floor's rules see it.
@@ -7220,14 +7265,26 @@ impl TerminalView {
     /// rows it spans. Trailing padding is trimmed per row FIRST — without that
     /// every row reads as full-width to `wrap_join`'s width test and the whole
     /// screen glues into a single line.
+    ///
+    /// A row the terminal soft-wrapped keeps its padding, because it has none: it
+    /// reached the last column, and a space there is part of the line. Its
+    /// flag goes along, so the reflow joins it exactly instead of guessing.
     fn grid_logical_lines(&self) -> Vec<LogicalLine> {
-        let (grid, _) = self.grid_snapshot();
+        let (grid, wraps) = self.grid_snapshot();
         let rows: Vec<String> = grid
             .iter()
-            .map(|r| r.iter().collect::<String>().trim_end().to_string())
+            .enumerate()
+            .map(|(i, r)| {
+                let row: String = r.iter().collect();
+                if wraps[i] && i + 1 < grid.len() {
+                    row
+                } else {
+                    row.trim_end().to_string()
+                }
+            })
             .collect();
         let borrowed: Vec<&str> = rows.iter().map(String::as_str).collect();
-        reflow_wrapped_copy_spans(&borrowed, self.grid.cols)
+        reflow_rows(&borrowed, &wraps, self.grid.cols)
     }
 
     fn link_under(&self, pos: gpui::Point<Pixels>) -> Option<String> {
@@ -17824,6 +17881,146 @@ mod tests {
         assert_eq!(
             reflow_wrapped_copy(text, cols),
             "gcloud compute instances describe internal-tools now"
+        );
+    }
+
+    /// Issues 1573 and 1574, and the cases on either side of each fix. 1573: a
+    /// word wrap that fills its row exactly ended at a space, so it rejoins with
+    /// one; only a token too long to have moved down whole was cut, and glues.
+    /// 1574: a wrapped command's short tail that is mostly dashes is not a rule;
+    /// real rules, ASCII or drawn, still bound the paragraph.
+    #[test]
+    fn reflow_tells_a_full_row_from_a_cut_token_and_a_dashed_tail_from_a_rule() {
+        const RULED: &str = "a full width heading line here\n{}\nbody paragraph text follows on";
+        let ruled = |rule: &str| RULED.replace("{}", rule);
+        let cases: Vec<(&str, String, usize, String)> = vec![
+            // 1573: the row fills the pane exactly at a word boundary.
+            (
+                "a word wrap that fills its row keeps its space",
+                "git log --oneline\nstatus".into(),
+                17,
+                "git log --oneline status".into(),
+            ),
+            (
+                "the same behind Claude Code's two-column margin",
+                "  git log --oneline\n  status".into(),
+                19,
+                "  git log --oneline status".into(),
+            ),
+            // Near misses for 1573: a cut token still glues.
+            (
+                "a token longer than the row is cut and glues",
+                "abcdefghij\nklmno world".into(),
+                10,
+                "abcdefghijklmno world".into(),
+            ),
+            (
+                "a long URL started mid-row is cut and glues",
+                "curl https://example\n.com/a/very/long/pa".into(),
+                20,
+                "curl https://example.com/a/very/long/pa".into(),
+            ),
+            (
+                "a hyphenating wrapper's break at the edge glues",
+                "git checkout feature/wrap-\njoin now".into(),
+                26,
+                "git checkout feature/wrap-join now".into(),
+            ),
+            // 1574: a short dashed tail of a wrapped command.
+            (
+                "a tail of `-- =` is the end of the command",
+                "cargo > > log -C '.a.b --oneline -- /home/me/Work/repo\n-- =".into(),
+                55,
+                "cargo > > log -C '.a.b --oneline -- /home/me/Work/repo -- =".into(),
+            ),
+            (
+                "a tail of `-- -q` is the end of the command",
+                "cargo test --locked --package terminal-delight\n-- -q".into(),
+                47,
+                "cargo test --locked --package terminal-delight -- -q".into(),
+            ),
+            // Near misses for 1574: real rules keep their lines.
+            (
+                "a drawn rule",
+                ruled(&"─".repeat(30)),
+                30,
+                ruled(&"─".repeat(30)),
+            ),
+            (
+                "a dashed rule",
+                ruled(&"-".repeat(30)),
+                30,
+                ruled(&"-".repeat(30)),
+            ),
+            (
+                "an equals rule",
+                ruled(&"=".repeat(30)),
+                30,
+                ruled(&"=".repeat(30)),
+            ),
+            (
+                "a titled rule",
+                ruled("── Summary ───────────────────"),
+                30,
+                ruled("── Summary ───────────────────"),
+            ),
+            (
+                "a dotted rule",
+                ruled(&"·".repeat(30)),
+                30,
+                ruled(&"·".repeat(30)),
+            ),
+        ];
+        let mut wrong = Vec::new();
+        for (what, text, cols, want) in &cases {
+            let got = reflow_wrapped_copy(text, *cols);
+            if &got != want {
+                wrong.push(format!("{what}: got {got:?}, want {want:?}"));
+            }
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+
+    /// The copy chip reads the grid itself, where a shell's long line was wrapped
+    /// by the terminal: cut by character, wherever the column ran out. Those rows
+    /// join exactly as the flag says, even where the guess for an agent's own
+    /// wrapping would read the cut as a space (`--packag` + `e`), and a space the
+    /// cut fell on survives.
+    #[test]
+    fn reflow_joins_the_terminals_own_wraps_exactly() {
+        let text = |rows: &[&str], soft: &[bool], cols: usize| -> Vec<String> {
+            reflow_rows(rows, soft, cols)
+                .into_iter()
+                .map(|l| l.text)
+                .collect()
+        };
+        // Cut mid-word by the terminal at 30 columns.
+        assert_eq!(
+            text(
+                &["$ cargo test --locked --packag", "e terminal-delight"],
+                &[true, false],
+                30
+            ),
+            ["$ cargo test --locked --package terminal-delight"]
+        );
+        // Cut on a space: the row keeps its last column, and so its space.
+        assert_eq!(
+            text(&["$ git log --oneline ", "status"], &[true, false], 20),
+            ["$ git log --oneline status"]
+        );
+        // Cut just before a space, which opens the next row.
+        assert_eq!(
+            text(&["$ git log --oneline", " status"], &[true, false], 19),
+            ["$ git log --oneline status"]
+        );
+        // An unflagged pair of rows still goes to the width guess.
+        assert_eq!(
+            text(&["$ git log --oneline", "status"], &[false, false], 19),
+            ["$ git log --oneline status"]
+        );
+        assert_eq!(
+            text(&["short", "next line"], &[false, false], 30),
+            ["short", "next line"]
         );
     }
 

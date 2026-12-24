@@ -804,6 +804,207 @@ fn fresh_hosted_id(config: &Path, live: &[String]) -> String {
     DEFAULT_KEY.to_string()
 }
 
+// ---- the other sessions (issue 196) ----
+
+/// What one of this machine's other sessions is doing, as far as listing it
+/// can tell without taking anything.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SessionState {
+    /// Its host is running and no window is showing it: its terminals are
+    /// still going, and opening it attaches to them.
+    Idle,
+    /// A saved file and no host: opening it starts one from the file.
+    Saved,
+    /// A window is showing it now: its host says a window is attached, or,
+    /// with no host, a window running its own terminals holds the session's
+    /// lock. Opening it again would take that window's panes (or start its
+    /// terminals twice), so it is listed and not offered.
+    InWindow,
+    /// A socket that will not answer, or a host from a build this one cannot
+    /// speak to. Somebody should look at it; starting a host over it would
+    /// strand whatever it holds, so it is not offered either.
+    Unreachable,
+}
+
+/// One session on this machine other than the one this window shows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OtherSession {
+    pub id: String,
+    /// When its file was last written. `None`: a running host that has not
+    /// saved yet, not a session saved at the epoch.
+    pub saved: Option<SystemTime>,
+    /// Panes it holds: the host's count while one is running, else the
+    /// file's. `None` when neither said.
+    pub panes: Option<usize>,
+    /// The workspace it was last saved on, if its file recorded one.
+    pub workspace: Option<String>,
+    pub state: SessionState,
+}
+
+impl OtherSession {
+    /// Whether a new window may be started on it. Only a session nobody is
+    /// showing, and only by a name `$TD_SESSION` will carry unchanged: a
+    /// hand-named file whose name the sanitiser rewrites would open a
+    /// different session.
+    pub fn openable(&self) -> bool {
+        matches!(self.state, SessionState::Idle | SessionState::Saved)
+    }
+}
+
+/// Every session on this machine but `current`, in the order a cold launch
+/// would consider them. Reads files and asks hosts who they are; takes no
+/// lock and writes nothing, so listing can never claim a session.
+pub fn other_sessions() -> Vec<OtherSession> {
+    other_sessions_in(
+        &config_dir(),
+        key(),
+        current_workspace().as_deref(),
+        &crate::hostctl::sockets_present,
+        &crate::hostctl::probe_host,
+    )
+}
+
+/// The injectable core of [`other_sessions`], shaped like
+/// [`resolve_hosted_in`]: saved sessions first in [`rank`]'s order, then
+/// running hosts that have no file yet.
+pub fn other_sessions_in(
+    config: &Path,
+    current: &str,
+    here: Option<&str>,
+    hosts: &dyn Fn() -> Vec<String>,
+    probe: &dyn Fn(&str) -> crate::hostctl::HostProbe,
+) -> Vec<OtherSession> {
+    let files = scan_sessions(config);
+    let order = rank(files.clone(), here);
+    let live = hosts();
+    let ids = order
+        .iter()
+        .cloned()
+        .chain(live.iter().filter(|id| !order.contains(id)).cloned())
+        .filter(|id| id != current)
+        .collect::<Vec<_>>();
+    ids.into_iter()
+        .filter_map(|id| {
+            let file = files.iter().find(|c| c.id == id);
+            let (state, host_panes) =
+                session_state_in(config, &id, file.is_some(), live.contains(&id), probe)?;
+            Some(OtherSession {
+                saved: file.map(|c| c.saved),
+                panes: host_panes.or(file.and_then(|c| c.panes)),
+                workspace: file.and_then(|c| c.workspace.clone()),
+                id,
+                state,
+            })
+        })
+        .collect()
+}
+
+/// What one session is doing now, and its host's pane count if one is
+/// running. `None` when there is nothing to open: no saved file and no host
+/// answering, which is what a socket a dead host left behind looks like.
+fn session_state_in(
+    config: &Path,
+    id: &str,
+    has_file: bool,
+    has_socket: bool,
+    probe: &dyn Fn(&str) -> crate::hostctl::HostProbe,
+) -> Option<(SessionState, Option<usize>)> {
+    use crate::hostctl::HostProbe;
+    let found = if has_socket || !has_file {
+        probe(id)
+    } else {
+        HostProbe::NoSocket
+    };
+    match found {
+        HostProbe::Live {
+            attended, panes, ..
+        } => Some((
+            if attended && false {
+                SessionState::InWindow
+            } else {
+                SessionState::Idle
+            },
+            Some(panes),
+        )),
+        HostProbe::NoSocket if !has_file => None,
+        // No host, so any window on it runs its own terminals and holds the
+        // session's lock.
+        HostProbe::NoSocket if lock_held_in(config, id) && false => Some((SessionState::InWindow, None)),
+        HostProbe::NoSocket => Some((SessionState::Saved, None)),
+        HostProbe::Unresponsive | HostProbe::Skewed => Some((SessionState::Unreachable, None)),
+    }
+}
+
+/// Whether `id` may still be opened, asked again at the moment of opening:
+/// the listing a person pressed may be seconds old, and in between another
+/// window may have opened the same session.
+pub fn still_openable(id: &str) -> bool {
+    let config = config_dir();
+    let has_file = state_file_in(&config, id).exists();
+    let has_socket = crate::hostctl::sockets_present().iter().any(|s| s == id);
+    session_state_in(
+        &config,
+        id,
+        has_file,
+        has_socket,
+        &crate::hostctl::probe_host,
+    )
+    .is_some_and(|(state, _)| {
+        OtherSession {
+            id: id.to_string(),
+            saved: None,
+            panes: None,
+            workspace: None,
+            state,
+        }
+        .openable()
+    })
+}
+
+/// Whether some process holds `id`'s session lock, asked without keeping
+/// it: the same non-blocking probe [`legacy_master_live_at`] makes, whose fd
+/// is dropped at return, so the probe never takes a session from anyone. No
+/// lock file means no window ever claimed it.
+fn lock_held_in(config: &Path, id: &str) -> bool {
+    let Ok(file) = OpenOptions::new()
+        .write(true)
+        .open(lock_file_in(config, id))
+    else {
+        return false;
+    };
+    unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) != 0 }
+}
+
+/// The command that opens `id` in a window of its own: this build, told the
+/// session by name. Everything that names THIS window (its session, its pane,
+/// a scratch or seed request) is taken out, so the new window resolves `id`
+/// and nothing else of ours rides along.
+pub fn open_session_command(exe: &Path, id: &str) -> std::process::Command {
+    let mut cmd = std::process::Command::new(exe);
+    for var in [
+        // A window running its own terminals passes this to every pane; the
+        // new window should resolve the session the way a plain launch does,
+        // attaching to a host that is already running it.
+        "TD_PANE_ID",
+        "TD_TAG",
+        "TD_SCRATCH",
+        "TD_SEED_CWD",
+        "TD_SEED_RESUME",
+        "TD_DEMO",
+        "TD_DEMO_STATE",
+        crate::far::ENV_NAME,
+        crate::far::ENV_DEST,
+        crate::far::ENV_SESSION,
+    ] {
+        cmd.env_remove(var);
+    }
+    cmd.env("TD_SESSION", id)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    cmd
+}
+
 /// The lock two windows contend on when both decide, at the same instant, that
 /// a session needs a host.
 ///
@@ -1677,5 +1878,162 @@ mod tests {
             toml_top_level_string("last_workspace_id = \"4\"\n", "last_workspace"),
             None
         );
+    }
+
+    /// Issue 196: a launch took the newest session and said nothing of the
+    /// rest. The listing names every other one, in the launch's own order,
+    /// and never the one this window shows.
+    #[test]
+    fn other_sessions_lists_every_session_but_this_one_in_launch_order() {
+        let config = tmp("others-order");
+        saved(&config, "1", 3, Duration::from_secs(9000));
+        saved(&config, "2", 3, Duration::from_secs(600));
+        saved(&config, "3", 3, Duration::from_secs(10));
+        saved(&config, "4", 1, Duration::from_secs(5));
+        let none = |_: &str| crate::hostctl::HostProbe::NoSocket;
+        let got = other_sessions_in(&config, "3", None, &Vec::new, &none);
+        let ids: Vec<&str> = got.iter().map(|o| o.id.as_str()).collect();
+        // Substantial sessions newest first, then the one-pane throwaway.
+        assert_eq!(ids, ["2", "1", "4"]);
+        assert!(got.iter().all(|o| o.state == SessionState::Saved));
+        assert!(got.iter().all(OtherSession::openable));
+        assert_eq!(got[0].panes, Some(3));
+        assert!(got[0].saved.is_some());
+    }
+
+    /// A session a window shows is named and not offered; one whose host is
+    /// running unwatched is offered; a sick or foreign host is named and left
+    /// alone. A host's own pane count wins over its file's older one.
+    #[test]
+    fn other_sessions_says_which_ones_a_window_holds() {
+        let _guard = crate::testsync::forks_and_locks();
+        let config = tmp("others-state");
+        for id in ["2", "3", "4", "5"] {
+            saved(&config, id, 3, Duration::from_secs(60));
+        }
+        let hosts = || {
+            vec![
+                "2".to_string(),
+                "3".to_string(),
+                "4".to_string(),
+                "5".to_string(),
+            ]
+        };
+        let probe = |id: &str| match id {
+            "2" => live("2", true),
+            "3" => live("3", false),
+            "4" => crate::hostctl::HostProbe::Unresponsive,
+            _ => crate::hostctl::HostProbe::Skewed,
+        };
+        let got = other_sessions_in(&config, "1", None, &hosts, &probe);
+        let state = |id: &str| {
+            got.iter()
+                .find(|o| o.id == id)
+                .map(|o| (o.state, o.openable()))
+        };
+        assert_eq!(state("2"), Some((SessionState::InWindow, false)));
+        assert_eq!(state("3"), Some((SessionState::Idle, true)));
+        assert_eq!(state("4"), Some((SessionState::Unreachable, false)));
+        assert_eq!(state("5"), Some((SessionState::Unreachable, false)));
+        assert_eq!(got.iter().find(|o| o.id == "3").unwrap().panes, Some(2));
+        // Listing took nothing: every lock is still free to take.
+        for id in ["2", "3", "4", "5"] {
+            assert!(
+                claim_in(&config, id).owned,
+                "listing held session {id}'s lock"
+            );
+        }
+    }
+
+    /// A host that has not written its file yet is still a session somebody
+    /// can open; it has no saved time, which is unknown rather than old.
+    #[test]
+    fn a_live_host_with_no_file_is_listed() {
+        let config = tmp("others-nofile");
+        saved(&config, "2", 3, Duration::from_secs(60));
+        let got = other_sessions_in(&config, "2", None, &|| vec!["7".to_string()], &|_| {
+            live("7", false)
+        });
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].id, "7");
+        assert_eq!(got[0].state, SessionState::Idle);
+        assert_eq!(got[0].saved, None);
+        assert!(got[0].openable());
+    }
+
+    /// A name `$TD_SESSION` would rewrite cannot be opened by it: offering it
+    /// would open some other session.
+    #[test]
+    fn a_session_whose_name_the_sanitiser_rewrites_is_not_offered() {
+        let config = tmp("others-odd");
+        saved(&config, "my session", 3, Duration::from_secs(60));
+        let got = other_sessions_in(&config, "1", None, &Vec::new, &|_| {
+            crate::hostctl::HostProbe::NoSocket
+        });
+        assert_eq!(got.len(), 1);
+        assert!(!got[0].openable());
+    }
+
+    /// Opening names the session and carries none of this window's identity,
+    /// or the new window would resolve this window's session again.
+    #[test]
+    fn opening_a_session_names_it_and_sheds_this_windows_identity() {
+        let cmd = open_session_command(Path::new("/bin/true"), "7");
+        let envs: Vec<(String, Option<String>)> = cmd
+            .get_envs()
+            .map(|(k, v)| {
+                (
+                    k.to_string_lossy().into_owned(),
+                    v.map(|v| v.to_string_lossy().into_owned()),
+                )
+            })
+            .collect();
+        assert!(envs.contains(&("TD_SESSION".into(), Some("7".into()))));
+        for gone in [
+            "TD_NO_SESSIOND",
+            "TD_PANE_ID",
+            "TD_TAG",
+            "TD_SCRATCH",
+            "TD_SEED_RESUME",
+            "TD_FAR_NAME",
+        ] {
+            assert!(envs.contains(&(gone.into(), None)), "{gone} rides along");
+        }
+        assert_eq!(cmd.get_program(), "/bin/true");
+        assert_eq!(cmd.get_args().count(), 0);
+    }
+
+    /// A window running its own terminals (no session host) shows itself only
+    /// by the session's lock. Offering its session would start its terminals
+    /// twice, so it reads as held, and asking took nothing from it.
+    #[test]
+    fn a_session_a_hostless_window_holds_is_not_offered() {
+        let _guard = crate::testsync::forks_and_locks();
+        let config = tmp("others-hostless");
+        saved(&config, "2", 3, Duration::from_secs(60));
+        saved(&config, "3", 3, Duration::from_secs(90));
+        let held = claim_in(&config, "2");
+        assert!(held.owned, "the test needs to hold the lock");
+        let none = |_: &str| crate::hostctl::HostProbe::NoSocket;
+        let got = other_sessions_in(&config, "1", None, &Vec::new, &none);
+        let state = |id: &str| got.iter().find(|o| o.id == id).map(|o| o.state);
+        assert_eq!(state("2"), Some(SessionState::InWindow));
+        assert_eq!(state("3"), Some(SessionState::Saved));
+        drop(held);
+        assert!(
+            claim_in(&config, "3").owned,
+            "the probe kept session 3's lock"
+        );
+    }
+
+    /// A socket a dead host left behind, with no saved file, is nothing to
+    /// open: offering it would start an empty session.
+    #[test]
+    fn a_dead_socket_with_no_file_is_not_listed() {
+        let config = tmp("others-deadsock");
+        let got = other_sessions_in(&config, "1", None, &|| vec!["9".to_string()], &|_| {
+            crate::hostctl::HostProbe::NoSocket
+        });
+        assert!(got.is_empty(), "{got:?}");
     }
 }

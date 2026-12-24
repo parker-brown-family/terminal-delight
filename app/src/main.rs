@@ -87,6 +87,7 @@ mod hold;
 mod host;
 mod hostctl;
 mod hostproto;
+mod hostrestart;
 mod hud;
 mod inbox;
 mod inbox_view;
@@ -3481,6 +3482,117 @@ fn save_watch_step(unsaved: usize, strikes: u32) -> (SaveWatch, u32) {
     }
 }
 
+/// How many save-watch ticks a slow save waits for the session file to agree
+/// before the log says it was given up. About a minute and a half at
+/// [`SAVE_WATCH_SECS`]; the save watch goes on saving and warning after that.
+const SLOW_SAVE_TICKS: u32 = 3;
+
+/// A save the session host did not answer in time, kept until the session
+/// file says what became of it (issue 1579).
+///
+/// Not sent again on the spot. A timeout means the request went out and the
+/// answer was late: the host answers a connection's requests in order
+/// (`host::control_loop`), so it already has this layout queued and writes it
+/// when it gets there. Sending it again would queue the same layout twice
+/// and hold the window another exchange budget, in the very minute the host
+/// is too busy to answer. The retry, when one is needed, is the save watch's:
+/// it compares the file with the window every tick and saves again while they
+/// disagree. This records the episode so the log can say once how it ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct SlowSave {
+    /// When the first unanswered save was asked for.
+    asked: std::time::SystemTime,
+    /// Saves asked for since then, that one included.
+    saves: u32,
+    /// Save-watch ticks on which the file has disagreed since.
+    ticks: u32,
+}
+
+/// Whether a failed exchange was the host being slow rather than saying no or
+/// being gone: the answer did not come within the budget. A socket read
+/// timeout on Linux is EAGAIN (`os error 11`), which std calls `WouldBlock`.
+fn host_was_slow(err: &std::io::Error) -> bool {
+    matches!(
+        err.kind(),
+        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+    )
+}
+
+/// The slow-save episode after one save is asked for: a save during an episode
+/// counts toward it, and a slow answer outside one starts one.
+fn slow_save_asked(
+    slow: Option<SlowSave>,
+    was_slow: bool,
+    now: std::time::SystemTime,
+) -> Option<SlowSave> {
+    match slow {
+        Some(s) => Some(SlowSave {
+            saves: s.saves.saturating_add(1),
+            ..s
+        }),
+        None if was_slow => Some(SlowSave {
+            asked: now,
+            saves: 1,
+            ticks: 0,
+        }),
+        None => None,
+    }
+}
+
+/// The line for a save the host answered with an error. Said at once: unlike a
+/// slow answer, nothing more is coming.
+fn save_refused_line(err: &std::io::Error, now: std::time::SystemTime) -> String {
+    format!(
+        "terminal-delight: {} the session host would not save: {err}",
+        diag::log_time(now)
+    )
+}
+
+/// What one save-watch tick makes of a slow save: the episode carried on, or
+/// ended with the one line the log gets for it.
+///
+/// `unsaved` is how many of this window's panes the session file misses or
+/// misfiles; `blocked` is why this window will not save at all, if it will not.
+fn slow_save_tick(
+    slow: SlowSave,
+    unsaved: usize,
+    blocked: Option<&str>,
+    now: std::time::SystemTime,
+) -> Result<SlowSave, String> {
+    let at = diag::log_time(now);
+    let asked = diag::log_time(slow.asked);
+    let saves = format!(
+        "{} save{}",
+        slow.saves,
+        if slow.saves == 1 { "" } else { "s" }
+    );
+    if unsaved == 0 {
+        return Err(format!(
+            "terminal-delight: {at} slow save went through: the session host did not answer \
+             a save asked at {asked} in time, and the session file now holds every pane \
+             where this window has it, after {saves} in all"
+        ));
+    }
+    if let Some(reason) = blocked {
+        return Err(format!(
+            "terminal-delight: {at} slow save given up: the session host did not answer \
+             a save asked at {asked} in time, and {reason}; the session file misses \
+             {unsaved} pane{} after {saves}",
+            if unsaved == 1 { "" } else { "s" }
+        ));
+    }
+    let ticks = slow.ticks.saturating_add(1);
+    if ticks >= SLOW_SAVE_TICKS {
+        return Err(format!(
+            "terminal-delight: {at} slow save given up: the session host did not answer \
+             a save asked at {asked} in time, and the session file still misses {unsaved} \
+             pane{} after {saves} and {ticks} checks; the save watch keeps saving",
+            if unsaved == 1 { "" } else { "s" }
+        ));
+    }
+    Ok(SlowSave { ticks, ..slow })
+}
+
 fn is_catastrophic_shrink(
     old_leaves: usize,
     old_tabs: usize,
@@ -4933,6 +5045,11 @@ struct Workspace {
     /// The Threshing Floor's lines: which seat may reach which. Changed only by a
     /// person, in the Threshing Floor or by a Yes on the rail.
     chart: threshing_floor::Chart,
+    /// Which lines have lost their far pane, and when this window first saw it
+    /// (#1503), so an agent is told on its next few answers, not when it next
+    /// reaches for the worker. Never saved: a restart reads every lost line as
+    /// old.
+    floor_lost: threshing_floor::LostLines,
     floor_orgs: threshing_floor::Orgs,
     floor_org: Option<threshing_floor::OrgId>,
     floor_org_edit: Option<(Option<threshing_floor::OrgId>, EditBuffer)>,
@@ -5639,6 +5756,9 @@ struct Workspace {
     /// resurrect them via the 🪦 dead-agents tool). Cleared by any real user
     /// save (which supersedes the staleness with intent).
     degraded: std::cell::Cell<bool>,
+    /// A save the session host has not answered in time, until the session
+    /// file says what became of it (`SlowSave`, issue 1579).
+    slow_save: std::cell::Cell<Option<SlowSave>>,
 }
 
 fn make_pane(window: &mut Window, cx: &mut Context<Workspace>) -> Entity<TerminalView> {
@@ -6648,9 +6768,15 @@ fn make_pane_host_spawned(
     window: &mut Window,
     cx: &mut Context<Workspace>,
 ) -> std::io::Result<Entity<TerminalView>> {
-    let (info, started) =
-        ctx.link
-            .spawn_pane(restore.cwd.clone(), restore.resume.clone(), born_geom())?;
+    // This window's desktop goes with the request: the host may have started
+    // before this desktop existed, or under another one (issue 1043).
+    let desktop = hostproto::desktop_environment(|key| std::env::var(key).ok());
+    let (info, started) = ctx.link.spawn_pane(
+        restore.cwd.clone(),
+        restore.resume.clone(),
+        born_geom(),
+        desktop,
+    )?;
     if started == hostctl::Started::Already {
         eprintln!(
             "terminal-delight: pane {} is already running that agent; showing it \
@@ -7036,6 +7162,7 @@ impl Workspace {
             osd_groups: Vec::new(),
             mcp: saved.mcp.clone().unwrap_or_default(),
             chart: threshing_floor::Chart::from_saved(saved.lines.clone(), saved.org_lines.clone()),
+            floor_lost: threshing_floor::LostLines::default(),
             floor_orgs: threshing_floor::Orgs::default(),
             floor_org: None,
             floor_org_edit: None,
@@ -7319,6 +7446,7 @@ impl Workspace {
             next_ghost_id: 0,
             permit_shrink: std::cell::Cell::new(false),
             degraded: std::cell::Cell::new(false),
+            slow_save: std::cell::Cell::new(None),
         };
         // The collectors' cached JSON, off disk, before the first frame. Small
         // files that are already written; the numbers in them may be old, which
@@ -7403,6 +7531,9 @@ impl Workspace {
                 tab.root.leaves(&mut leaves);
                 seats.extend(leaves.into_iter().filter_map(|p| p.read(cx).seat));
             }
+            // Every line already lost as the window opens is old news.
+            let held = seats.iter().copied().collect();
+            ws.floor_lost = threshing_floor::LostLines::at_start(&ws.chart, &held);
             seats.extend(ws.chart.saved().iter().flat_map(|l| [l.from, l.to]));
             ws.floor_orgs = threshing_floor::Orgs::restore(saved.floor_orgs.clone(), &seats);
             ws.floor_org = saved
@@ -8075,6 +8206,16 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let why = self.save_blocked();
+        // Before this tick's own save, so a resave counts toward the episode.
+        if let Some(slow) = self.slow_save.get() {
+            match slow_save_tick(slow, unsaved.len(), why, std::time::SystemTime::now()) {
+                Ok(next) => self.slow_save.set(Some(next)),
+                Err(line) => {
+                    eprintln!("{line}");
+                    self.slow_save.set(None);
+                }
+            }
+        }
         match step {
             SaveWatch::Fine => {}
             SaveWatch::Resave => {
@@ -9610,27 +9751,35 @@ impl Workspace {
             // turns overwriting each other. Measured before it was believed: a
             // window and a host both writing left the window's tab rename gone
             // thirty seconds later.
-            Some(ctx) => match ctx.link.save(LAYOUT_SCHEMA, body, allow_shrink) {
-                Ok(hostproto::Persisted::RefusedShrink {
-                    had_leaves,
-                    had_tabs,
-                    offered_leaves,
-                    offered_tabs,
-                }) => {
-                    // Said out loud in the same words the local guard uses,
-                    // because it means the same thing: what you just did to
-                    // this session did not stick.
-                    eprintln!(
-                        "terminal-delight: REFUSED a session shrink \
+            Some(ctx) => {
+                let answer = ctx.link.save(LAYOUT_SCHEMA, body, allow_shrink);
+                let now = std::time::SystemTime::now();
+                let was_slow = answer.as_ref().is_err_and(host_was_slow);
+                self.slow_save
+                    .set(slow_save_asked(self.slow_save.get(), was_slow, now));
+                match answer {
+                    Ok(hostproto::Persisted::RefusedShrink {
+                        had_leaves,
+                        had_tabs,
+                        offered_leaves,
+                        offered_tabs,
+                    }) => {
+                        // Said out loud in the same words the local guard uses,
+                        // because it means the same thing: what you just did to
+                        // this session did not stick.
+                        eprintln!(
+                            "terminal-delight: REFUSED a session shrink \
                          ({had_leaves}->{offered_leaves} panes, {had_tabs}->{offered_tabs} tabs) \
                          — the session host kept what was on disk"
-                    );
+                        );
+                    }
+                    Ok(hostproto::Persisted::Written { .. }) => {}
+                    // Slow, not refused: the host has the layout queued, and the
+                    // save watch says once what became of it (`slow_save_tick`).
+                    Err(_) if was_slow => {}
+                    Err(err) => eprintln!("{}", save_refused_line(&err, now)),
                 }
-                Ok(hostproto::Persisted::Written { .. }) => {}
-                Err(err) => {
-                    eprintln!("terminal-delight: the session host would not save: {err}");
-                }
-            },
+            }
             None => {
                 persist_primary_state(&body, self.pane_count(), self.tabs.len(), allow_shrink);
             }
@@ -9704,6 +9853,24 @@ impl Workspace {
 
     fn mcp_snapshot(&self, cx: &App) -> Vec<mcp::PaneInfo> {
         self.mcp_panes(cx, true, false)
+    }
+
+    /// The seats the window's panes hold now, every tab included.
+    fn held_seats(&self, cx: &App) -> std::collections::BTreeSet<threshing_floor::SeatId> {
+        let mut leaves = vec![];
+        for tab in &self.tabs {
+            tab.root.leaves(&mut leaves);
+        }
+        leaves.into_iter().filter_map(|p| p.read(cx).seat).collect()
+    }
+
+    /// The window's record of lost lines (#1503), brought up to the chart and
+    /// panes as they are now, for one MCP request.
+    pub(crate) fn floor_lost_lines(&mut self, cx: &App) -> threshing_floor::LostLines {
+        let held = self.held_seats(cx);
+        self.floor_lost
+            .refresh(&self.chart, &held, prompt::now_ms());
+        self.floor_lost.clone()
     }
 
     fn mcp_panes(&self, cx: &App, runtime: bool, filter_facts: bool) -> Vec<mcp::PaneInfo> {
@@ -11967,8 +12134,10 @@ impl Workspace {
         // slot reads the same gauge and a second set of thresholds beside this
         // one is how two surfaces start disagreeing about what 87% looks like.
         let track = th.text.alpha(0.10);
-        let meter = |frac: f32, col: gpui::Hsla, h: f32| {
-            sk.meter(Some(frac), col, track, th.faint.alpha(0.70), h)
+        // `None` is no reading: the skin draws it as an unknown rail with a
+        // dash, never as an empty bar.
+        let meter = |frac: Option<f32>, col: gpui::Hsla, h: f32| {
+            sk.meter(frac, col, track, th.faint.alpha(0.70), h)
         };
 
         // ---- one chip per subscription --------------------------------------
@@ -11979,7 +12148,8 @@ impl Workspace {
             let txt = th.text;
             let dot = r
                 .worst_limit()
-                .map(|l| pressure(l.percent))
+                .and_then(|l| l.percent)
+                .map(pressure)
                 .unwrap_or(th.text.alpha(0.35));
             chips = chips.child(
                 div()
@@ -12066,24 +12236,24 @@ impl Workspace {
                 .limits
                 .iter()
                 .find(|l| l.label.contains("7-day") || l.label == "Weekly");
-            let pace_info = pace_limit.and_then(|l| usage::pace(l, now)).map(|p| {
-                // How much room is left to adjust: whichever constraint binds
-                // tighter, time or tokens. Far from the reset AND plenty of
-                // plan left, both slack — wide. Close to either, narrow. Not
-                // an average: being flush with tokens doesn't buy back a
-                // clock that's nearly out, and the reverse.
-                let margin = (1.0 - p.elapsed)
-                    .min(1.0 - pace_limit.unwrap().percent)
-                    .clamp(0.0, 1.0);
-                // Parker, 2026-10-14: blue running cool (banked), green
-                // running optimal (within ~15 points), red running hot.
-                // A dedicated banding for the bar/flame's colour — coarser
-                // than PaceVerdict's own four-way text (which a reader sees
-                // written out and can afford more nuance in); the bar is read
-                // at a glance and three colours is the whole point of it.
-                let band = pace_band(p.delta);
-                (p, margin, band)
-            });
+            let pace_info = pace_limit
+                .and_then(|l| Some((usage::pace(l, now)?, l.percent?)))
+                .map(|(p, spent)| {
+                    // How much room is left to adjust: whichever constraint binds
+                    // tighter, time or tokens. Far from the reset AND plenty of
+                    // plan left, both slack — wide. Close to either, narrow. Not
+                    // an average: being flush with tokens doesn't buy back a
+                    // clock that's nearly out, and the reverse.
+                    let margin = (1.0 - p.elapsed).min(1.0 - spent).clamp(0.0, 1.0);
+                    // Parker, 2026-10-14: blue running cool (banked), green
+                    // running optimal (within ~15 points), red running hot.
+                    // A dedicated banding for the bar/flame's colour — coarser
+                    // than PaceVerdict's own four-way text (which a reader sees
+                    // written out and can afford more nuance in); the bar is read
+                    // at a glance and three colours is the whole point of it.
+                    let band = pace_band(p.delta);
+                    (p, margin, band)
+                });
 
             // The flame glyph, drawn once and parameterised by size and
             // colour — a shared helper rather than inlined at its one call
@@ -12208,7 +12378,9 @@ impl Workspace {
 
             let mut list = div().flex().flex_col().gap_1p5();
             for l in &rec.limits {
-                let col = pressure(l.percent);
+                // A window with no number is drawn in the muted text colour
+                // with a dash, and its rail is the meter's unknown rail.
+                let col = l.percent.map(pressure).unwrap_or(th.text.alpha(0.35));
                 // Said once, in the card above, when it is the same clock.
                 let resets = usage::until_in(&l.resets_at, now, self.lang)
                     .filter(|t| Some(t) != headline_t.as_ref())
@@ -12231,7 +12403,11 @@ impl Workspace {
                                     div()
                                         .font_weight(gpui::FontWeight::EXTRA_BOLD)
                                         .text_color(col)
-                                        .child(format!("{:.0}%", l.percent * 100.)),
+                                        .child(
+                                            l.percent
+                                                .map(|p| format!("{:.0}%", p * 100.))
+                                                .unwrap_or_else(|| "\u{2014}".to_string()),
+                                        ),
                                 )
                                 .child(div().flex_1().min_w(px(0.)))
                                 .child(
@@ -12312,13 +12488,27 @@ impl Workspace {
 
         // ---- prepaid credit, for the subscriptions that drain instead of reset
         if let Some(b) = &rec.balance {
-            let frac = if b.funded > 0. {
-                (b.remaining / b.funded).clamp(0., 1.) as f32
-            } else {
-                0.
+            // The share left needs both what is left and what was funded. With
+            // either missing, or nothing funded, there is no share to draw: the
+            // meter shows its unknown rail, never an empty, drained one.
+            let frac = match (b.remaining, b.funded) {
+                (Some(r), Some(f)) if f > 0. => Some((r / f).clamp(0., 1.) as f32),
+                _ => None,
             };
             // the gauge DRAINS, so the pressure ramp reads the spent share
-            let col = pressure(1. - frac);
+            let col = frac.map(|f| pressure(1. - f)).unwrap_or(th.text.alpha(0.6));
+            let money = |v: Option<f64>| {
+                v.map(|v| format!("{v:.2}"))
+                    .unwrap_or_else(|| "\u{2014}".to_string())
+            };
+            // The spent-of-funded line is said only when one of its figures
+            // was sent; the one that was not reads as a dash.
+            let spent_of_funded = (b.spent.is_some() || b.funded.is_some()).then(|| {
+                lang::fill(
+                    ui.use_spent_of_funded,
+                    &[("spent", &money(b.spent)), ("funded", &money(b.funded))],
+                )
+            });
             body = body.child(
                 div()
                     .flex()
@@ -12335,7 +12525,7 @@ impl Workspace {
                                     .font_weight(gpui::FontWeight::EXTRA_BOLD)
                                     .text_size(sk.text_px(16.))
                                     .text_color(col)
-                                    .child(format!("{} {:.2}", b.currency, b.remaining)),
+                                    .child(format!("{} {}", b.currency, money(b.remaining))),
                             )
                             .child(
                                 div()
@@ -12348,18 +12538,14 @@ impl Workspace {
                                     }),
                             )
                             .child(div().flex_1().min_w(px(0.)))
-                            .child(
-                                div()
-                                    .text_size(sk.text_px(9.))
-                                    .text_color(th.text.alpha(0.5))
-                                    .child(lang::fill(
-                                        ui.use_spent_of_funded,
-                                        &[
-                                            ("spent", &format!("{:.2}", b.spent)),
-                                            ("funded", &format!("{:.2}", b.funded)),
-                                        ],
-                                    )),
-                            ),
+                            .when_some(spent_of_funded, |d, line| {
+                                d.child(
+                                    div()
+                                        .text_size(sk.text_px(9.))
+                                        .text_color(th.text.alpha(0.5))
+                                        .child(line),
+                                )
+                            }),
                     )
                     .child(meter(frac, col, 6.)),
             );
@@ -12470,7 +12656,12 @@ impl Workspace {
                                 .text_color(th.text.alpha(if is_today { 0.9 } else { 0.5 }))
                                 .child(usage::weekday_in(&d.date, self.lang)),
                         )
-                        .child(div().flex_1().min_w(px(0.)).child(meter(frac, col, 5.)))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w(px(0.))
+                                .child(meter(Some(frac), col, 5.)),
+                        )
                         .child(
                             div()
                                 .w(px(58.))
@@ -12518,7 +12709,7 @@ impl Workspace {
                                 .child(m.model.clone()),
                         )
                         .child(div().flex_1().min_w(px(0.)).child(meter(
-                            frac,
+                            Some(frac),
                             th.complement.alpha(0.75),
                             5.,
                         )))
@@ -17718,6 +17909,7 @@ impl Workspace {
             reach: lp.reach,
             cwd: project.path.clone(),
             opener: None,
+            fork: None,
         };
         // The briefing is per SESSION, not per pane: it tells the agent to
         // compute its own drop directory from `$TD_PANE_ID`, which the host
@@ -20829,6 +21021,7 @@ impl Workspace {
                     .map(|p| p.path.clone())
                     .unwrap_or_else(|| std::path::PathBuf::from("~")),
                 opener: None,
+                fork: None,
             };
             let briefing = recipe
                 .takes_briefing()
@@ -28353,20 +28546,24 @@ impl Workspace {
             // named by its model (Parker: "it's the fable sub-element that makes
             // me happy"). Its clock shows only when it resets at a different
             // time from the week. A muted record has no extras: its limits are
-            // not readings.
-            let extras: Vec<(String, f32, Option<String>)> = if row.week.is_unknown() {
-                Vec::new()
-            } else {
-                rec.limits
-                    .iter()
-                    .filter(|l| l.label != row.week_label && l.label != row.session_label)
-                    .map(|l| {
-                        let clock = usage::until_in(&l.resets_at, now, self.lang)
-                            .filter(|t| Some(t) != week_clock.as_ref());
-                        (slot::model_of(&l.label), l.percent, clock)
-                    })
-                    .collect()
-            };
+            // not readings. A muted record, or one with no week at all, reads
+            // an unknown week with no label; a week the collector named but
+            // sent no number for keeps its label, and its record's model
+            // limits are still readings.
+            let extras: Vec<(String, Option<f32>, Option<String>)> =
+                if row.week.is_unknown() && row.week_label.is_empty() {
+                    Vec::new()
+                } else {
+                    rec.limits
+                        .iter()
+                        .filter(|l| l.label != row.week_label && l.label != row.session_label)
+                        .map(|l| {
+                            let clock = usage::until_in(&l.resets_at, now, self.lang)
+                                .filter(|t| Some(t) != week_clock.as_ref());
+                            (slot::model_of(&l.label), l.percent, clock)
+                        })
+                        .collect()
+                };
 
             // The mark is a shorthand for the vendor's own words, never a
             // replacement for them, so the hover spells out each window's
@@ -28495,7 +28692,6 @@ impl Workspace {
                         }),
                 );
             for (name, frac, t) in &extras {
-                let col = pressure(*frac).alpha(slot::intensity(*frac) * dim);
                 lines = lines.child(
                     div()
                         .flex()
@@ -28514,8 +28710,14 @@ impl Workspace {
                                 .text_color(text.alpha(0.55))
                                 .child(name.clone()),
                         )
-                        .child(
-                            div()
+                        // A model limit with no number is hatched like any
+                        // other window with no reading, never an empty bar.
+                        .child(match *frac {
+                            None => div()
+                                .flex_1()
+                                .min_w(px(0.))
+                                .child(hatch(2.0 * SLOT_RAIL_GROWTH * s)),
+                            Some(frac) => div()
                                 .flex_1()
                                 .min_w(px(0.))
                                 .h(px(2.0 * SLOT_RAIL_GROWTH * s))
@@ -28525,15 +28727,15 @@ impl Workspace {
                                 .child(
                                     div()
                                         .h_full()
-                                        .w(gpui::relative(if *frac > 0.0 {
+                                        .w(gpui::relative(if frac > 0.0 {
                                             frac.max(0.02)
                                         } else {
                                             0.0
                                         }))
                                         .rounded(pill)
-                                        .bg(col),
+                                        .bg(pressure(frac).alpha(slot::intensity(frac) * dim)),
                                 ),
-                        )
+                        })
                         // A model limit that resets with the week has no clock of
                         // its own: the cell stays, blank, so the bars still line
                         // up. A dash here would say "reset unknown", which is
@@ -34447,12 +34649,12 @@ impl Render for Workspace {
                     limits: vec![
                         usage::Limit {
                             label: "Session (5-hour)".into(),
-                            percent: 0.41,
+                            percent: Some(0.41),
                             resets_at: String::new(),
                         },
                         usage::Limit {
                             label: "Weekly (7-day)".into(),
-                            percent: 0.88,
+                            percent: Some(0.88),
                             resets_at: String::new(),
                         },
                     ],
@@ -34508,9 +34710,9 @@ impl Render for Workspace {
                     ready: true,
                     has_prompt_stats: false,
                     balance: Some(usage::Balance {
-                        remaining: 6.40,
-                        funded: 20.0,
-                        spent: 13.60,
+                        remaining: Some(6.40),
+                        funded: Some(20.0),
+                        spent: Some(13.60),
                         currency: "USD".into(),
                         estimated: true,
                     }),
@@ -34523,7 +34725,7 @@ impl Render for Workspace {
             self.usage_pick = 0;
             self.launch_defaults_open = std::env::var("TD_USAGE_DEMO").as_deref() == Ok("choices");
             match std::env::var("TD_USAGE_DEMO").as_deref() {
-                Ok("zero") => self.usage_records[0].limits[0].percent = 0.,
+                Ok("zero") => self.usage_records[0].limits[0].percent = Some(0.),
                 Ok("unknown") => self.usage_pick = 1,
                 _ => {}
             }
@@ -50474,7 +50676,7 @@ mod tests {
             ready: true,
             limits: vec![usage::Limit {
                 label: "Weekly (7-day)".into(),
-                percent: 0.87,
+                percent: Some(0.87),
                 resets_at: String::new(),
             }],
             ..Default::default()
@@ -50483,7 +50685,7 @@ mod tests {
         // Read as remaining...
         assert_eq!(row.week.remaining(), Some(0.13));
         // ...and the record still says what it said.
-        assert_eq!(rec.limits[0].percent, 0.87);
+        assert_eq!(rec.limits[0].percent, Some(0.87));
         assert_eq!(row.week.spent(), Some(0.87));
     }
 
@@ -53065,6 +53267,156 @@ cwd = "/z"
         // Drift that one resave repairs never reaches the person.
         let (first, n) = save_watch_step(3, 0);
         assert_eq!((first, save_watch_step(0, n).0), (Resave, Fine));
+    }
+
+    /// What `save` does with one answer from the host, as far as the log and
+    /// the slow-save episode go: the same two calls, in the same order.
+    fn answer_a_save(
+        slow: &mut Option<SlowSave>,
+        log: &mut Vec<String>,
+        answer: Result<(), std::io::Error>,
+        now: std::time::SystemTime,
+    ) {
+        let was_slow = answer.as_ref().is_err_and(host_was_slow);
+        *slow = slow_save_asked(*slow, was_slow, now);
+        if let Err(err) = answer {
+            if !was_slow {
+                log.push(save_refused_line(&err, now));
+            }
+        }
+    }
+
+    /// A real timed-out read on a Unix socket, the way the window's link to
+    /// the host fails when the host is too busy to answer in time.
+    fn a_real_timeout() -> std::io::Error {
+        use std::io::BufRead;
+        let (window, _host) = std::os::unix::net::UnixStream::pair().expect("socket pair");
+        window
+            .set_read_timeout(Some(Duration::from_millis(20)))
+            .expect("timeout");
+        let mut line = String::new();
+        std::io::BufReader::new(window)
+            .read_line(&mut line)
+            .expect_err("nobody answered, so the read must time out")
+    }
+
+    #[test]
+    fn a_slow_save_is_logged_once_with_its_times_and_that_it_went_through() {
+        // Issue 1579: 153 lines of "the session host would not save:
+        // Resource temporarily unavailable (os error 11)" in one day, with no
+        // time and nothing to say whether the layout ever reached the file.
+        let timeout = a_real_timeout();
+        assert!(
+            host_was_slow(&timeout),
+            "the error the busy host produces ({timeout}) must read as slow, not as a refusal"
+        );
+        let asked = std::time::UNIX_EPOCH + Duration::from_secs(1_765_746_207);
+        let checked = asked + Duration::from_secs(23);
+        let (mut slow, mut log) = (None, vec![]);
+
+        // The host does not answer in time. Nothing is logged yet, and nothing
+        // is sent again: the host has this layout queued.
+        answer_a_save(&mut slow, &mut log, Err(timeout), asked);
+        assert!(log.is_empty(), "a slow answer is not an outcome: {log:?}");
+        assert_eq!(slow.map(|s| s.saves), Some(1), "one save, not resent");
+
+        // The next save-watch tick finds the file holding every pane.
+        match slow_save_tick(slow.unwrap(), 0, None, checked) {
+            Err(line) => log.push(line),
+            Ok(s) => panic!("the file agrees, so the episode must end: {s:?}"),
+        }
+        assert_eq!(log.len(), 1, "one line per episode: {log:?}");
+        let line = &log[0];
+        assert!(line.contains("slow save went through"), "{line}");
+        assert!(
+            line.starts_with(&format!("terminal-delight: {} ", diag::log_time(checked))),
+            "the line carries when it was written: {line}"
+        );
+        assert!(
+            line.contains(&format!("asked at {}", diag::log_time(asked))),
+            "and when the slow save was asked for: {line}"
+        );
+        assert!(line.contains("after 1 save in all"), "{line}");
+    }
+
+    #[test]
+    fn a_slow_save_the_file_never_agrees_with_is_given_up_once() {
+        let asked = std::time::UNIX_EPOCH + Duration::from_secs(1_765_746_207);
+        let tick = |n: u64| asked + Duration::from_secs(30 * n);
+        let (mut slow, mut log) = (None, vec![]);
+        answer_a_save(&mut slow, &mut log, Err(a_real_timeout()), asked);
+        // Each tick the file still misses two panes, and the save watch's
+        // resave is slow too.
+        for n in 1..=SLOW_SAVE_TICKS as u64 {
+            match slow_save_tick(slow.unwrap(), 2, None, tick(n)) {
+                Ok(next) => slow = Some(next),
+                Err(line) => {
+                    log.push(line);
+                    slow = None;
+                    break;
+                }
+            }
+            answer_a_save(&mut slow, &mut log, Err(a_real_timeout()), tick(n));
+        }
+        assert_eq!(log.len(), 1, "{log:?}");
+        assert!(slow.is_none(), "the episode is over once it is logged");
+        let line = &log[0];
+        assert!(line.contains("slow save given up"), "{line}");
+        assert!(
+            line.contains("misses 2 panes after 3 saves and 3 checks"),
+            "the line says what was retried: {line}"
+        );
+
+        // A window that has lost its host gives up at once, and says why.
+        let lost = slow_save_tick(
+            slow_save_asked(None, true, asked).unwrap(),
+            1,
+            Some("this window has lost its session host"),
+            tick(1),
+        );
+        let line = lost.expect_err("nothing more can land");
+        assert!(line.contains("slow save given up"), "{line}");
+        assert!(
+            line.contains("this window has lost its session host"),
+            "{line}"
+        );
+    }
+
+    #[test]
+    fn a_refused_save_is_logged_at_once_with_its_time() {
+        let now = std::time::UNIX_EPOCH + Duration::from_secs(1_765_746_207);
+        let (mut slow, mut log) = (None, vec![]);
+        let refused = std::io::Error::other("session host refused: schema 99");
+        answer_a_save(&mut slow, &mut log, Err(refused), now);
+        assert_eq!(slow, None, "a refusal is an answer, not a slow one");
+        assert_eq!(
+            log,
+            vec![format!(
+                "terminal-delight: {} the session host would not save: \
+                 session host refused: schema 99",
+                diag::log_time(now)
+            )]
+        );
+        // And a save that lands quietly ends nothing and starts nothing.
+        answer_a_save(&mut slow, &mut log, Ok(()), now);
+        assert_eq!((slow, log.len()), (None, 1));
+    }
+
+    #[test]
+    fn the_window_saves_and_watches_through_the_slow_save_episode() {
+        let save = live_fn("fn save(");
+        assert!(
+            save.contains("slow_save_asked(") && save.contains("save_refused_line("),
+            "save must record a slow answer and time a refusal"
+        );
+        assert!(
+            !save.contains("eprintln!(\"terminal-delight: the session host would not save"),
+            "the untimed line is back"
+        );
+        assert!(
+            live_fn("fn act_on_save_watch(").contains("slow_save_tick("),
+            "without the watch, a slow save's outcome is never logged"
+        );
     }
 
     #[test]

@@ -156,8 +156,22 @@ whole feature started with.
 {"verb":"spawn-pane","cwd":"/home/parker/Work","resume":"claude --resume 48be90b8","geom":{"cols":100,"rows":30,"cell_width":8,"cell_height":16}}
 ```
 
+```json request
+{"verb":"spawn-pane","cwd":"/home/parker/Work","resume":null,"geom":{"cols":100,"rows":30,"cell_width":8,"cell_height":16},"desktop":{"DISPLAY":":0","WAYLAND_DISPLAY":"wayland-1","XDG_RUNTIME_DIR":"/run/user/1000"}}
+```
+
 `cwd` may be absent, and a directory that does not exist is ignored rather than
 failing the pane.
+
+`desktop` is the asking window's own desktop connection, and it may be absent.
+A host outlives windows and can start before there is a desktop at all, so its
+own `DISPLAY` and `WAYLAND_DISPLAY` can be from a session long gone, or missing.
+The new terminal gets the window's values instead, and so does an agent the host
+types into it with `resume`. Only `DISPLAY`, `WAYLAND_DISPLAY`,
+`XDG_RUNTIME_DIR` and `XAUTHORITY` are taken; any other name is ignored. A
+variable the window did not send is left as the host has it, never cleared and
+never filled in. A window with no desktop leaves the field out, and a host older
+than the field ignores it.
 
 `resume` is the line that puts an agent back in a conversation. **The host types
 it, and the host will not type it twice.** Ask for a recipe this session is

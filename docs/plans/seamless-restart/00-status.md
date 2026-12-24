@@ -30,7 +30,7 @@ it does not hold.
 | I3 | Attach never invents a fact about a pane it has not measured | **yes** — #383, landed as #384 |
 | I4 | The host outlives the window's cgroup, scope and session | no — #372 |
 | I5 | A relaunch adopts a surviving host rather than starting beside it | no — #369 |
-| I6 | The host can be replaced without ending a terminal | **no, and nothing tracks it** — see 01-plan |
+| I6 | The host can be replaced without ending a terminal | no — #388; design and slices in `02-handover.md`, slice 1 of 5 in progress |
 | I7 | Host and client cannot silently pair on incompatible `gridwire.rs` | no — #387 |
 
 I6 is the one nobody had named, and it is load-bearing for the others: until it
@@ -81,6 +81,20 @@ fold into 4).
 
 Five client bounces on the live session, zero terminals lost. The window half of
 the split works.
+
+## I6, host handover (2026-12-21)
+
+Gates decided by the agent under Parker's 2026-12-14 hand-over of the gates;
+the decisions, the slices and the tests by name are in `02-handover.md`.
+
+- [x] grade — 8/10, unchanged
+- [x] design — `02-handover.md`, decisions D1–D9, decided by the agent
+- [x] second opinion — Codex `gpt-6.1-sol`, one round, 11 findings, all answered in `02-handover.md`
+- [ ] slice 1 — a terminal moves between readers over a unix socket (PR for #388)
+- [ ] slice 2 — host to host in one process, pause/commit/abort
+- [ ] slice 3 — the grid and parser state move
+- [ ] slice 4 — a real second process, the listening socket, window reconnect
+- [ ] slice 5 — the survival harness `host-handover` leg
 
 ## Honest post-hoc score
 

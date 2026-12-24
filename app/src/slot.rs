@@ -381,19 +381,25 @@ impl ProviderRow {
             let Some(l) = found else {
                 return (Reading::Unknown, String::new());
             };
+            // The window exists but the collector sent no number for it. It
+            // keeps its label, so the row still says which window it is, and
+            // its reading is no reading.
+            let Some(spent) = l.percent else {
+                return (Reading::Unknown, l.label.clone());
+            };
             let span = window_hours(&l.label);
             let reading = match (age_hours, span) {
                 // Older than the window it describes: the number was true and
                 // is no longer current.
                 (Some(age), Some(h)) if age > h => Reading::Stale {
-                    spent: l.percent,
+                    spent,
                     age: round_age(age),
                 },
-                (Some(_), _) => Reading::Fresh(l.percent),
+                (Some(_), _) => Reading::Fresh(spent),
                 // The record does not say when it was written. That is not
                 // "now"; it is one more thing nobody has measured.
                 (None, _) => Reading::Stale {
-                    spent: l.percent,
+                    spent,
                     age: "?".into(),
                 },
             };
@@ -770,7 +776,7 @@ mod tests {
                 .into_iter()
                 .map(|(label, percent)| crate::usage::Limit {
                     label: label.into(),
-                    percent,
+                    percent: Some(percent),
                     resets_at: String::new(),
                 })
                 .collect(),
@@ -809,6 +815,27 @@ mod tests {
         let row = ProviderRow::from_record(&r, Some(0.1));
         assert_eq!(row.session.spent(), Some(0.09));
         assert!(row.week.is_unknown());
+    }
+
+    /// Issue 799: a weekly window the collector named but sent no `percent`
+    /// for reads unknown, so its rail is hatched and its number is a dash. It
+    /// used to read as 0% spent, drawn as a full allowance.
+    #[test]
+    fn a_weekly_window_with_no_percent_reads_unknown_not_untouched() {
+        let rec = crate::usage::Record::from_json(&serde_json::json!({
+            "id": "test-nopct", "name": "No percent", "ready": true,
+            "limits": [{"label": "Weekly (7-day)"}],
+            "updatedAt": "2026-09-25T12:00:00Z"
+        }))
+        .expect("a record");
+        let row = ProviderRow::from_record(&rec, Some(0.1));
+        assert!(row.week.is_unknown(), "no number is no reading");
+        assert_eq!(row.week.spent(), None);
+        assert_eq!(row.week.remaining(), None, "not 100% left");
+        assert_eq!(
+            row.week_label, "Weekly (7-day)",
+            "the window is still named"
+        );
     }
 
     #[test]

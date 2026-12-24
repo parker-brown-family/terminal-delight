@@ -435,10 +435,31 @@ worker is ready, by these rules (`app/src/prompt.rs`):
   between: a streaming agent's screen can look at rest between two chunks. A
   working worker is waited for, up to ten minutes; a resting or asleep one is woken first, without taking the person's
   focus. A pane showing a permission prompt, a question, a dialog, an error, or a
-  screen nobody can read is never typed into. A
+  screen nobody can read is never typed into. Claude Code puts its empty input box
+  away while it asks anything, so a question's words above that box are the
+  agent's own prose and do not count as a question. Behind another sender's
+  prompt, the ten minutes stand still while the worker takes that prompt's turn,
+  however long it runs; while the prompt ahead is itself still waiting for rest,
+  they run. A
   worker woken from sleep is a new process holding its old conversation, and its
   prompt says so under the header: background shells, permissions granted for
   that session only, and running loops are gone (`prompt::WOKEN_NOTE`).
+- **Or at once, as a steer.** With `steer: true` the words are typed into a
+  worker that is working as well as one at rest, and it takes them at its next
+  tool call, the way its person steers a busy agent (Claude Code writes them as
+  a `queued_command` attachment). Only the waiting for the turn to end is
+  skipped: every other rule here holds. A steer goes beside the sender's own
+  open prompt to that worker, usually the turn it steers, and does not wait
+  behind the worker's queue while a turn is running; once the worker rests it
+  takes its place in the queue, so it never starts a turn while the reply of
+  the prompt ahead is still being read. One untyped steer per sender and worker. A line
+  under the header tells the worker it came mid-turn (`prompt::STEER_NOTE`).
+  It is typed only while the worker's screen proves a running turn: its input
+  box is up, `esc to interrupt` or the live spinner is where the program draws
+  it, and nothing is asking the person (`hud::turn_is_running`). An old or quoted
+  status row is not proof, and on an unclear screen the steer waits.
+  Agents on another machine do not take it. Parker, 2026-11-19: "coordinator
+  can prompt while a worker is working" (#1515).
 - **Never over a person.** A pane its person typed in during the last minute,
   and one showing a picker the workbench's dial raised, waits. The clocks are
   slow on purpose: the work runs while its person is away.
@@ -460,7 +481,9 @@ worker is ready, by these rules (`app/src/prompt.rs`):
   `[Threshing Floor prompt <id>, from …]`.
 - **One at a time.** One prompt in flight from a sender to a worker
   (`prompt_busy`), and a worker's prompts from several senders go in send order,
-  each after the last has ended.
+  each after the last has ended. A steer is the exception above, and even it
+  never shares the worker's prompt: nothing is pasted while another prompt to
+  that worker sits pasted and not yet entered.
 - **A retry is safe.** `key` names a prompt: the same key from the same pane
   returns the first prompt instead of typing another.
 - **The pane's own write.** The bytes go through `TerminalView::type_prompt`, row
@@ -496,6 +519,15 @@ line is, how to answer a prompt (one clear final message, because that is what
 goes back), and how to hand work out (a work order with how it will be judged
 done, prompt again when a reply falls short, and stop and tell the person after
 two or three tries).
+
+A line stays drawn when the pane at its far end closes, and then reaches nothing.
+`floor_position` lists such lines under `lines_lost` *(0.5.6 dev)*: the seat, the
+rung, and `noticed_ms`, when the window first saw the loss, or `null` if the pane
+had gone before the window started. When a line is lost while the window runs, the
+next three answers to the agent it runs from, whatever the tool, also carry a
+one-line note and `lines_lost_lately`. No other agent is told. A pane its person
+put off-limits is not listed here: it is still in the window, and off-limits
+hides it.
 
 **What it does not stop.** An agent with a shell runs as you. It can edit TD's
 state file, or put keystrokes into the window through the compositor. This is the
@@ -621,13 +653,13 @@ are a separate feature; `ctl doc note` does not write sticky notes.
 | `declare_deliverable` | `pid?`, `label?` (48 characters; defaults to the target's file name), `href` (absolute path or full URL), `clear?` | Names the one artifact this turn produced, as a click on the pane's attention-rail row and in its handed-over list. Relative paths, `javascript:` and `data:` are refused. Requires Writes. |
 | `present_surface` | `pid`, `surface` (one TDSP document) | Puts a work object on that pane's workbench; the same `id` updates it, op `retire` removes it. Requires Writes. |
 | `surface_catalogue` | _(none)_ | The kinds, actions and weights this build can render. Answers with the server off. |
-| `document_notes` | _(none)_ | The notes map of the document beside the caller: a square floating over its pane, else a document pane it opened in its tab, else a document pane in its tab. Never another tab's. In 0.4.0 the caller's own pane must be exposed. |
+| `document_notes` | _(none)_ | The notes map of the document beside the caller: a square floating over its pane, else a document pane it opened in its tab, else a document pane in its tab. Never another tab's. A note or concur on an element a rebuilt page no longer has is listed at the end, under "On elements no longer in the page". In 0.4.0 the caller's own pane must be exposed. |
 | `open_document` | `path` (absolute or `file://`), `placement?` (`here`, the default, or `beside`) | Opens Markdown, HTML, an image, a video or a PDF over the caller's own pane, or in a pane beside it (at four panes, over it). Never in another tab; takes no pid. In 0.4.0 the caller's own pane must be exposed. Requires Writes. **0.5.0 development:** a square the person already has open over the pane is never replaced; the answer begins `held`, and the file is kept as the pane's handover on the artifact rail. |
 | `engineering_state` | _(none)_ | Every project's git state as the rail read it, landing list included. A null field was not measured. Requires a fully exposed window; see *Git coordination* above. |
 | `request_access` | `change` (`open_pane`, `close_pane`, `writes_on`, `expose_shells`, `events_on`; **0.5.0 development:** `ask_line`), `pid` (for `open_pane`, `close_pane` and `ask_line`), `why` (one sentence, at most 40 words) | Puts an ask on the person's attention rail with Yes and No, on the calling pane's own row. Changes nothing itself. Needs the master switch and a pane to call from; does **not** need Writes. See *An agent asks, a person answers* above. |
 | `ask_agent` *(0.5.0 dev)* | `pid`, `question` (up to 4,000 characters), `copy?` | Asks a pane along a line that reaches `ask`. Without `copy`: the cheap answer, at once (`seat`, `summary`, `note`, `recent_tools`, `ask_id`, `via`). With `copy`: an `ask_id`, the `stage`, and what the copy reads (`reads`, `null` when unknown) against the `press_limit`. Refused by name without a line. Does not need Writes. See *Asking another agent* above. |
 | `ask_answer` *(0.5.0 dev)* | `ask_id` | How a copy is getting on, and its answer once it has one. Only the pane that asked can read it. |
-| `prompt_agent` *(0.5.0 dev)* | `pid`, `prompt` (up to 32,000 characters), `key?` (up to 64 characters) | Gives a pane work along a line that reaches `prompt`: the words are typed into its conversation when it is at rest. Returns a `prompt_id` and the stage at once. Refused by name without a prompt line. Does not need Writes: the prompt line is the person's grant. See *Prompting another agent* above. |
+| `prompt_agent` *(0.5.0 dev)* | `pid`, `prompt` (up to 32,000 characters), `key?` (up to 64 characters), `steer?` | Gives a pane work along a line that reaches `prompt`: the words are typed into its conversation when it is at rest, or into its running turn with `steer`. Returns a `prompt_id` and the stage at once. Refused by name without a prompt line. Does not need Writes: the prompt line is the person's grant. See *Prompting another agent* above. |
 | `prompt_status` *(0.5.0 dev)* | `prompt_id`, `wait_seconds?` (0 to 6) | How a prompt is getting on (`waiting`, `typing`, `delivered`, `working`, `finished`, `failed`, `expired`), and the worker's last message once it has finished. Only the pane that sent it can read it. |
 | `floor_position` *(0.5.0 dev)* | _(none)_ | Where the caller stands on the Threshing Floor: `seated`, `org`, `role` (`orchestrator`, `manager`, `worker`, `alone`), `lines_out` and `lines_in`, each `{pid, pane, tab, agent, rung, listed}`, where `listed` says whether that pane is in the caller's `list_panes` and `agent` is `null` for a pane that is not. `role` is read from those two lists, whole-org lines and bypasses included. Refused for a caller the window cannot place. |
 | `grep` | `query` (exact, case-insensitive substring), `scrollback?` (recent lines/pane, default 2000, max 50000) | Searches every **exposed** pane's recent scrollback. Returns, per matching pane, its identity (`pid`/`tab`/`title`/`mode`) and the matching lines as `{line, col, text}` (capped 50/pane). Read-only — it reads on-screen text, never writes. Use it to find *where* something is across the whole wall (an error, a path, a value). |

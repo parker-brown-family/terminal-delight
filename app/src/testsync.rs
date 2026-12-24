@@ -88,6 +88,26 @@ pub fn write_program(path: &std::path::Path, text: &str) {
     assert!(ended.success(), "writing {} failed", path.display());
 }
 
+/// Copy a program a test is about to run, on the same terms as
+/// [`write_program`]: `fs::copy` opens the copy for writing in this process,
+/// so a fork on another thread can hold it open into the run straight after.
+/// `cp` holds it instead, and has ended before this returns.
+#[cfg(test)]
+pub fn copy_program(from: &std::path::Path, to: &std::path::Path) {
+    let ended = std::process::Command::new("/bin/cp")
+        .arg("--")
+        .arg(from)
+        .arg(to)
+        .status()
+        .expect("cp to copy the program");
+    assert!(
+        ended.success(),
+        "copying {} to {} failed",
+        from.display(),
+        to.display()
+    );
+}
+
 /// A directory of this test's own, taken away when the test ends.
 ///
 /// Removed on **drop**, not at the end of a test body, and that is the whole
@@ -208,6 +228,29 @@ mod tests {
             |p| {
                 std::fs::write(p, "#!/bin/sh\nexit 0\n").unwrap();
                 std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o755)).unwrap();
+            },
+            600,
+        );
+        eprintln!("refused {busy} of 600");
+        assert!(busy > 0);
+    }
+
+    /// A program copied this way can always be run at once, like one written
+    /// with [`write_program`].
+    #[test]
+    fn a_program_copied_for_a_test_is_never_busy() {
+        let from = std::path::Path::new("/usr/bin/true");
+        assert_eq!(refused(|p| copy_program(from, p), 150), 0);
+    }
+
+    /// The control for the test above, run by hand: `fs::copy` holds the copy
+    /// open for writing in this process, and is refused like `fs::write`.
+    #[test]
+    #[ignore = "asserts a race; run by hand as the control"]
+    fn a_program_copied_by_this_process_is_sometimes_busy() {
+        let busy = refused(
+            |p| {
+                std::fs::copy("/usr/bin/true", p).unwrap();
             },
             600,
         );

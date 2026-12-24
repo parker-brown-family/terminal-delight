@@ -30,6 +30,7 @@ use std::{env, ptr};
 use rustix_openpty::openpty;
 use rustix_openpty::rustix::termios::{self, InputModes, OptionalActions, Winsize};
 
+use super::handover::Handover;
 use super::pump::{CloseReport, Source};
 use super::WindowSize;
 
@@ -197,16 +198,31 @@ struct SessionJobs {
     error: Option<String>,
 }
 
+/// `budget` is this thread's own processor time, not time on the wall clock.
+/// It bounds the work of walking a large process table. A wall-clock budget
+/// also spent the time the scan sat waiting for a processor, so on a busy
+/// machine the scan gave up part-way through `/proc` and the close never
+/// signalled the jobs it had not reached (#1379). Nothing in the walk sleeps
+/// or waits on another process, so the work is all there is to bound.
 fn session_jobs(sid: i32, budget: Duration) -> SessionJobs {
-    let until = Instant::now() + budget;
+    let start = thread_cpu_time();
     let mut held = Vec::new();
     let scan = (|| -> io::Result<()> {
         for entry in std::fs::read_dir("/proc")? {
-            if Instant::now() >= until {
-                return Err(io::Error::new(
-                    io::ErrorKind::TimedOut,
-                    "process scan deadline",
-                ));
+            match (start, thread_cpu_time()) {
+                (Some(start), Some(now)) if now.saturating_sub(start) < budget => {}
+                (Some(_), Some(_)) => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::TimedOut,
+                        "process scan deadline",
+                    ))
+                }
+                _ => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::Unsupported,
+                        "no processor clock to bound the process scan",
+                    ))
+                }
             }
             let entry = entry?;
             let Some(pid) = entry
@@ -246,25 +262,47 @@ fn session_jobs(sid: i32, budget: Duration) -> SessionJobs {
     }
 }
 
-fn signal_job(fd: &OwnedFd, signal: i32) {
-    unsafe {
+/// The processor time this thread has used, or `None` when the kernel will
+/// not say.
+fn thread_cpu_time() -> Option<Duration> {
+    let mut now = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    let read = unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut now) };
+    (read == 0).then(|| Duration::new(now.tv_sec as u64, now.tv_nsec as u32))
+}
+
+/// Whether the signal was sent, which is not whether anything came of it.
+fn signal_job(fd: &OwnedFd, signal: i32) -> bool {
+    let sent = unsafe {
         libc::syscall(
             libc::SYS_pidfd_send_signal,
             fd.as_raw_fd(),
             signal,
             ptr::null::<libc::siginfo_t>(),
             0,
-        );
-    }
+        )
+    };
+    sent == 0
 }
 
 fn job_exited(fd: &OwnedFd) -> Option<bool> {
+    exited_within(fd, 0)
+}
+
+/// Long enough for a process already on its way out to finish exiting.
+fn exits_shortly(fd: &OwnedFd) -> bool {
+    exited_within(fd, 250) == Some(true)
+}
+
+fn exited_within(fd: &OwnedFd, millis: i32) -> Option<bool> {
     let mut poll = libc::pollfd {
         fd: fd.as_raw_fd(),
         events: libc::POLLIN,
         revents: 0,
     };
-    let result = unsafe { libc::poll(&mut poll, 1, 0) };
+    let result = unsafe { libc::poll(&mut poll, 1, millis) };
     (result >= 0).then_some(poll.revents & libc::POLLIN != 0)
 }
 
@@ -306,6 +344,250 @@ impl Source for PtySource {
 
     fn close(&mut self) -> Option<CloseReport> {
         self.close_child()
+    }
+
+    /// Every copy is the same open terminal, or the same process, so whoever
+    /// else holds one (a monitor that upgraded its weak reference) cannot end
+    /// it by letting go.
+    fn hand_over(&self) -> Option<Handover> {
+        copies(
+            self.master.as_deref()?,
+            self.child.as_ref()?.id(),
+            self.pidfd.as_ref(),
+        )
+    }
+
+    /// The child is let go unsignalled and unreaped, so this source's drop has
+    /// nothing left to close. The child stays this process's child until this
+    /// process exits; a receiver in another process watches it through a pidfd
+    /// instead.
+    fn let_go(&mut self) {
+        self.child.take();
+        self.master.take();
+        self.pidfd.take();
+    }
+}
+
+/// A handover made of duplicates, or `None` when one could not be made: a
+/// terminal is never offered without the pidfd its reader was using.
+fn copies(master: &File, pid: u32, pidfd: Option<&OwnedFd>) -> Option<Handover> {
+    let copy = || -> io::Result<Handover> {
+        Ok(Handover {
+            master: master.try_clone()?.into(),
+            pid,
+            pidfd: pidfd.map(OwnedFd::try_clone).transpose()?,
+        })
+    };
+    copy()
+        .map_err(|err| eprintln!("td: could not hand over a terminal: {err}"))
+        .ok()
+}
+
+/// A terminal whose program another process started: what a reader holds
+/// after a [`Handover`].
+///
+/// This process is not the program's parent, so it can watch the program end
+/// (through a pidfd) but cannot read how it ended: [`Source::reap`] is always
+/// `None`, an unknown status rather than a made-up one. The parent that
+/// started it, or whatever inherits it when that parent exits, reaps it.
+///
+/// Dropping one only closes this process's copy of the terminal. A handover
+/// that is staged and then abandoned must not touch a program that another
+/// process still holds; ending the program is [`Source::close`], which a
+/// reader calls when a pane is closed.
+pub struct AdoptedPty {
+    master: Option<File>,
+    pid: u32,
+    pidfd: Option<OwnedFd>,
+}
+
+impl AdoptedPty {
+    /// Take a handed-over terminal. Refused unless `pid` leads the terminal's
+    /// session and the pidfd is that process's: every later signal goes to the
+    /// pidfd, so one that arrived beside the wrong terminal would end somebody
+    /// else's program.
+    ///
+    /// A program that ended on the way is still adopted, because what it wrote
+    /// last is waiting in the terminal: the reader draws it, then sees the
+    /// exit, as it would have without the move.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "slice 2 of issue 388 is the first caller")
+    )]
+    pub fn adopt(handover: Handover) -> io::Result<AdoptedPty> {
+        let refuse = |why: String| Err(io::Error::new(io::ErrorKind::InvalidInput, why));
+        let Handover { master, pid, pidfd } = handover;
+        let fd = master.as_raw_fd();
+        // Opened when the program started, if the sender had one; only
+        // looked up by number when it did not, and then checked against the
+        // terminal below, after it was opened.
+        let pidfd = pidfd.or_else(|| pidfd_open(pid));
+        if let Some(pidfd) = &pidfd {
+            match pidfd_names(pidfd) {
+                Some(named) if named == i64::from(pid) => {}
+                // Exited and already reaped, so it names nobody and no signal
+                // sent to it can reach anyone.
+                Some(-1) if job_exited(pidfd) == Some(true) => {}
+                named => return refuse(format!("the pidfd for {pid} names {named:?}")),
+            }
+        }
+        let leader = unsafe { libc::tcgetsid(fd) };
+        if leader < 0 {
+            // A terminal has no session once its leader has exited, and says
+            // so a moment before the leader's pidfd does.
+            let err = io::Error::last_os_error();
+            if !pidfd.as_ref().is_some_and(exits_shortly) {
+                return Err(err);
+            }
+        } else if leader as u32 != pid {
+            return refuse(format!(
+                "the terminal's session is led by {leader}, not {pid}"
+            ));
+        }
+        // The non-blocking flag belongs to the open terminal and travels with
+        // it; set again in case a sender cleared it.
+        unsafe {
+            let flags = libc::fcntl(fd, libc::F_GETFL, 0);
+            libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK);
+        }
+        Ok(AdoptedPty {
+            master: Some(File::from(master)),
+            pid,
+            pidfd,
+        })
+    }
+
+    fn file(&self) -> &File {
+        self.master.as_ref().expect("live adopted terminal")
+    }
+
+    /// Hang up the program and every job in its session, then end whatever
+    /// ignores that. Every signal goes through a pidfd, never a number: this
+    /// process is not the program's parent, so nothing here keeps a number
+    /// from being reused once the program is reaped elsewhere. The jobs are
+    /// gathered before the hangup, so a job that outlives its shell is still
+    /// reached after the shell has gone.
+    fn close_adopted(&mut self) -> Option<CloseReport> {
+        let master = self.master.take()?;
+        let mut report = CloseReport {
+            hangup_sent: false,
+            kill_sent: false,
+            exit_observed: false,
+            observed_jobs_remaining: None,
+            error: None,
+        };
+        let Some(leader) = self.pidfd.take() else {
+            drop(master);
+            report.error = Some("no pidfd for the adopted program; its exit is unknown".into());
+            return Some(report);
+        };
+        if job_exited(&leader) == Some(true) {
+            report.exit_observed = true;
+            return Some(report);
+        }
+        // The scan matches by session number, and only the leader still
+        // running afterwards says that number meant this session throughout.
+        let scan = || {
+            let mut jobs = session_jobs(self.pid as i32, Duration::from_millis(100));
+            if job_exited(&leader) != Some(false) {
+                jobs.held.clear();
+                jobs.error = Some("the program exited while its jobs were inspected".into());
+            }
+            jobs
+        };
+        let mut jobs = scan();
+        report.error = jobs.error.take();
+        report.hangup_sent = signal_job(&leader, libc::SIGHUP);
+        for (_, fd) in &jobs.held {
+            signal_job(fd, libc::SIGHUP);
+        }
+        drop(master);
+        let wait = |jobs: &SessionJobs| {
+            let until = Instant::now() + Duration::from_millis(250);
+            loop {
+                if job_exited(&leader) == Some(true)
+                    && jobs.held.iter().all(|(_, fd)| job_exited(fd) == Some(true))
+                {
+                    return true;
+                }
+                if Instant::now() >= until {
+                    return false;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        if !wait(&jobs) {
+            // Include jobs a program that ignored the hangup has started since.
+            // A job found twice is signalled twice, which does nothing more.
+            if job_exited(&leader) == Some(false) {
+                let fresh = scan();
+                report.error = report.error.or(fresh.error);
+                jobs.held.extend(fresh.held);
+            }
+            report.kill_sent = signal_job(&leader, libc::SIGKILL);
+            for (_, fd) in &jobs.held {
+                report.kill_sent |= signal_job(fd, libc::SIGKILL);
+            }
+            wait(&jobs);
+        }
+        report.exit_observed = job_exited(&leader) == Some(true);
+        if report.error.is_none() {
+            let mut left = std::collections::HashSet::new();
+            let known = jobs.held.iter().all(|(id, fd)| match job_exited(fd) {
+                Some(false) => {
+                    left.insert(*id);
+                    true
+                }
+                exited => exited.is_some(),
+            });
+            report.observed_jobs_remaining = known.then_some(left.len());
+        }
+        if !report.exit_observed && report.error.is_none() {
+            report.error =
+                Some("the adopted program has not exited after the close deadline".into());
+        }
+        Some(report)
+    }
+}
+
+impl Source for AdoptedPty {
+    fn fd(&self) -> BorrowedFd<'_> {
+        self.file().as_fd()
+    }
+
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        self.file().read(buf)
+    }
+
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.file().write(buf)
+    }
+
+    fn resize(&mut self, size: WindowSize) -> io::Result<()> {
+        let win = winsize(size);
+        let res = unsafe {
+            libc::ioctl(
+                self.file().as_raw_fd(),
+                libc::TIOCSWINSZ,
+                &win as *const Winsize,
+            )
+        };
+        if res < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    }
+
+    fn child_fd(&self) -> Option<BorrowedFd<'_>> {
+        self.pidfd.as_ref().map(|fd| fd.as_fd())
+    }
+
+    fn close(&mut self) -> Option<CloseReport> {
+        self.close_adopted()
+    }
+
+    fn hand_over(&self) -> Option<Handover> {
+        copies(self.master.as_ref()?, self.pid, self.pidfd.as_ref())
     }
 }
 
@@ -492,6 +774,15 @@ fn pidfd_open(pid: u32) -> Option<OwnedFd> {
         return None;
     }
     Some(unsafe { OwnedFd::from_raw_fd(fd as i32) })
+}
+
+/// The process a pidfd names, by the kernel's own account: -1 once it has been
+/// reaped. `None` when that could not be read, or it is not a pidfd.
+fn pidfd_names(fd: &OwnedFd) -> Option<i64> {
+    std::fs::read_to_string(format!("/proc/self/fdinfo/{}", fd.as_raw_fd()))
+        .ok()?
+        .lines()
+        .find_map(|line| line.strip_prefix("Pid:")?.trim().parse().ok())
 }
 
 /// Who the shell runs as: the environment first, the password database when
