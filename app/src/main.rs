@@ -87,6 +87,7 @@ mod hold;
 mod host;
 mod hostctl;
 mod hostproto;
+mod hostrestart;
 mod hud;
 mod inbox;
 mod inbox_view;
