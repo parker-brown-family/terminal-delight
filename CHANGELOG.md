@@ -7,6 +7,8 @@ reaches 1.0. Until then, `0.x` minor bumps may include breaking changes.
 
 ## [Unreleased]
 
+## [0.5.6] — 2026-12-24
+
 ### Upgrading from 0.5.5
 
 - **Restart everything to finish the update.** 0.5.6 changes what a session host
