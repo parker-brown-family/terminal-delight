@@ -1,0 +1,319 @@
+<!doctype html>
+<html lang="en"><head><title>Keep a Claude pane warm while you are away</title><!-- briefing: {"id": "td-keep-warm-plan", "purpose": "decision"} --><!--BRIEF:head-->
+<style>
+/* This brief's own figures and notes. Scoped: figure svg only. */
+.small{font-size:13px;color:var(--dim)}
+.mock{display:flex;gap:28px;flex-wrap:wrap;align-items:flex-start;justify-content:center;padding:14px 4px}
+.menu{font-family:ui-monospace,"JetBrains Mono",monospace;font-size:14px;min-width:min(290px,100%);background:color-mix(in srgb,var(--bg0) 92%,transparent);border:1px solid color-mix(in srgb,var(--fg) 35%,transparent);clip-path:polygon(12px 0,100% 0,100% calc(100% - 12px),calc(100% - 12px) 100%,0 100%,0 12px);padding:8px 0}
+.menu .r{display:flex;justify-content:space-between;gap:24px;padding:5px 18px;color:var(--fg)}
+.menu .r .k{color:var(--dim)}
+.menu .rule{height:1px;margin:4px 0;background:color-mix(in srgb,var(--fg) 22%,transparent)}
+.menu .new{background:color-mix(in srgb,var(--warning) 16%,transparent);color:var(--fgb)}
+.menu .chips{display:flex;gap:6px;padding:4px 18px 8px 36px;flex-wrap:wrap}
+.menu .chip{border:1px solid color-mix(in srgb,var(--warning) 60%,transparent);padding:1px 8px;border-radius:3px;color:var(--fgb)}
+.menu .chip.on{background:color-mix(in srgb,var(--warning) 40%,transparent)}
+.menu .hint{padding:0 18px 6px 36px;font-size:12px;color:var(--dim)}
+.mock .cap{font-size:12px;color:var(--dim);text-align:center;margin-top:6px}
+.hdrs{display:grid;gap:8px;padding:10px 4px;font-family:ui-monospace,"JetBrains Mono",monospace;font-size:13px}
+.hdr{display:flex;flex-wrap:wrap;gap:8px 12px;align-items:center;padding:6px 12px;border:1px solid color-mix(in srgb,var(--fg) 20%,transparent);border-radius:4px;background:color-mix(in srgb,var(--bg0) 80%,transparent)}
+.hdr .t{flex:1;color:var(--fg)}
+.hdr .c{padding:1px 8px;border-radius:3px;white-space:nowrap}
+.c.warm{background:color-mix(in srgb,var(--s3) 30%,transparent);color:var(--fgb)}
+.c.kept{background:color-mix(in srgb,var(--warning) 35%,transparent);color:var(--fgb)}
+.c.cold{background:color-mix(in srgb,var(--s1) 32%,transparent);color:var(--fgb)}
+.ws{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(300px,100%),1fr));gap:16px;padding:10px 2px}
+.opt{min-width:0;border:1px solid color-mix(in srgb,var(--fg) 18%,transparent);border-radius:6px;padding:10px 12px;background:color-mix(in srgb,var(--bg0) 70%,transparent)}
+.opt h4{margin:0 0 8px;font-size:14px}
+.opt .why{font-size:12px;color:var(--dim);margin-top:8px}
+.card{font-family:ui-monospace,"JetBrains Mono",monospace;font-size:12px;border:1px solid color-mix(in srgb,var(--fg) 25%,transparent);border-radius:4px;padding:10px;background:color-mix(in srgb,var(--bg0) 85%,transparent)}
+.card .nm{color:var(--fgb);font-size:13px}
+.card .sub{color:var(--dim);margin-bottom:8px}
+.bar{display:grid;grid-template-columns:92px 1fr;gap:8px;align-items:center;margin:4px 0}
+.bar .tr{height:9px;border-radius:2px;background:color-mix(in srgb,var(--fg) 12%,transparent);position:relative;overflow:hidden}
+.bar .tr i{position:absolute;left:0;top:0;bottom:0;background:var(--s3)}
+.bar .tr i.o{background:var(--warning)}
+.bar .tr i.b{background:var(--s1)}
+.bar.new{outline:1px dashed var(--warning);outline-offset:3px}
+.bar .v{grid-column:2;font-size:11px;color:var(--dim);margin-top:-2px}
+.lb{font-family:ui-monospace,"JetBrains Mono",monospace;font-size:13px;line-height:1.8}
+.lb .pj{color:var(--fgb)}
+.lb .tk{padding-left:16px;display:flex;justify-content:space-between;gap:10px}
+.lb .m{color:var(--dim)}
+.lb .foot{border-top:1px solid color-mix(in srgb,var(--fg) 18%,transparent);margin-top:8px;padding-top:6px;font-size:12px;color:var(--fg)}
+.json{font-family:ui-monospace,"JetBrains Mono",monospace;font-size:12px;white-space:pre;overflow-x:auto;color:var(--fg)}
+.units{display:grid;grid-template-columns:auto auto 1fr;gap:8px 12px;align-items:center;font-family:ui-monospace,"JetBrains Mono",monospace;font-size:13px}
+.units div{display:contents}
+.units .c{justify-self:start}
+.lb .m{font-size:17px}
+.units b{min-width:22px}
+.c.unk{border:1px dashed var(--dim);color:var(--dim)}
+.term{font-family:ui-monospace,"JetBrains Mono",monospace;font-size:13px;line-height:1.55;padding:14px 16px;background:color-mix(in srgb,var(--bg0) 88%,transparent);border-radius:4px;white-space:pre-wrap;color:var(--fg)}
+.term .you{color:var(--fgb)}
+.term .ok{color:var(--s3)}
+.term .dim{color:var(--dim)}
+table.thr td,table.thr th{padding:4px 10px}
+</style></head><body>
+<!--brief-content-->
+<header class="top"><div class="wrap"><div class="eyebrow">Briefing · decision · Terminal Delight · grade 6 of 10 · one combined plan · 4 Dec 2026</div><div class="opening" id="top" data-brief-anchor="top"><h1>Keep a Claude pane warm while you are away</h1> <p class="lede">Build both into Terminal Delight on one shared clock. The clock reads each Claude pane's transcript, so it knows when that thread's cache goes cold and what waking it will cost. Keep-warm uses it to ping a pane you chose five minutes before that time. The wake guard uses it to show the price on any cold pane before you type. Keep-warm brings back the typing we removed in October, but it types through the guarded path agent-to-agent prompts already use, and only into a pane you switched on.</p></div><nav class="sections"></nav></div></header>
+<main class="wrap">
+
+<section class="pane"><h2 id="sec-menu" data-brief-anchor="sec-menu"><span class="n">01</span> The pane's right-click menu gains one row, Keep warm, off by default</h2>
+<p>Below the orchestrator row, an agent pane running Claude Code shows <b>Keep warm</b>. One click opens five lengths: 2, 4, 8, 16 and 24 hours, counted from the click. Once one is picked, the row shows the time left and the pane's header carries a warm mark (<a href="#sec-clock">section 3</a>). A second click on the row turns it off. Codex panes and plain shells never show the row.</p>
+<figure id="fig-menu" data-brief-anchor="fig-menu"><span class="lbl">01 · The menu you screenshotted, with the new row: closed, open, and running</span>
+<div class="mock">
+<div><div class="menu">
+<div class="r"><span>Paste</span><span class="k">Ctrl+Shift+V</span></div>
+<div class="r"><span>Clear scrollback</span><span class="k">Ctrl+Shift+K</span></div>
+<div class="rule"></div>
+<div class="r"><span>● Let agents see this pane</span></div>
+<div class="r"><span>○ Read-only to agents</span></div>
+<div class="r"><span>○ Off-limits to agents</span></div>
+<div class="r"><span>○ Orchestrator: may start agents</span></div>
+<div class="rule"></div>
+<div class="r new"><span>○ Keep warm…</span></div>
+</div><div class="cap">off (default)</div></div>
+<div><div class="menu">
+<div class="r"><span>○ Orchestrator: may start agents</span></div>
+<div class="rule"></div>
+<div class="r new"><span>○ Keep warm for</span></div>
+<div class="chips"><span class="chip">2 h</span><span class="chip">4 h</span><span class="chip on">8 h</span><span class="chip">16 h</span><span class="chip">24 h</span></div>
+<div class="hint">holds 250k · about 5¢ a ping · waking cold ≈ $1.87</div>
+</div><div class="cap">one click opens the lengths</div></div>
+<div><div class="menu">
+<div class="r"><span>○ Orchestrator: may start agents</span></div>
+<div class="rule"></div>
+<div class="r new"><span>● Keep warm · 7 h 52 m left</span></div>
+<div class="hint">last ping 14:05 · proved warm</div>
+</div><div class="cap">running; click again to stop</div></div>
+</div>
+<figcaption><b>The setting lives only on the pane, under a person's mouse. No agent and no socket command can turn it on.</b></figcaption><p class="small">Proposal, drawn in the menu's own style from your screenshot. The existing rows are from <code>pane.rs</code> on <code>dev/0.5.6</code>; the price line is optional (<a href="#sec-cost">section 9</a>).</p></figure>
+</section>
+
+<section class="pane"><h2 id="sec-history" data-brief-anchor="sec-history"><span class="n">02</span> We shipped this once and removed it, and the reason it failed is already fixed elsewhere</h2>
+<p>The old keepalive typed into every idle agent at 55 minutes and pressed Enter. It trusted Claude's own "idle" status, and once answered a <i>"Do you trust the files in this folder?"</i> dialog. The security doc then ruled that the right amount of automated Enter is none (<a href="https://github.com/parker-brown-family/terminal-delight/blob/dev/0.5.6/docs/security/terminal-input.md">terminal input</a>, "What was removed, and why").</p>
+<p>Since 27 October, <code>prompt_agent</code> types into agents anyway, with safeguards built against exactly that failure. Keep-warm pings through them.</p>
+<figure id="fig-then-now" data-brief-anchor="fig-then-now"><span class="lbl">02 · What the removed keepalive did, against what keep-warm would do</span>
+<div class="scroller"><table class="thr">
+<tr><th></th><th>keepalive (removed)</th><th>keep-warm (proposed)</th></tr>
+<tr><td>Who turns it on</td><td>an environment variable, for every pane</td><td>you, one pane, by mouse, for at most 24 h</td></tr>
+<tr><td>How it knows the agent is idle</td><td>the agent's own status word</td><td>the screen shows Claude's idle prompt for 5 s in a row (<code>hud::is_at_rest</code>)</td></tr>
+<tr class="hot"><td>A dialog on screen</td><td>typed into it and pressed Enter</td><td>never typed into (<code>hud::is_blocked_prompt</code>)</td></tr>
+<tr><td>Enter</td><td>pressed on a timer</td><td>pressed once, only after the paste shows on screen with its own number</td></tr>
+<tr><td>You typing</td><td>not checked</td><td>a key in the last minute holds the ping</td></tr>
+<tr><td>Can you see it is on</td><td>a 💤 badge at 50 min</td><td>a warm mark on the header the whole time</td></tr>
+</table></div>
+<figcaption><b>Keep-warm reuses the safeguards that let agents prompt each other. It adds no new way to write to a terminal.</b></figcaption><p class="small">Drawn from the code: <code>app/src/prompt.rs</code> module doc and constants (<code>QUIET_MS</code>, <code>SETTLE_MS</code>, <code>SHOW_PASTE_MS</code>) on <code>dev/0.5.6</code>.</p></figure>
+<p>It still reverses a recorded rule, which you accepted today: <i>"it's something that I'm willing to do because this is for our own purposes."</i> The security doc records that, with a walk-back (<a href="#sec-slices">slice 5</a>).</p>
+</section>
+
+<section class="pane"><h2 id="sec-clock" data-brief-anchor="sec-clock"><span class="n">03</span> One clock per Claude pane, read from its transcript, drives both features</h2>
+<p>Every call Claude Code makes is a line in <code>~/.claude/projects/…/&lt;session&gt;.jsonl</code> with a time and a usage block. That usage block says which cache was written: <code>ephemeral_1h_input_tokens</code> or <code>ephemeral_5m_input_tokens</code>. My own transcript today carries the 1-hour field on every call. So the clock reads three facts it does not have to guess: when the last call ended, which cache life is in force, and how many tokens the thread holds. From those it gives a <b>cold-at</b> time and a <b>price to wake</b>.</p>
+<figure id="fig-header" data-brief-anchor="fig-header"><span class="lbl">03 · The four things a Claude pane's header can say</span>
+<div class="hdrs">
+<div class="hdr"><span class="t">TERMINAL DELIGHT › keep-warm plan</span><span class="c warm">warm · 42 m left</span></div>
+<div class="hdr"><span class="t">HALO › overnight run</span><span class="c kept">♨ kept warm · 7 h 52 m</span></div>
+<div class="hdr"><span class="t">HALO › rehab · geometry</span><span class="c cold">cold · ≈ $2.44 to wake</span></div>
+<div class="hdr"><span class="t">HALO › new data</span><span class="c unk">cache unmeasured</span></div>
+</div>
+<figcaption><b>A cold pane shows its price before you type into it. That is the wake guard, and it holds no keystrokes.</b></figcaption><p class="small">Proposal; where else it could live is the <a href="#sec-workshop">workshop</a>. Prices use list rates from the cold-thread brief ($8 per million written, $0.20 per million read). "Unmeasured" covers no transcript yet or no usage line, and it never reads as warm or as $0.</p></figure>
+</section>
+
+<section class="pane"><h2 id="sec-workshop" data-brief-anchor="sec-workshop"><span class="n">04</span> Workshop: where the cache state, the size and the wake price should live</h2>
+<p>One reading gives all three figures. The agent wall's context bar already takes a conversation's size from the transcript. Cache state adds the time since the last turn and its cache life, and the wake price is size times the write rate. What is open is where you see them.</p>
+<figure id="fig-ws-map" data-brief-anchor="fig-ws-map"><span class="lbl">04 · The candidate places, in the window you already use</span>
+<svg viewBox="0 0 720 330" role="img" aria-label="Window map: left bar with task rows and usage foot, top bar with agent counter, two panes with headers, agent wall overlay, and the agent census outside the window">
+<rect class="box" x="10" y="10" width="600" height="310" rx="8"/>
+<rect class="box struct" x="10" y="10" width="600" height="28" rx="6"/><text class="ink2" x="22" y="29" font-size="16">top bar</text>
+<rect class="box mine" x="500" y="13" width="104" height="22" rx="4"/><text class="ink" x="552" y="29" font-size="15" text-anchor="middle">🤖 counter</text>
+<rect class="box struct" x="10" y="38" width="150" height="282"/>
+<text class="ink2" x="20" y="58" font-size="16">left bar</text>
+<rect class="box mine" x="18" y="68" width="134" height="80" rx="4"/><text class="ink" x="85" y="112" font-size="16" text-anchor="middle">C · task rows</text>
+<rect class="box mine" x="18" y="262" width="134" height="50" rx="4"/><text class="ink" x="85" y="291" font-size="16" text-anchor="middle">D · usage foot</text>
+<rect class="box" x="168" y="46" width="214" height="266" rx="4"/>
+<rect class="box mine" x="168" y="46" width="214" height="26" rx="4"/><text class="ink" x="275" y="64" font-size="16" text-anchor="middle">A · pane header</text>
+<rect class="box" x="390" y="46" width="214" height="266" rx="4"/>
+<rect class="box mine" x="390" y="46" width="214" height="26" rx="4"/><text class="ink" x="497" y="64" font-size="16" text-anchor="middle">A · pane header</text>
+<rect class="box mine" x="220" y="110" width="330" height="150" rx="8"/><text class="ink" x="385" y="180" font-size="18" text-anchor="middle">B · agent wall card</text><text class="ink2" x="385" y="200" font-size="15" text-anchor="middle">Ctrl+Shift+A, over everything</text>
+<rect class="box mine" x="398" y="268" width="200" height="36" rx="4"/><text class="ink" x="498" y="291" font-size="15" text-anchor="middle">F · right-click menu</text>
+<rect class="box unk" x="618" y="110" width="100" height="130" rx="6"/><text class="ink" x="668" y="166" font-size="16" text-anchor="middle">E · census</text><text class="ink2" x="668" y="184" font-size="13" text-anchor="middle">list_panes,</text><text class="ink2" x="668" y="197" font-size="13" text-anchor="middle">for agents</text>
+<path class="wire" d="M560 24 C600 60,580 100,550 120"/>
+</svg>
+<figcaption><b>Six places could carry the reading. They differ in when you see it, not in what it says.</b></figcaption><p class="small">Drawn from the docs site pages for panes, the left bar, the agent wall and usage on <code>dev/0.5.6</code>. Amber = a candidate, yours to argue with. Not to scale.</p></figure>
+<figure id="fig-ws-options" data-brief-anchor="fig-ws-options"><span class="lbl">05 · Each candidate, drawn with this morning's HALO threads</span>
+<div class="ws">
+<div class="opt"><h4>A · Pane header: the moment before you type</h4>
+<div class="hdrs" style="padding:0">
+<div class="hdr"><span class="t">▸ CLAUDE · rehab · geometry</span><span class="c">OPUS 5.5 · MAX</span><span class="c cold">◌ cold 14 h · 321k · ≈ $2.44</span></div>
+<div class="hdr"><span class="t">▸ CLAUDE · overnight run</span><span class="c">OPUS 5.5</span><span class="c kept">♨ 7 h 52 m · 199k</span></div>
+<div class="hdr"><span class="t">▸ CLAUDE · plan</span><span class="c warm">◔ 42 m · 83k</span></div>
+<div class="hdr" style="max-width:220px"><span class="t">▸ CLAUDE · narrow</span><span class="c cold">◌</span></div>
+</div>
+<div class="why">For: you see it right where you would type. Against: headers are already crowded, and a narrow pane falls back to one glyph.</div></div>
+<div class="opt"><h4>B · Agent wall: comparing every thread at once</h4>
+<div class="card"><div class="nm">HALO › rehab · geometry</div><div class="sub">OPUS 5.5 · MAX · idle 14.7 h</div>
+<div class="bar"><span>CTX WINDOW</span><span class="tr"><i class="o" style="width:32%"></i></span><span class="v">321k of 1M</span></div>
+<div class="bar"><span>FATIGUE</span><span class="tr"><i style="width:40%"></i></span></div>
+<div class="bar"><span>RELEVANCE</span><span class="tr"><i style="width:58%"></i></span></div>
+<div class="bar new"><span>CACHE</span><span class="tr"><i class="b" style="width:0%"></i></span><span class="v">cold 13 h 42 m · waking rewrites 321k ≈ $2.44</span></div>
+</div>
+<div class="why">For: the size bar is already here, and the cache row sits beside it. Against: you have to open the wall to see it.</div></div>
+<div class="opt"><h4>C · Left bar task rows: a glance across tabs</h4>
+<div class="lb"><div class="pj">▾ HALO</div>
+<div class="tk"><span>🤖 rehab · geometry</span><span class="m">◌</span></div>
+<div class="tk"><span>🤖 overnight run</span><span class="m">♨</span></div>
+<div class="tk"><span>🤖 in-run reviewer</span><span class="m">◌</span></div>
+<div class="tk"><span>🤖 plan</span><span class="m">◔</span></div></div>
+<div class="why">For: always on screen. Against: room for a mark only, beside a robot that already breathes and blinks.</div></div>
+<div class="opt"><h4>D · Usage foot and card: what it costs in total</h4>
+<div class="lb"><div class="foot">CACHE · 10 cold · waking all ≈ $17.29<br>kept warm today 43¢</div></div>
+<div class="why">For: it sits with the spending figures, where totals belong. Against: says nothing about any one pane.</div></div>
+<div class="opt"><h4>E · The census agents read</h4>
+<div class="json">"cache": {
+  "state": "cold",
+  "life": "1h",
+  "cold_since": "2026-12-03T17:24Z",
+  "holds_tokens": 321000,
+  "wake_usd_list": 2.44
+}</div>
+<div class="why">For: a coordinator can read a thread from outside instead of waking it, as the cold-thread brief recommended. Against: invisible to you.</div></div>
+<div class="opt"><h4>F · The right-click menu: only when choosing</h4>
+<div class="menu" style="min-width:0"><div class="r new"><span>○ Keep warm for</span></div><div class="hint">holds 321k · cold now · waking ≈ $2.44</div></div>
+<div class="why">For: it informs the keep-warm choice at the moment you make it. Against: you only see it when the menu is open.</div></div>
+</div>
+<figcaption><b>No single place covers every moment. Header, wall and census together do, and each costs little once the clock exists.</b></figcaption><p class="small">Mockups, proposal. Sizes, idle times and wake prices are this morning's measurements from the cold-thread brief (rehab · geometry 321k, idle 14.7 h, $2.44). The overnight and plan rows, and the 43¢, are illustrative; the 10 cold threads and $17.29 are the cold-thread brief's. The left bar and usage drawings follow their docs pages, not screenshots.</p></figure>
+<figure id="fig-ws-units" data-brief-anchor="fig-ws-units"><span class="lbl">06 · Four ways to say what waking costs, for the same cold pane</span>
+<div class="units">
+<div><b>a</b><span class="c cold">◌ cold · ≈ $2.44</span><span class="small">dollars at list price, which your subscription may weigh differently</span></div>
+<div><b>b</b><span class="c cold">◌ cold · rewrites 321k</span><span class="small">tokens, the same unit as the wall's context bar</span></div>
+<div><b>c</b><span class="c cold">◌ cold · = 40 warm calls</span><span class="small">a ratio that holds on any plan, but means nothing on its own</span></div>
+<div><b>d</b><span class="c cold">◌ cold 14 h</span><span class="small">time only, with the price on hover</span></div>
+</div>
+<figcaption><b>The unit matters more than the spot: a dollar figure persuades, but it is a list price, not your bill.</b></figcaption><p class="small">Proposal. Cold is drawn blue on purpose: it is a state, not a fault, so it should never turn red or orange the way an error does.</p></figure>
+<p><b>My lean,</b> for you to overturn in notes: <b>A</b> with unit <b>b</b> and the price on hover, <b>B</b> with all three figures, and <b>E</b> for agents, all in slice 1. <b>C</b> and <b>D</b> wait until the first three show whether a glance from the left bar is missed. <b>F</b> comes free with the keep-warm row.</p>
+</section>
+
+<section class="pane"><h2 id="sec-hour" data-brief-anchor="sec-hour"><span class="n">05</span> Over one hour, the ping lands at 55 minutes, after the pane has rested and before it would sleep</h2>
+<p>Your rest settings (<code>~/.config/terminal-delight/agents.toml</code>) freeze an idle agent at 10 minutes and end it at 70. The ping at 55 minutes finds it frozen. <code>prompt.rs</code> already wakes a frozen worker before typing, so that costs about a fifth of a second. Sleep has to be refused while keep-warm is on, though. A sleeping agent comes back through <code>claude --resume</code>, which rebuilds its system prompt, and nobody has checked whether that still matches the cache.</p>
+<figure id="fig-hour" data-brief-anchor="fig-hour"><span class="lbl">07 · One cycle, from the agent's last call</span>
+<svg viewBox="0 0 680 200" role="img" aria-label="Timeline: last call at 0, rest at 10 minutes, ping at 55, cache cold at 60, sleep at 70 refused while keep-warm is on">
+<path class="wire" d="M40 100 H650"/>
+<rect class="ready" x="40" y="86" width="485" height="28" rx="3"/><text class="ink" x="50" y="105" font-size="13">cache warm · 1-hour life</text>
+<rect class="fail" x="563" y="86" width="87" height="28" rx="3"/><text class="ink" x="570" y="105" font-size="13">cold</text>
+<path class="wire" d="M40 70 V130"/><text class="ink" x="40" y="60" font-size="13" text-anchor="middle">0 · last call</text>
+<path class="wire" d="M121 70 V130"/><text class="ink2" x="121" y="150" font-size="12" text-anchor="middle">10 m · rests (frozen)</text>
+<path class="mine" d="M484 54 V130" stroke-width="3"/><text class="ink" x="484" y="44" font-size="13" text-anchor="middle">55 m · ping</text>
+<path class="wire" d="M525 70 V130"/><text class="ink" x="525" y="172" font-size="12" text-anchor="middle">60 m · goes cold</text>
+<path class="unk" d="M606 70 V130"/><text class="ink2" x="606" y="150" font-size="12" text-anchor="middle">70 m · would sleep</text>
+<text class="ink2" x="606" y="190" font-size="12" text-anchor="middle">refused while on</text>
+<text class="ink-acc" x="484" y="190" font-size="12" text-anchor="middle">then the hour restarts</text>
+</svg>
+<figcaption><b>The ping restarts the hour, so a kept-warm pane rests between pings but never sleeps.</b></figcaption><p class="small">Times: 1-hour life from the transcript's usage fields; 10 and 70 minutes from your <code>agents.toml</code> (rest after 10, sleep after 60 more). Amber = the proposal. The resume-cache question is unmeasured (<a href="#sec-doubts">section 13</a>).</p></figure>
+<p>If the agent is working, nothing is sent: its own calls keep the cache warm and the clock restarts with each one. An overnight run that ends at 03:00 gets its first ping at 03:55.</p>
+</section>
+
+<section class="pane"><h2 id="sec-ping" data-brief-anchor="sec-ping"><span class="n">06</span> The ping asks for one word, and the next usage line shows whether it worked</h2>
+<p>Like every prompt, the ping is labelled with who sent it, so the agent can tell it apart from you. It asks for a one-word reply. A few seconds later the clock reads the reply's usage line. If most of the thread came from the cache and little was written, the cache was warm and the menu says <i>proved warm</i>. If the whole thread was written again, the cache was already cold, and keep-warm turns itself off and says so.</p>
+<figure id="fig-term" data-brief-anchor="fig-term"><span class="lbl">08 · What lands in the agent's own terminal, ping 4 of 8</span>
+<div class="term"><span class="you">&gt; [Terminal Delight keep-warm · ping 4 of 8 · automatic, from this pane's
+  Keep warm setting, which a person switched on for 8 h at 22:10.
+  Reply with the single word "warm" and do nothing else.]</span>
+
+<span class="ok">● warm</span>
+
+<span class="dim">usage: cache read 251,804 · cache written 212 · out 3   → proved warm</span></div>
+<figcaption><b>Each ping adds about 100 tokens to the thread and costs one cached read of it.</b></figcaption><p class="small">Proposal: the wording and the proof rule are mine (<a href="#q-calls">calls</a>). The usage line is illustrative; slice 3's live run gives the real one.</p></figure>
+</section>
+
+<section class="pane"><h2 id="sec-miss" data-brief-anchor="sec-miss"><span class="n">07</span> When it cannot ping in time, it stops instead of paying</h2>
+<p>The ping has from 55 to 59 minutes to land. It waits while a dialog is on screen, while you typed in the last minute, or while the screen cannot be read. If nothing lands by 59 minutes, keep-warm switches off and says why: rewarming would pay the full rewrite now plus every ping after, where doing nothing pays that rewrite once, when you return.</p>
+<p>It refuses to start, saying why, on a pane that is asleep, unmeasured, or on the 5-minute cache life (<a href="#sec-five">section 8</a>).</p>
+</section>
+
+<section class="pane"><h2 id="sec-five" data-brief-anchor="sec-five"><span class="n">08</span> The 5-minute cache is the API's default, and it has not been used on this machine in 30 days</h2>
+<p>Anthropic's cache has two lifetimes. Five minutes is the default, and each write costs 1.25 times the input price. One hour is an option you pay for, at twice the input price. A cached read refreshes either for free. Claude Code asks for the hour, and falls back to five minutes in <b>usage overage</b>: past the plan's included limit, spending extra usage.</p>
+<figure id="fig-five" data-brief-anchor="fig-five"><span class="lbl">09 · The two lifetimes, and what this machine actually used</span>
+<div class="scroller"><table class="thr">
+<tr><th></th><th>5-minute (default)</th><th>1-hour (Claude Code's normal)</th></tr>
+<tr><td>Cold after</td><td>5 min idle</td><td>60 min idle</td></tr>
+<tr><td>Writing 250k</td><td class="num">$1.25</td><td class="num">$2.00</td></tr>
+<tr><td>Keep-warm pings an hour</td><td class="num">15 (81¢)</td><td class="num">1.1 (6¢)</td></tr>
+<tr><td>Keep-warm beats waking for gaps up to</td><td class="num">≈ 1.5 h</td><td class="num">≈ 35 h</td></tr>
+<tr class="hot"><td>Calls here, last 30 days</td><td class="num">0</td><td class="num">172,885</td></tr>
+</table></div>
+<figcaption><b>The five-minute case has not happened here, so keep-warm should treat it as an exception: stop and say why.</b></figcaption><p class="small">Prices: <a href="https://platform.claude.com/docs/en/build-with-claude/prompt-caching">prompt caching</a> (5 m writes 1.25×, 1 h writes 2×, Opus 5.5 reads 0.05×), at a $4 input price. Count: every usage line in the 460 main transcripts under <code>~/.claude/projects</code> touched in the last 30 days, scanned 4 Dec. Subagent transcripts were not scanned. The overage fallback is from Claude Code's own session instructions, not documented on the API side.</p></figure>
+<p>The clock reads the cache life on every call, not once. If a run tips into overage mid-night, the next usage line says 5 minutes. Keep-warm then stops at once, because a 55-minute ping would land on a cold cache. In overage the wake guard matters more: nearly every return is a wake, and the header shows that price at the 1.25 rate.</p>
+</section>
+
+<section class="pane"><h2 id="sec-cost" data-brief-anchor="sec-cost"><span class="n">09</span> Every length on the menu costs less than one cold wake, if you come back</h2>
+<figure id="fig-cost" data-brief-anchor="fig-cost"><span class="lbl">10 · Price of each length, at list rates, against one cold wake</span>
+<div class="scroller"><table class="thr">
+<tr><th>Keep warm for</th><th class="num">pings</th><th class="num">thread of 150k</th><th class="num">thread of 250k</th></tr>
+<tr><td>2 h</td><td class="num">2</td><td class="num">7¢</td><td class="num">11¢</td></tr>
+<tr><td>4 h</td><td class="num">4</td><td class="num">14¢</td><td class="num">22¢</td></tr>
+<tr><td>8 h</td><td class="num">8</td><td class="num">27¢</td><td class="num">43¢</td></tr>
+<tr><td>16 h</td><td class="num">17</td><td class="num">58¢</td><td class="num">92¢</td></tr>
+<tr><td>24 h</td><td class="num">26</td><td class="num">88¢</td><td class="num">$1.40</td></tr>
+<tr class="hot"><td>waking it cold instead</td><td class="num">—</td><td class="num">$1.20</td><td class="num">$1.87</td></tr>
+</table></div>
+<figcaption><b>Even 24 hours costs less than the wake it prevents. If you never come back, every ping was wasted.</b></figcaption><p class="small">Estimate. A ping is the thread read at $0.20 per million plus about 200 output tokens at $20 per million: 3.4¢ at 150k, 5.4¢ at 250k. Pings are every 55 minutes of idle time. The wake figure for 250k comes from the cold-thread brief, and the 150k one is 150k × $8 per million. Your subscription may weigh reads and writes differently, so treat the ratio as firmer than the cents.</p></figure>
+</section>
+
+<section class="pane"><h2 id="sec-guard" data-brief-anchor="sec-guard"><span class="n">10</span> The wake guard belongs in Terminal Delight too, because it warns before you type rather than after</h2>
+<p>The cold-thread brief proposed a Claude Code hook. A hook is a small script registered in <code>~/.claude/settings.json</code> that runs on every prompt you send, in every Claude session on the machine. It would read the transcript, and if the thread had been idle over an hour and held over 150k, refuse the first send with the price shown. Sending again would go through.</p>
+<figure id="fig-guard" data-brief-anchor="fig-guard"><span class="lbl">11 · The same guard, built in each place</span>
+<div class="scroller"><table class="thr">
+<tr><th></th><th>Claude Code hook</th><th>Terminal Delight clock</th></tr>
+<tr><td>When you learn it is cold</td><td>after you have written the prompt and pressed Enter</td><td>before you start, on the header</td></tr>
+<tr><td>What happens to your prompt</td><td>refused once. Whether the box keeps your text is <b>unverified</b></td><td>untouched; nothing is held</td></tr>
+<tr><td>Where it works</td><td>every Claude session, inside TD or not, including the far box</td><td>Claude panes inside TD only</td></tr>
+<tr><td>Shares work with keep-warm</td><td>no</td><td>yes, the same clock</td></tr>
+<tr><td>Size</td><td>about 60 lines of Python and a test</td><td>the clock in slice 1, which keep-warm needs anyway</td></tr>
+<tr><td>Reach</td><td>machine-wide, beside the fan-out hook</td><td>this app only</td></tr>
+</table></div>
+<figcaption><b>Inside Terminal Delight the clock gives the guard for free, and it never blocks a keystroke.</b></figcaption><p class="small">Proposal. The hook column describes the other agent's recommendation. That Claude Code may clear a refused prompt from the input box is my recollection, not a measurement.</p></figure>
+<p>A hard stop inside TD, where a cold pane's first Enter is held and a second one sends, would be possible later. It means intercepting your keystroke, so I would add it only if the header alone turns out to be easy to miss.</p>
+</section>
+
+<section class="pane"><h2 id="sec-slices" data-brief-anchor="sec-slices"><span class="n">11</span> Five slices, each with its own test</h2>
+<ol>
+<li><b>The cache clock, read-only.</b> A pure function over a transcript's tail, every field an <code>Option</code>; header chips and a <code>list_panes</code> field. Tested on fixtures, including a 5-minute case and no usage line.</li>
+<li><b>The menu row and the store.</b> A deadline saved beside <code>keep_awake</code>, so a restart keeps it, and a sleep refusal. Tests: no MCP verb or socket line sets it; <code>may_sleep</code> refuses while on.</li>
+<li><b>The ping.</b> Terminal Delight as a <code>PromptBook</code> sender, rechecking the switch before Enter, plus the proof rule. Fake-clock tests, then one real hour against a Haiku stand-in, off your desktop.</li>
+<li><b>Stop and say why.</b> Miss, refusals and expiry, each named on the row and header.</li>
+<li><b>The security doc.</b> Why this differs from the removed keepalive, updated grep counts, and the walk-back: delete the ping, keep the clock and guard.</li>
+</ol>
+</section>
+
+<section class="pane"><h2 id="sec-decide" data-brief-anchor="sec-decide"><span class="n">12</span> Three choices are yours, and five were mine</h2>
+<div class="grill">
+<div class="ask" id="q-build" data-brief-anchor="q-build">
+<h3>1 · Build keep-warm in Terminal Delight, on the prompt path?</h3>
+<p class="rec"><b>Recommendation:</b> yes, in the five slices above, on a branch off <code>dev/0.5.6</code>.</p>
+</div>
+<div class="ask" id="q-guard" data-brief-anchor="q-guard">
+<h3>2 · The wake guard as a header price in TD, not a Claude Code hook?</h3>
+<p class="rec"><b>Recommendation:</b> yes. Add the hook only if you start working in Claude outside TD.</p>
+</div>
+<div class="ask" id="q-where" data-brief-anchor="q-where">
+<h3>3 · Where the reading lives, and in what unit?</h3>
+<p class="rec"><b>Recommendation:</b> header in tokens with the price on hover, a CACHE row on the wall, and a census field for agents (<a href="#sec-workshop">workshop</a>). A note on any drawing there steers it.</p>
+</div>
+<div class="ask" id="q-calls" data-brief-anchor="q-calls">
+<h3>4 · Calls I made, for you to overturn</h3>
+<dl class="facts"><dt>Length</dt><dd>counted from the click</dd><dt>Access marks</dt><dd>restrict agents, not your setting; they do not block the ping</dd><dt>Asleep pane</dt><dd>row greyed, "wakes cold"</dd><dt>A miss</dt><dd>turns it off rather than paying to rewarm (<a href="#sec-miss">section 7</a>)</dd><dt>Ping</dt><dd>asks for "warm"</dd></dl>
+<p class="rec"><b>Meanwhile:</b> the plan assumes these; nothing is built.</p>
+</div>
+</div>
+</section>
+
+<section class="pane"><h2 id="sec-doubts" data-brief-anchor="sec-doubts"><span class="n">13</span> What could make this plan wrong</h2>
+<ul>
+<li><b>An agent may act on a ping.</b> The ping asks for one word, but a model could still pick up an unfinished task. Slice 3's live hour is where that shows.</li>
+<li><b>A resumed agent may or may not hit the old cache.</b> That is why sleep is refused rather than relied on. Measuring it would let a kept-warm pane sleep and save memory.</li>
+<li><b>Overage drops the cache life to five minutes.</b> Zero calls here in 30 days, so keep-warm just stops. If you start running into overage often, that has to be revisited.</li>
+<li><b>The repository is read as source.</b> Even off by default, a timer that types into an agent is the kind of thing a security reviewer flags, as the old one was flagged.</li>
+</ul>
+</section>
+<footer><p>Primary artifact: this brief. Supporting: the <a href="00-status.md">status file</a>, the <a href="file:///home/parker/Work/reports/halo/2026-12-04-cold-thread-rewarm-or-tie-off.html">cold-thread brief</a> this follows from, and <code>docs/security/terminal-input.md</code> and <code>app/src/prompt.rs</code> on <code>dev/0.5.6</code>.</p></footer></main>
+<!--/brief-content-->
+<!--BRIEF:notes--></body></html>

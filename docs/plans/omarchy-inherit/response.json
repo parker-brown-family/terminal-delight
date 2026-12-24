@@ -1,0 +1,32 @@
+{
+  "td": "0.4",
+  "kind": "response",
+  "title": "Omarchy inheritance plan ready",
+  "weight": {
+    "confidence": "inferred",
+    "complexity": "involved",
+    "foundation": {
+      "system": "theme resolution",
+      "depth": "component"
+    }
+  },
+  "model": {
+    "layman": "The plan adds INHERIT beside INVERT. It follows Omarchy\u2019s selected colours into the outer frame and panes following outer. Turning it off restores manual colours. Existing palette translation and reload machinery can be reused. The plan is ready for one approval; implementation has not started.",
+    "brief": "Review the INHERIT toggle and its two behaviours before implementation.",
+    "evidence": [
+      "Installed Omarchy stages active colours under ~/.local/state/omarchy/current/theme/colors.toml.",
+      "The plan passed layout and annotation coverage checks at 968 and 390 pixels."
+    ],
+    "asks": [
+      "Approve Gate 1, or what should change?"
+    ],
+    "artifact": "/home/parker/Work/terminal-delight/docs/plans/omarchy-inherit/plan.html",
+    "doubts": [
+      {
+        "claim": "Manual colour edits should exit inheritance.",
+        "why": "Otherwise a colour gesture could appear to do nothing while the desktop supplies colours.",
+        "confidence": "inferred"
+      }
+    ]
+  }
+}

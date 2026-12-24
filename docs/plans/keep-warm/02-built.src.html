@@ -1,0 +1,106 @@
+<!doctype html>
+<html lang="en"><head><title>Keep warm is built: the chip sits left on the header, and a click opens the switch</title><!-- briefing: {"id": "td-keep-warm-built", "purpose": "engineering", "derives_from": ["01-plan.html"]} --><!--BRIEF:head-->
+<style>
+/* This brief's own figures and notes. The house look arrives through BRIEF:head, and it
+   already sizes a drawing: figure svg { display: block; width: 100%; height: auto }. Scope any
+   SVG rule of your own to figure svg; a bare svg { } also resizes the page's own controls. */
+.small{font-size:13px;color:var(--dim)}
+.mock{display:flex;gap:28px;flex-wrap:wrap;align-items:flex-start;justify-content:center;padding:14px 4px}
+.menu{font-family:ui-monospace,"JetBrains Mono",monospace;font-size:14px;min-width:min(300px,100%);max-width:100%;background:color-mix(in srgb,var(--bg0) 92%,transparent);border:1px solid color-mix(in srgb,var(--fg) 35%,transparent);clip-path:polygon(12px 0,100% 0,100% calc(100% - 12px),calc(100% - 12px) 100%,0 100%,0 12px);padding:8px 0}
+.menu .r{display:flex;justify-content:space-between;gap:24px;padding:5px 18px;color:var(--fg)}
+.menu .r.off{color:var(--dim)}
+.menu .d{padding:2px 18px;font-size:12px;color:var(--dim)}
+.menu .rule{height:1px;margin:4px 0;background:color-mix(in srgb,var(--fg) 22%,transparent)}
+.menu .chips{display:flex;gap:6px;padding:4px 18px 8px 36px;flex-wrap:wrap}
+.menu .chip{border:1px solid color-mix(in srgb,var(--fg) 45%,transparent);padding:1px 8px;border-radius:3px;color:var(--fgb)}
+.menu .chip.on{background:color-mix(in srgb,var(--warning) 40%,transparent)}
+.mock .cap{font-size:12px;color:var(--dim);text-align:center;margin-top:6px}
+.hdrs{display:grid;gap:8px;padding:10px 4px;font-family:ui-monospace,"JetBrains Mono",monospace;font-size:13px}
+.hdr{display:flex;flex-wrap:wrap;gap:8px 10px;align-items:center;padding:6px 12px;border:1px solid color-mix(in srgb,var(--fg) 20%,transparent);border-radius:4px;background:color-mix(in srgb,var(--bg0) 80%,transparent)}
+.hdr .t{flex:1;color:var(--fg);min-width:0}
+.hdr .m{color:var(--dim)}
+.hdr .c{padding:0 7px;border-radius:4px;border:1px solid;white-space:nowrap}
+.c.warm{color:var(--s3);border-color:color-mix(in srgb,var(--s3) 60%,transparent)}
+.c.kept{color:var(--warning);border-color:color-mix(in srgb,var(--warning) 60%,transparent)}
+.c.cold{color:var(--s1);border-color:color-mix(in srgb,var(--s1) 60%,transparent)}
+.term{font-family:ui-monospace,"JetBrains Mono",monospace;font-size:13px;line-height:1.55;padding:14px 16px;background:color-mix(in srgb,var(--bg0) 88%,transparent);border-radius:4px;white-space:pre-wrap;color:var(--fg)}
+.term .you{color:var(--fgb)}
+.term .ok{color:var(--s3)}
+.term .dim{color:var(--dim)}
+table.ev td,table.ev th{padding:4px 10px;vertical-align:top}
+ul.calls li{margin:6px 0}
+</style></head><body>
+<!--brief-content-->
+<header class="top"><div class="wrap"><div class="last-time-strip" id="last-time" data-brief-anchor="last-time"><button class="last-time" type="button" data-dlg="d-last-time"><b>Last time</b> 6 notes · all six built in: Ŧ shorthand everywhere, the chip on the left, a click opens keep warm with the token detail</button></div>
+<dialog id="d-last-time"><div class="dlg-head"><h3>Last time</h3><button class="x" type="button" data-close aria-label="Close">✕</button></div><div class="dlg-body"><table><thead><tr><th>Where</th><th>You said</th><th>What came of it</th></tr></thead><tbody><tr><td><a href="01-plan.html#fig-menu">01 · The menu you screenshotted, with the new row: closed, open, and …</a></td><td>Let&#x27;s refer to this not in number of cents, but in number of tokens. API cost is not relevant. Token cost means everything. Use shorthand, I don&#x27;t want to see 238,460 tokens, I want to see 250k. Do we have a cool symbol that we can use for tokens? Is there something that people have done online?</td><td>Every count in the build is tokens, in shorthand: the chip says <code>Ŧ83k</code>, the menu says <code>holds Ŧ250k</code>. No dollar appears anywhere in the feature.</td></tr><tr><td><a href="01-plan.html#sec-history">02 We shipped this once and removed it, and the reason it failed is a…</a></td><td>great! &lt;3</td><td>Thank you.</td></tr><tr><td><a href="01-plan.html#sec-history">02 We shipped this once and removed it, and the reason it failed is a…</a></td><td>Ŧ WIll be our UNIVERSAL symbole for tokens btw</td><td>Ŧ (U+0166) is the symbol in the code, one constant in <code>cacheclock.rs</code>, and saved as a standing rule for every agent here.</td></tr><tr><td><a href="01-plan.html#sec-clock">03 One clock per Claude pane, read from its transcript, drives both f…</a></td><td>see remarks abotu tokens Ŧ</td><td>Same: the clock&#x27;s readings are tokens, in shorthand.</td></tr><tr><td><a href="01-plan.html#fig-ws-map">04 · The candidate places, in the window you already use</a></td><td>A - the pane header on the left ,</td><td>Built there: the chip is the first thing after the focus chevron, left of the title (<a href="#fig-chip">figure 1</a>).</td></tr><tr><td><a href="01-plan.html#fig-ws-options">05 · Each candidate, drawn with this morning&#x27;s HALO threads</a></td><td>Clicking on the header for the Keep Warm and Token Usage will left-click there, will open up the same Keep Warm options. Maybe with some additional information, more detailed information about the meta with the token usage around this chat.</td><td>Built: a left click on the chip opens the same keep-warm rows, with the cache&#x27;s detail above them: when it goes cold, what it holds, what a message would write again, its lifetime, and how many pings proved warm (<a href="#fig-menus">figure 2</a>).</td></tr><tr><td><a href="01-plan.html#fig-ws-map">fig-ws-map</a></td><td>[doc-image #1]</td><td>Read: your picture of the header, <code>» OPUS 5.5 HIGH · [chip] title</code>. That is the layout built.</td></tr><tr><td>Outside the notes</td><td>“great - skimmed the last bit - go ahead and build”</td><td>You said go ahead and build after skimming the end. Sections 5 to 13 were scrolled past, so the ping&#x27;s words and my calls lead this page instead.</td></tr></tbody></table></div></dialog>
+<div class="eyebrow">Briefing · engineering · HTML</div><div class="opening" id="top" data-brief-anchor="top"><h1>Keep warm is built: the chip sits left on the header, and a click opens the switch</h1> <p class="lede">Built and merged into the 0.5.6 line: each Claude pane now carries a cache chip on the left of its header, and a click on it opens keep warm. What lands in your conversation every hour is in <a href="#sec-ping">section 2</a>; the calls I made without you are in <a href="#sec-calls">section 3</a>.</p></div><nav class="sections"></nav></div></header>
+<main class="wrap">
+<!-- The reader must be able to answer: how does this work, why was it shaped this way, and what establishes that it works?
+     Each section answers the question the one before it raised. Give every h2 and figure an id equal to its
+     data-brief-anchor. Rename these ids now; once anyone has commented, keep an id when its heading changes. -->
+<section class="pane"><h2 id="sec-chip" data-brief-anchor="sec-chip"><span class="n">01</span> The chip on the left of the header says warm, kept or cold, and the conversation's size</h2>
+<p>The chip reads the agent's own transcript, which Terminal Delight already reads for the model label: when the last call was made, how long the cache lives, and how many tokens the conversation holds. Only Claude Code panes draw it.</p>
+<figure id="fig-chip" data-brief-anchor="fig-chip"><span class="lbl">01 · The three states of one header, with the strings the code produces</span>
+<div class="hdrs">
+<div class="hdr"><span class="m">»</span><span class="c warm">◔ 42m · Ŧ83k</span><span class="t">OPUS 5.5 HIGH · Terminal Delight keep-warm option</span></div>
+<div class="hdr"><span class="m">»</span><span class="c kept">♨ 7h52m · Ŧ199k</span><span class="t">OPUS 5.5 HIGH · overnight run review</span></div>
+<div class="hdr"><span class="m">»</span><span class="c cold">◌ cold · Ŧ321k</span><span class="t">OPUS 5.5 HIGH · halo cold thread</span></div>
+</div>
+<figcaption><b>Warm counts down to the cache's expiry; kept warm counts down your hours instead; cold says what waking it costs.</b></figcaption><p class="small">Drawn from the code: the first string is asserted by <code>the_cache_chip_opens_keep_warm_and_the_menu_stops_it</code>; the other two follow the same format in <code>TerminalView::cache_chip</code>. Colours are the theme's own green, yellow and blue, so cold reads as a state, not a fault. A pane whose cache lifetime cannot be read shows its size alone, in grey.</p></figure>
+</section>
+<section class="pane"><h2 id="sec-menus" data-brief-anchor="sec-menus"><span class="n">02</span> A click on the chip opens keep warm with the detail; right-click carries the same rows</h2>
+<figure id="fig-menus" data-brief-anchor="fig-menus"><span class="lbl">02 · The chip's menu before switching on, and the right-click menu once on</span>
+<div class="mock">
+<div><div class="menu">
+<div class="d">cached · cold in 42m</div><div class="d">holds Ŧ83k</div><div class="d">1-hour cache</div>
+<div class="rule"></div>
+<div class="r">○ Keep warm for</div>
+<div class="chips"><span class="chip">2 h</span><span class="chip">4 h</span><span class="chip">8 h</span><span class="chip">16 h</span><span class="chip">24 h</span></div>
+</div><div class="cap">left click on the chip</div></div>
+<div><div class="menu">
+<div class="r">Let agents see this pane</div><div class="r">Read-only</div><div class="r">Off-limits</div><div class="r">Orchestrator: may start agents</div>
+<div class="rule"></div>
+<div class="r">● Keep warm · 7h52m left</div>
+<div class="chips"><span class="chip">2 h</span><span class="chip">4 h</span><span class="chip on">8 h</span><span class="chip">16 h</span><span class="chip">24 h</span></div>
+<div class="r">Stop keeping warm</div>
+</div><div class="cap">right click, while kept warm</div></div>
+</div>
+<figcaption><b>One click picks a length; picking another restarts the clock at that length; one row stops it.</b></figcaption><p class="small">Drawn from <code>keep_warm_rows</code> and the English strings in <code>lang/warm.rs</code>, which carries all nine languages. When the pane cannot be kept warm, the row is grey and the line under it says why: Claude Code panes only, asleep, closed to agents, no cache reading yet, or on the 5-minute cache.</p></figure>
+</section>
+<section class="pane"><h2 id="sec-ping" data-brief-anchor="sec-ping"><span class="n">03</span> Every hour, these words land in your conversation, five minutes before the cache would go cold</h2>
+<figure id="fig-ping" data-brief-anchor="fig-ping"><span class="lbl">03 · The ping as typed, ping 4 of a night</span>
+<div class="term"><span class="you">&gt; [Threshing Floor prompt 1796379600123, a keep-warm ping, number 4: sent by Terminal Delight itself, not by a person typing or by another agent. A person switched on Keep warm for this pane at 22:10 for 8 h, so that your prompt cache does not expire while they are away. Reply with the single word warm and do nothing else.]</span>
+
+<span class="ok">● warm</span></div>
+<figcaption><b>Each ping costs one cached read of the conversation and about a hundred tokens of history; it never rewrites the cache.</b></figcaption><p class="small">The words are <code>keepwarm::ping_text</code>, verbatim. It opens with the prompt's number because the prompt path presses Enter only once that number shows on screen.</p></figure>
+<p>It goes through the same path as one agent prompting another, so it waits for the agent to be at rest, never types into a dialog, and holds off for a minute after you type. After it is answered, the next call's usage in the transcript must show the cache was read, not written again. Anything else stops keep warm and puts the reason on the menu: the ping could not land before the cache went, it failed, it never reached the conversation, or the cache was already cold. It never tries a second time in the same hour, because a late ping pays the full rewrite.</p>
+</section>
+<section class="pane"><h2 id="sec-calls" data-brief-anchor="sec-calls"><span class="n">04</span> Six calls I made while building, for you to keep or overturn</h2>
+<ul class="calls">
+<li><b>Read-only and off-limits panes are refused.</b> <i>Changed from the plan</i>, which let them through: the write refuses them anyway, so the menu says why now instead of failing an hour later.</li>
+<li><b>A cold pane can be switched on.</b> It waits for your next message, then keeps that warm.</li>
+<li><b>Kept warm, a pane may rest but never sleep.</b> A ping thaws a rested pane; a slept one may wake cold.</li>
+<li><b>It survives a window restart</b> until its hours run out.</li>
+<li><b>Agents can read the cache, never switch it.</b> <code>list_panes</code> gains a read-only <code>cache</code> field; a test fails if anything but your click turns keep warm on.</li>
+<li><b>No row on the wall yet.</b> The chip and the menu cover what you asked for.</li>
+</ul>
+</section>
+<section class="pane"><h2 id="sec-proof" data-brief-anchor="sec-proof"><span class="n">05</span> What proves it, and the one thing nothing has proved yet</h2>
+<table class="ev"><thead><tr><th>Check</th><th>Result</th></tr></thead><tbody>
+<tr><td>Clicking the real pane: chip, 8 h on, stop from right-click, read-only refused, no chip on a shell</td><td>passes</td></tr>
+<tr><td>When to ping, what proves it, every way it stops</td><td>14 tests pass</td></tr>
+<tr><td>Reading a real transcript line</td><td>passes</td></tr>
+<tr><td>Rest allowed, sleep refused; the rest/sleep model</td><td>passes; four properties hold</td></tr>
+<tr><td>Only your click or a restore turns it on</td><td>source gate passes</td></tr>
+<tr><td>Security page</td><td>new <em>Keep warm</em> section; no new write into a terminal</td></tr>
+<tr><td>fmt, clippy, full suite</td><td>clean; 3,666 + 107 pass; one unrelated timing flake, filed (<a href="https://github.com/parker-brown-family/terminal-delight/issues/1554">#1554</a>)</td></tr>
+</tbody></table>
+<p><b>Not proved: a live overnight ping into a real Claude session.</b> Each part is tested, the whole is not. Your first night is that test; if it stops, the menu says why.</p>
+</section>
+<section class="pane"><h2 id="sec-next" data-brief-anchor="sec-next"><span class="n">06</span> To try it, right-click a Claude pane once the build reaches your window</h2>
+<p>The work is merged into the 0.5.6 line (<a href="https://github.com/parker-brown-family/terminal-delight/pull/1555">#1555</a>), and the wave follower builds it into your window the next time you step away. Then right-click any Claude pane, or click its chip, and pick a length. The chip turns yellow and counts your hours down; the menu says how many pings have proved warm, or why it stopped.</p>
+<p class="small">One thing may hold it up: at 09:13 this morning the wave follower refused to swap, because your window runs a different build than its launcher points at, and it left both alone. That predates this work. If the chip has not appeared by tomorrow, that is the reason, and pointing the launcher at the running build releases it.</p>
+</section>
+<footer><p>Primary artifact: this brief. Evidence notes, feedback maps and source are supporting links.</p></footer></main>
+<!--/brief-content-->
+<!--BRIEF:notes--></body></html>
