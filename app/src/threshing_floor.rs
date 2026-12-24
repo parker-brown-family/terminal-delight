@@ -946,6 +946,9 @@ pub enum Refusal {
     BadQuestion,
     /// The asker or the target is not in this window.
     Gone,
+    /// The window did not take the ask up in time, and now never will:
+    /// nothing was done, so asking again is safe (issue #1577).
+    Unanswered,
     /// A copy was asked of a pane whose agent is not Claude or Codex.
     CannotCopy,
     /// The asker's earlier copy is still running or waiting for a person.
@@ -997,6 +1000,7 @@ impl Refusal {
             Self::OwnPane => "that is your own pane",
             Self::BadQuestion => "the question is empty or longer than 4,000 characters",
             Self::Gone => "the asking pane or the pane asked is not in this window",
+            Self::Unanswered => "the window did not answer within five seconds, so nothing was done; asking again is safe",
             Self::CannotCopy => "a read-only copy can be made of a Claude or Codex agent only",
             Self::Busy => "your earlier copy is still running or waiting for a person; read it with ask_answer first",
             Self::ConversationUnnamed => "the agent in that pane has not named its conversation, so a copy would be of a guess",

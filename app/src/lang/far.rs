@@ -97,6 +97,30 @@ pub struct Far {
     pub elsewhere: &'static str,
     /// Under the sharing chips when this window's agent access switch is off, so nothing set there takes effect.
     pub st_mcp_off: &'static str,
+    /// Row title in This machine: the sessions on this machine other than the one this window shows.
+    pub st_local: &'static str,
+    /// Under it, when there are some.
+    pub st_local_sub: &'static str,
+    /// Under it, when there are none.
+    pub st_local_none: &'static str,
+    /// Under a session here whose terminals run with no window showing them.
+    pub st_local_idle: &'static str,
+    /// Under a session here that is saved and not running.
+    pub st_local_saved: &'static str,
+    /// Under a session here that a window is showing now.
+    pub st_local_window: &'static str,
+    /// Under a session here whose host does not answer this build.
+    pub st_local_unreachable: &'static str,
+    /// When it was last saved. {age} is a short age such as 5m or 3h.
+    pub st_local_saved_ago: &'static str,
+    /// How many panes it holds. {n} is a number.
+    pub st_local_panes: &'static str,
+    /// The workspace it was last saved on. {name} is the workspace's name.
+    pub st_local_workspace: &'static str,
+    /// The button that opens a session here in a new window.
+    pub st_local_open: &'static str,
+    /// Shown briefly after that button is pressed. {key} is the session's name.
+    pub st_local_opening: &'static str,
 }
 
 pub const EN: Far = Far {
@@ -145,6 +169,18 @@ pub const EN: Far = Far {
     st_opening: "Opening {machine} in a new window…",
     elsewhere: "elsewhere",
     st_mcp_off: "Agent access is off in this window, so its agents are shared with nobody yet. Switch it on under Sharing & access.",
+    st_local: "Other sessions on this machine",
+    st_local_sub: "A new window opens the most recent one nobody is showing. Open any of them here.",
+    st_local_none: "None. This window shows the only session on this machine.",
+    st_local_idle: "Running, and no window is showing it.",
+    st_local_saved: "Saved and not running. Opening it starts its terminals again.",
+    st_local_window: "A window is showing it.",
+    st_local_unreachable: "Its host does not answer this build, so it is left alone.",
+    st_local_saved_ago: "saved {age} ago",
+    st_local_panes: "panes: {n}",
+    st_local_workspace: "workspace {name}",
+    st_local_open: "Open",
+    st_local_opening: "Opening session {key} in a new window…",
 };
 
 pub const ES: Far = Far {
@@ -193,6 +229,18 @@ pub const ES: Far = Far {
     st_opening: "Abriendo {machine} en una ventana nueva…",
     elsewhere: "en otra parte",
     st_mcp_off: "El acceso de agentes está apagado en esta ventana, así que sus agentes aún no se comparten con nadie. Actívalo en Compartir y acceso.",
+    st_local: "Otras sesiones en esta máquina",
+    st_local_sub: "Una ventana nueva abre la más reciente que nadie está mostrando. Abre cualquiera desde aquí.",
+    st_local_none: "Ninguna. Esta ventana muestra la única sesión de esta máquina.",
+    st_local_idle: "En marcha, y ninguna ventana la muestra.",
+    st_local_saved: "Guardada y detenida. Al abrirla, sus terminales vuelven a arrancar.",
+    st_local_window: "Una ventana la está mostrando.",
+    st_local_unreachable: "Su anfitrión no responde a esta versión, así que se deja en paz.",
+    st_local_saved_ago: "guardada hace {age}",
+    st_local_panes: "paneles: {n}",
+    st_local_workspace: "espacio de trabajo {name}",
+    st_local_open: "Abrir",
+    st_local_opening: "Abriendo la sesión {key} en una ventana nueva…",
 };
 
 pub const DE: Far = Far {
@@ -241,6 +289,18 @@ pub const DE: Far = Far {
     st_opening: "{machine} wird in einem neuen Fenster geöffnet…",
     elsewhere: "anderswo",
     st_mcp_off: "Der Agentenzugriff ist in diesem Fenster aus, seine Agenten werden also noch mit niemandem geteilt. Schalte ihn unter Freigabe & Zugriff ein.",
+    st_local: "Andere Sitzungen auf diesem Rechner",
+    st_local_sub: "Ein neues Fenster öffnet die jüngste, die gerade niemand zeigt. Hier lässt sich jede öffnen.",
+    st_local_none: "Keine. Dieses Fenster zeigt die einzige Sitzung auf diesem Rechner.",
+    st_local_idle: "Läuft, und kein Fenster zeigt sie.",
+    st_local_saved: "Gespeichert, läuft nicht. Beim Öffnen starten ihre Terminals neu.",
+    st_local_window: "Ein Fenster zeigt sie gerade.",
+    st_local_unreachable: "Ihr Host antwortet diesem Build nicht, deshalb bleibt sie unberührt.",
+    st_local_saved_ago: "vor {age} gespeichert",
+    st_local_panes: "Bereiche: {n}",
+    st_local_workspace: "Arbeitsbereich {name}",
+    st_local_open: "Öffnen",
+    st_local_opening: "Sitzung {key} wird in einem neuen Fenster geöffnet…",
 };
 
 pub const FR: Far = Far {
@@ -289,6 +349,18 @@ pub const FR: Far = Far {
     st_opening: "Ouverture de {machine} dans une nouvelle fenêtre…",
     elsewhere: "ailleurs",
     st_mcp_off: "L'accès des agents est coupé dans cette fenêtre : ses agents ne sont encore partagés avec personne. Activez-le sous Partage et accès.",
+    st_local: "Autres sessions sur cette machine",
+    st_local_sub: "Une nouvelle fenêtre ouvre la plus récente que personne n'affiche. Ouvrez-en une ici.",
+    st_local_none: "Aucune. Cette fenêtre affiche la seule session de cette machine.",
+    st_local_idle: "En cours, et aucune fenêtre ne l'affiche.",
+    st_local_saved: "Enregistrée, arrêtée. L'ouvrir relance ses terminaux.",
+    st_local_window: "Une fenêtre l'affiche.",
+    st_local_unreachable: "Son hôte ne répond pas à cette version, elle est donc laissée tranquille.",
+    st_local_saved_ago: "enregistrée il y a {age}",
+    st_local_panes: "volets : {n}",
+    st_local_workspace: "espace de travail {name}",
+    st_local_open: "Ouvrir",
+    st_local_opening: "Ouverture de la session {key} dans une nouvelle fenêtre…",
 };
 
 pub const RU: Far = Far {
@@ -337,6 +409,18 @@ pub const RU: Far = Far {
     st_opening: "{machine} открывается в новом окне…",
     elsewhere: "в другом окне",
     st_mcp_off: "Доступ агентов в этом окне выключен, поэтому его агенты пока ни с кем не делятся. Включите его в разделе «Общий доступ».",
+    st_local: "Другие сеансы на этой машине",
+    st_local_sub: "Новое окно открывает самый свежий, который никто не показывает. Отсюда можно открыть любой.",
+    st_local_none: "Нет. Это окно показывает единственный сеанс на этой машине.",
+    st_local_idle: "Работает, и ни одно окно его не показывает.",
+    st_local_saved: "Сохранён и не запущен. При открытии его терминалы запустятся снова.",
+    st_local_window: "Его показывает окно.",
+    st_local_unreachable: "Его хост не отвечает этой сборке, поэтому он не трогается.",
+    st_local_saved_ago: "сохранён {age} назад",
+    st_local_panes: "панели: {n}",
+    st_local_workspace: "рабочее место {name}",
+    st_local_open: "Открыть",
+    st_local_opening: "Сеанс {key} открывается в новом окне…",
 };
 
 pub const ZH: Far = Far {
@@ -385,6 +469,18 @@ pub const ZH: Far = Far {
     st_opening: "正在新窗口中打开 {machine}…",
     elsewhere: "在别处",
     st_mcp_off: "此窗口的代理访问已关闭，因此它的代理尚未与任何机器共享。请在“共享与访问”中开启。",
+    st_local: "这台机器上的其他会话",
+    st_local_sub: "新窗口会打开最近一个没有人在看的会话。可以在这里打开任意一个。",
+    st_local_none: "没有。这个窗口显示的是这台机器上唯一的会话。",
+    st_local_idle: "正在运行，没有窗口在显示它。",
+    st_local_saved: "已保存，未运行。打开后它的终端会重新启动。",
+    st_local_window: "有一个窗口正在显示它。",
+    st_local_unreachable: "它的主机不回应这个版本，所以不去动它。",
+    st_local_saved_ago: "{age}前保存",
+    st_local_panes: "窗格：{n}",
+    st_local_workspace: "工作区 {name}",
+    st_local_open: "打开",
+    st_local_opening: "正在新窗口中打开会话 {key}…",
 };
 
 pub const JA: Far = Far {
@@ -433,6 +529,18 @@ pub const JA: Far = Far {
     st_opening: "{machine} を新しいウィンドウで開いています…",
     elsewhere: "別の場所",
     st_mcp_off: "このウィンドウではエージェントのアクセスがオフのため、まだどこにも共有されていません。「共有とアクセス」でオンにしてください。",
+    st_local: "このマシンの他のセッション",
+    st_local_sub: "新しいウィンドウは、誰も表示していない最新のセッションを開きます。ここからどれでも開けます。",
+    st_local_none: "ありません。このウィンドウがこのマシン唯一のセッションを表示しています。",
+    st_local_idle: "実行中で、どのウィンドウにも表示されていません。",
+    st_local_saved: "保存済みで停止中です。開くとターミナルが再び起動します。",
+    st_local_window: "ウィンドウが表示しています。",
+    st_local_unreachable: "ホストがこのビルドに応答しないため、そのままにしています。",
+    st_local_saved_ago: "{age}前に保存",
+    st_local_panes: "ペイン：{n}",
+    st_local_workspace: "ワークスペース {name}",
+    st_local_open: "開く",
+    st_local_opening: "セッション {key} を新しいウィンドウで開いています…",
 };
 
 pub const KO: Far = Far {
@@ -481,6 +589,18 @@ pub const KO: Far = Far {
     st_opening: "{machine}을(를) 새 창에서 여는 중…",
     elsewhere: "다른 곳",
     st_mcp_off: "이 창의 에이전트 접근이 꺼져 있어 아직 아무와도 공유되지 않습니다. 공유 및 접근에서 켜세요.",
+    st_local: "이 컴퓨터의 다른 세션",
+    st_local_sub: "새 창은 아무도 보고 있지 않은 가장 최근 세션을 엽니다. 여기서 어느 것이든 열 수 있습니다.",
+    st_local_none: "없습니다. 이 창이 이 컴퓨터의 유일한 세션을 보여 주고 있습니다.",
+    st_local_idle: "실행 중이며 이를 보여 주는 창이 없습니다.",
+    st_local_saved: "저장되었고 실행 중이 아닙니다. 열면 터미널이 다시 시작됩니다.",
+    st_local_window: "창 하나가 보여 주고 있습니다.",
+    st_local_unreachable: "호스트가 이 빌드에 응답하지 않아 그대로 둡니다.",
+    st_local_saved_ago: "{age} 전에 저장됨",
+    st_local_panes: "창 분할: {n}",
+    st_local_workspace: "작업 공간 {name}",
+    st_local_open: "열기",
+    st_local_opening: "세션 {key}을(를) 새 창에서 여는 중…",
 };
 
 pub const HI: Far = Far {
@@ -529,4 +649,16 @@ pub const HI: Far = Far {
     st_opening: "{machine} नई विंडो में खुल रही है…",
     elsewhere: "कहीं और",
     st_mcp_off: "इस विंडो में एजेंट पहुँच बंद है, इसलिए इसके एजेंट अभी किसी से साझा नहीं हैं। इसे साझाकरण और पहुँच में चालू करें।",
+    st_local: "इस मशीन के दूसरे सत्र",
+    st_local_sub: "नई विंडो सबसे हाल का वह सत्र खोलती है जिसे कोई नहीं दिखा रहा। यहाँ से कोई भी खोलें।",
+    st_local_none: "कोई नहीं। यह विंडो इस मशीन का अकेला सत्र दिखा रही है।",
+    st_local_idle: "चल रहा है, और कोई विंडो इसे नहीं दिखा रही।",
+    st_local_saved: "सहेजा गया है और चल नहीं रहा। खोलने पर इसके टर्मिनल फिर शुरू होंगे।",
+    st_local_window: "एक विंडो इसे दिखा रही है।",
+    st_local_unreachable: "इसका होस्ट इस बिल्ड को जवाब नहीं देता, इसलिए इसे छेड़ा नहीं जाता।",
+    st_local_saved_ago: "{age} पहले सहेजा",
+    st_local_panes: "पेन: {n}",
+    st_local_workspace: "वर्कस्पेस {name}",
+    st_local_open: "खोलें",
+    st_local_opening: "सत्र {key} नई विंडो में खुल रहा है…",
 };

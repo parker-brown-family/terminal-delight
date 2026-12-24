@@ -30,9 +30,24 @@ pub(crate) struct TeamState {
     /// one, whatever the switch says.
     pub(crate) orchestrators: std::collections::BTreeSet<threshing_floor::SeatId>,
     pending: Vec<PendingTeam>,
+    /// Members their coordinator's `close_team` allowed, closed on the next
+    /// pass that has a window, each looked at again first.
+    closing: Vec<PendingClose>,
+}
+
+/// A member its coordinator asked to close, and was allowed to.
+pub(crate) struct PendingClose {
+    coordinator: gpui::WeakEntity<TerminalView>,
+    member: gpui::WeakEntity<TerminalView>,
 }
 
 impl TeamState {
+    /// How many teams are allowed and waiting for the next pass to start.
+    #[cfg(test)]
+    pub(crate) fn queued(&self) -> usize {
+        self.pending.len()
+    }
+
     pub(crate) fn from_saved(
         saved: Vec<team::Record>,
         orchestrators: Vec<threshing_floor::SeatId>,
@@ -41,6 +56,7 @@ impl TeamState {
             teams: team::Teams::from_saved(saved),
             orchestrators: orchestrators.into_iter().collect(),
             pending: vec![],
+            closing: vec![],
         }
     }
 }
@@ -123,6 +139,258 @@ impl Workspace {
         n
     }
 
+    /// The panes [`Self::team_live`] counts, each named the way the left bar
+    /// and the pane's own name say it, never by a title a program set.
+    fn team_holders(&self, cx: &App) -> Vec<String> {
+        let mut names = vec![];
+        for (ti, tab) in self.tabs.iter().enumerate() {
+            let mut leaves = vec![];
+            tab.root.leaves(&mut leaves);
+            for l in leaves {
+                let v = l.read(cx);
+                if v.team_member || v.seat.is_some_and(|s| self.team.teams.is_member(s)) {
+                    let own = v.name.clone().filter(|n| !n.is_empty());
+                    let header = own.unwrap_or_else(|| "unnamed pane".into());
+                    names
+                        .push(threshing_floor::PaneName::new(&self.spine_path(ti), &header).full());
+                }
+            }
+        }
+        names
+    }
+
+    /// What the window sees of `member` for its coordinator's `close_team`.
+    fn team_member_look(
+        &self,
+        coordinator: &Entity<TerminalView>,
+        member: &Entity<TerminalView>,
+        cx: &App,
+    ) -> team::MemberLook {
+        let v = member.read(cx);
+        let now = crate::prompt::now_ms();
+        let seat = v.seat;
+        let pid = v.shell_pid();
+        // The rules a prompt along the coordinator's line is held to, for a
+        // member whose agent may have ended: closing it is no less than
+        // prompting it, and an ended agent is still the team's to close.
+        let mut party = crate::threshing_floor_view::prompt_party(v);
+        party.is_agent = true;
+        let line = threshing_floor::decide_prompt(
+            &self.mcp,
+            &self.chart,
+            &self.floor_orgs,
+            &coordinator.read(cx).party(),
+            &party,
+            coordinator.entity_id() == member.entity_id(),
+            1,
+        );
+        team::MemberLook {
+            seen: v.prompt_seen(),
+            at_shell: v.mode == pane::PaneMode::Shell,
+            typed_in: v
+                .person_key_ms()
+                .is_some_and(|t| now.saturating_sub(t) < crate::prompt::QUIET_MS),
+            prompted: self.prompts.open().any(|s| {
+                (seat.is_some() && s.to == seat) || pid.is_some_and(|p| p == s.target_pid)
+            }),
+            line,
+        }
+    }
+
+    /// An agent's `close_team`: close the members of the teams it started
+    /// that are at rest, so they stop holding the window's count (issue
+    /// 1578). Decided here; the panes close on the next pass, which looks at
+    /// each again. A closed pane goes to the trash, where a person can bring
+    /// it back, like a pane a person closes.
+    pub(crate) fn team_close(
+        &mut self,
+        caller_pane: u64,
+        name: Option<&str>,
+        cx: &mut Context<Self>,
+    ) -> mcp::AskReply {
+        let Some(coordinator) = self.leaf_by_pane_id(caller_pane, cx) else {
+            return refused(
+                "caller_unverified",
+                "the pane you are calling from is not in this window.",
+            );
+        };
+        if !self.mcp.enabled {
+            return refused("mcp_disabled", "MCP exposure is disabled.");
+        }
+        if !self.mcp.team {
+            return refused(
+                "team_policy_refused",
+                "High trust agentic is off in this window, so an agent cannot close other agents here. Ask your person.",
+            );
+        }
+        let seat = coordinator.read(cx).seat;
+        let Some(seat) = seat.filter(|s| self.team.orchestrators.contains(s)) else {
+            return refused(
+                "team_policy_refused",
+                "your pane is not promoted to orchestrator, and only the orchestrator that started a team may close it. Ask your person.",
+            );
+        };
+        let worn = self.team_worn_seats(cx);
+        self.team.teams.retain_seats(&|s| worn.contains(&s));
+        let mine: Vec<team::Record> = self
+            .team
+            .teams
+            .saved()
+            .iter()
+            .filter(|t| t.by == seat)
+            .cloned()
+            .collect();
+        if mine.is_empty() {
+            return refused(
+                "no_team",
+                "you have no team running in this window: every agent a team of yours started has already closed, or you started none.",
+            );
+        }
+        let chosen: Vec<&team::Record> = match name {
+            Some(n) => mine.iter().filter(|t| t.name == n).collect(),
+            None => mine.iter().collect(),
+        };
+        if chosen.is_empty() {
+            let yours: Vec<String> = mine.iter().map(|t| format!("{:?}", t.name)).collect();
+            return refused(
+                "no_team",
+                &format!(
+                    "none of your teams is called {:?}. Yours: {}.",
+                    name.unwrap_or_default(),
+                    yours.join(", ")
+                ),
+            );
+        }
+        let mut closing = vec![];
+        let mut kept = vec![];
+        for record in &chosen {
+            for member_seat in &record.members {
+                let Some(member) = self.threshing_floor_seat_leaf(*member_seat, cx) else {
+                    continue;
+                };
+                // Named as the left bar names it, with the role the team gave.
+                let who = {
+                    let ti = self.tab_with_leaf(member.entity_id());
+                    let role = member.read(cx).name.clone().unwrap_or_default();
+                    let spine = ti.map(|ti| self.spine_path(ti)).unwrap_or_default();
+                    threshing_floor::PaneName::new(&spine, &role).full()
+                };
+                let already = self
+                    .team
+                    .closing
+                    .iter()
+                    .any(|c| c.member.entity_id() == member.entity_id());
+                match team::may_close(&self.team_member_look(&coordinator, &member, cx)) {
+                    Ok(()) => {
+                        if !already {
+                            self.team.closing.push(PendingClose {
+                                coordinator: coordinator.downgrade(),
+                                member: member.downgrade(),
+                            });
+                        }
+                        closing.push(serde_json::json!({ "team": record.name, "name": who }));
+                    }
+                    Err(why) => kept
+                        .push(serde_json::json!({ "team": record.name, "name": who, "why": why })),
+                }
+            }
+        }
+        if !closing.is_empty() {
+            cx.notify();
+        }
+        let say = |list: &[serde_json::Value], with_why: bool| -> String {
+            list.iter()
+                .map(|m| {
+                    let name = m["name"].as_str().unwrap_or_default();
+                    match m["why"].as_str() {
+                        Some(why) if with_why => format!("{name} ({why})"),
+                        _ => name.to_string(),
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join("; ")
+        };
+        let mut text = if closing.is_empty() {
+            "Nothing was closed.".to_string()
+        } else {
+            format!(
+                "Closing {} of your team's agents within a second: {}. Each goes to the trash, where your person can bring it back, and stops counting toward the window's limit. One that starts working or is typed in before then stays open; read list_panes to see which closed.",
+                closing.len(),
+                say(&closing, false)
+            )
+        };
+        if !kept.is_empty() {
+            text.push_str(&format!(
+                " Kept open, not at rest: {}. Call close_team again once they are.",
+                say(&kept, true)
+            ));
+        }
+        said(
+            text,
+            serde_json::json!({ "closing": closing, "kept": kept }),
+        )
+    }
+
+    /// Close the members `close_team` allowed, each looked at again: the
+    /// switch, the coordinator's promotion and the member's rest can all
+    /// have changed in the second since. A tab left holding only members
+    /// being closed goes to the trash as one tab.
+    fn team_close_drain(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let mut doomed: Vec<Entity<TerminalView>> = vec![];
+        for c in std::mem::take(&mut self.team.closing) {
+            let (Some(coordinator), Some(member)) = (c.coordinator.upgrade(), c.member.upgrade())
+            else {
+                continue;
+            };
+            let promoted = coordinator
+                .read(cx)
+                .seat
+                .is_some_and(|s| self.team.orchestrators.contains(&s));
+            let in_window = self.tab_with_leaf(member.entity_id()).is_some();
+            if !self.mcp.enabled || !self.mcp.team || !promoted || !in_window {
+                continue;
+            }
+            if team::may_close(&self.team_member_look(&coordinator, &member, cx)).is_err() {
+                continue;
+            }
+            doomed.push(member);
+        }
+        if doomed.is_empty() {
+            return;
+        }
+        eprintln!(
+            "terminal-delight: close_team is closing {} agents",
+            doomed.len()
+        );
+        // Closing gives the keyboard to whatever is left; a person typing
+        // elsewhere gets it back, unless it was in a pane now closed.
+        let held = window.focused(cx);
+        let held_closed = doomed
+            .iter()
+            .any(|m| m.focus_handle(cx).contains_focused(window, cx));
+        while let Some(member) = doomed.pop() {
+            let Some(ti) = self.tab_with_leaf(member.entity_id()) else {
+                continue;
+            };
+            let mut leaves = vec![];
+            self.tabs[ti].root.leaves(&mut leaves);
+            let ids: Vec<gpui::EntityId> = leaves.iter().map(|l| l.entity_id()).collect();
+            let whole = ids
+                .iter()
+                .all(|id| *id == member.entity_id() || doomed.iter().any(|d| d.entity_id() == *id));
+            if whole && self.tabs.len() > 1 {
+                doomed.retain(|d| !ids.contains(&d.entity_id()));
+                self.close_tab(ti, window, cx);
+            } else {
+                self.close_pane(member.entity_id(), window, cx);
+            }
+        }
+        if let Some(h) = held.filter(|_| !held_closed) {
+            window.focus(&h, cx);
+            window.defer(cx, move |w, cx| w.focus(&h, cx));
+        }
+    }
+
     /// An agent's `start_team`, decided. Nothing is started in this call: a
     /// pane needs a window to be built in, and this answers a connection that
     /// has none. What is allowed here starts on the next pass
@@ -164,6 +432,19 @@ impl Workspace {
                 "terminal-delight: start_team refused for pane {caller_pane}: {}",
                 why.split('.').next().unwrap_or(&why)
             );
+            // The count's refusal names who holds it, so the agent can close
+            // its own with close_team or tell its person which to close
+            // (issue 1578).
+            if team::refused_for_room(&asker, spec.members.len()) {
+                let mut held = self.team_holders(cx);
+                if queued > 0 {
+                    held.push(format!("{queued} more allowed a moment ago and starting"));
+                }
+                return refused(
+                    "team_policy_refused",
+                    &format!("{why} Holding the count: {}.", held.join("; ")),
+                );
+            }
             return refused("team_policy_refused", &why);
         }
         if !spec.project.is_dir() {
@@ -259,6 +540,9 @@ impl Workspace {
     /// Start the teams that were allowed. Called on a short clock with a
     /// window to build panes in.
     pub(crate) fn team_drain(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.team.closing.is_empty() {
+            self.team_close_drain(window, cx);
+        }
         if self.team.pending.is_empty() {
             return;
         }
@@ -677,6 +961,114 @@ mod tests {
                 v.adopt_presentation(carried, cx);
             });
             assert!(lead.read(cx).team_member, "carried through the hand-over");
+        });
+    }
+
+    /// Issue 1578, end to end through the window: a full count is refused
+    /// and the refusal names the pane holding it; the coordinator's
+    /// close_team keeps a member it has no prompt line to, closes it once the
+    /// line is there and it is at rest, and the next start_team is past the
+    /// count. Another coordinator's team is never closed.
+    #[gpui::test]
+    fn close_team_closes_a_member_at_rest_and_frees_the_count(cx: &mut gpui::TestAppContext) {
+        let _warp = crate::warp::WARP_SERIAL
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let (ws, cx) = window(cx);
+        let dir = crate::threshing_floor_view::prompt_scratch("close-team");
+        let worker = crate::threshing_floor_view::prompt_worker(
+            &ws,
+            cx,
+            &dir.join("worker.log"),
+            "? for shortcuts",
+        );
+        let project = std::env::temp_dir();
+        let limit = crate::agentcfg::load().team_live_max();
+        let close = |ws: &mut Workspace, cx: &mut Context<Workspace>| {
+            said_text(&ws.ask_bridge(
+                &mcp::AskCall::CloseTeam {
+                    caller_pane: 10,
+                    name: None,
+                },
+                cx,
+            ))
+        };
+        ws.update(cx, |ws, cx| {
+            ws.mcp.enabled = true;
+            ws.mcp.team = true;
+            let lead = leaf_of(ws, SeatId(100), cx);
+            ws.team_promote(&lead, true, cx);
+            worker.update(cx, |v, _| {
+                v.name = Some("reviewer".into());
+                v.team_member = true;
+            });
+            ws.team.teams.add(team::Record {
+                id: 1,
+                name: "review crew".into(),
+                by: SeatId(100),
+                members: vec![SeatId(102)],
+                started_ms: 0,
+            });
+            assert_eq!(ws.team_live(cx), 1);
+
+            // The rest of the count is taken by a team allowed a moment ago,
+            // so the window is full and one more is refused.
+            let mut rest = spec(&project);
+            let one = rest.members[0].clone();
+            rest.members = vec![one; limit - 1];
+            ws.team.pending.push(PendingTeam {
+                id: 2,
+                coordinator: lead.downgrade(),
+                spec: rest,
+                lines: vec![],
+            });
+            let (err, text) = said_text(&ws.team_request(10, &spec(&project), cx));
+            assert!(err && text.contains("Holding the count"), "{text}");
+            assert!(text.contains("reviewer"), "the holder by name: {text}");
+
+            // No prompt line from the coordinator yet: kept, and said why.
+            let (err, text) = close(ws, cx);
+            assert!(!err && text.contains("Nothing was closed"), "{text}");
+            assert!(text.contains("reviewer"), "{text}");
+            assert!(ws.team.closing.is_empty());
+        });
+
+        // Another coordinator's call closes nothing of this team.
+        let tabs_before = ws.update(cx, |ws, _| ws.tabs.len());
+        ws.update(cx, |ws, cx| {
+            let other = leaf_of(ws, SeatId(101), cx);
+            ws.team_promote(&other, true, cx);
+            let (err, text) = said_text(&ws.ask_bridge(
+                &mcp::AskCall::CloseTeam {
+                    caller_pane: 11,
+                    name: None,
+                },
+                cx,
+            ));
+            assert!(err && text.contains("no team"), "{text}");
+            ws.chart
+                .draw(SeatId(100), SeatId(102), threshing_floor::Rung::Prompt);
+            let (err, text) = close(ws, cx);
+            assert!(!err && text.contains("Closing 1"), "{text}");
+            assert_eq!(ws.team.closing.len(), 1);
+        });
+        // The window's own pass may already have closed it; this is that
+        // pass, run once more for certain.
+        cx.update(|w, cx| ws.update(cx, |ws, cx| ws.team_close_drain(w, cx)));
+        ws.update(cx, |ws, cx| {
+            assert_eq!(ws.tabs.len(), tabs_before - 1, "its tab went to the trash");
+            assert!(ws.tab_with_leaf(worker.entity_id()).is_none());
+            assert_eq!(ws.team_live(cx), 0, "and it stopped counting");
+            let (_, text) = said_text(&ws.team_request(10, &spec(&project), cx));
+            assert!(
+                !text.contains("Holding the count"),
+                "the next team is past the count: {text}"
+            );
+            let (err, text) = close(ws, cx);
+            assert!(
+                err && text.contains("no team"),
+                "nothing left to close: {text}"
+            );
         });
     }
 }

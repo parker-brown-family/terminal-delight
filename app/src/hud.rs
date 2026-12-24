@@ -342,7 +342,10 @@ pub fn parse_status_line(rows: &[String]) -> AgentStatus {
         AgentState::Working
     } else if lower.iter().any(|l| has_error(l)) {
         AgentState::Error
-    } else if lower.iter().any(|l| is_blocked_prompt(l)) {
+    } else if lower[asking_from(rows)..]
+        .iter()
+        .any(|l| is_blocked_prompt(l))
+    {
         AgentState::Blocked
     } else if lower.iter().any(|l| is_at_rest(l))
         || ends_on_a_finished_turn(rows)
@@ -478,14 +481,32 @@ fn has_codex_composer(rows: &[String]) -> bool {
 
 /// Claude Code's input box with nothing typed in it: a row that is only `❯`,
 /// directly under a rule of `─`. It is on screen whenever a turn has ended,
-/// however short the pane, and a working spinner or a question above it is
-/// decided before this is asked. Seen 2026-11-17 on a six-row tiled pane whose
+/// however short the pane, and a working spinner above it is decided before
+/// this is asked; a question's words above it are history ([`asking_from`]). Seen 2026-11-17 on a six-row tiled pane whose
 /// footer and done line were both unreadable as rest.
 fn has_empty_claude_composer(rows: &[String]) -> bool {
-    rows.windows(2).any(|w| {
-        let rule = w[0].trim();
-        !rule.is_empty() && rule.chars().all(|c| c == '\u{2500}') && w[1].trim() == "\u{276f}"
-    })
+    empty_claude_composer_at(rows).is_some()
+}
+
+/// The row of the lowest empty Claude Code input box's `❯`, if one is up.
+fn empty_claude_composer_at(rows: &[String]) -> Option<usize> {
+    rows.windows(2)
+        .rposition(|w| {
+            let rule = w[0].trim();
+            !rule.is_empty() && rule.chars().all(|c| c == '\u{2500}') && w[1].trim() == "\u{276f}"
+        })
+        .map(|i| i + 1)
+}
+
+/// The first row a question to the person can be on. Claude Code draws its
+/// empty input box only while nothing is asking: a permission prompt, a
+/// question or a plan to approve takes the box's place. So the words of a
+/// question above an empty box are the agent's own prose, scrolled up into
+/// history. A writer that ended its turn with "I'm waiting for your findings
+/// or the request to commit" read as blocked, and its director's prompt
+/// waited ten minutes and failed (#1527).
+fn asking_from(rows: &[String]) -> usize {
+    empty_claude_composer_at(rows).map_or(0, |i| i + 1)
 }
 
 fn is_blocked_prompt(l: &str) -> bool {
@@ -1022,6 +1043,61 @@ mod tests {
             let st = parse_status_line(&rows(&[row, idle]));
             assert_eq!(st.state, AgentState::Error, "{row}");
         }
+    }
+
+    /// The writer's last screen from #1527, from its transcript: a summary
+    /// whose last sentence holds a question's words, the done line, and the
+    /// empty input box. That is an agent at rest, and the same words with the
+    /// box gone, as a real dialog leaves the screen, still ask.
+    ///
+    /// Mutation-tested: looking for questions on every row again (the old
+    /// parse) fails it at its first assertion.
+    #[test]
+    fn a_question_in_the_agents_own_prose_above_its_empty_box_is_not_blocked() {
+        let rule = "\u{2500}".repeat(40);
+        let finished = [
+            "- **Unknown:** the 280 minimum is the plan's measurement.",
+            "The ready signal is in place, and I'm waiting for your findings or the request to commit.",
+            "## Links",
+            "| Slice 1 report | file:///tmp/report-1.md |",
+            "",
+            "\u{273b} Cogitated for 4m 2s",
+            "",
+            rule.as_str(),
+            "\u{276f} ",
+            rule.as_str(),
+            "  \u{23f5}\u{23f5} auto mode on (shift+tab to cycle)",
+        ];
+        assert_eq!(parse_status_line(&rows(&finished)).state, AgentState::Idle);
+        for prose in [
+            "Do you want to keep the old limits?",
+            "Would you like to review it first? (y/n)",
+            "Press Enter to continue reading the log.",
+        ] {
+            let mut screen = finished.to_vec();
+            screen[1] = prose;
+            assert_eq!(
+                parse_status_line(&rows(&screen)).state,
+                AgentState::Idle,
+                "{prose:?} above the empty box is history"
+            );
+        }
+        // A real dialog: the box is gone and the question is live.
+        let dialog = [
+            "I'm waiting for your findings.",
+            rule.as_str(),
+            " Bash command",
+            "   git commit -m slice-1",
+            " Do you want to proceed?",
+            " \u{276f} 1. Yes",
+            "   2. No",
+        ];
+        assert_eq!(parse_status_line(&rows(&dialog)).state, AgentState::Blocked);
+        // An empty box further up, history under a dialog drawn after it,
+        // does not hide that dialog.
+        let mut stale = finished[..9].to_vec();
+        stale.extend_from_slice(&dialog[1..]);
+        assert_eq!(parse_status_line(&rows(&stale)).state, AgentState::Blocked);
     }
 
     #[test]

@@ -19,9 +19,9 @@
 //!
 //! Briefing builds its pages with two sibling skills and finds them beside its
 //! own directory, so the kit is three directories: `briefing/` whole, and only
-//! the parts of `decision-brief/` (the look, the notes engine, the wallpaper)
-//! and `fancy-pants-brief/` (the section rail, the glass gate) that briefing
-//! uses. Neither sibling's `SKILL.md` ships: an agent here follows briefing.
+//! the parts of `decision-brief/` (the look, the notes engine, the wallpaper
+//! and its rolodex) and `fancy-pants-brief/` (the section rail, the glass
+//! gate) that briefing uses. Neither sibling's `SKILL.md` ships: an agent here follows briefing.
 //! All of it is vendored byte for byte from agent-skills by
 //! `scripts/sync-brief-skill`, and `app/skills/SOURCE` names the commit. The
 //! launcher's briefing names the kit, and so does `terminal-delight briefing`,
@@ -62,7 +62,10 @@ pub const FILES: &[KitFile] = &[
     kit_file!("SOURCE"),
     kit_file!("briefing/LICENSE"),
     kit_file!("briefing/README.md"),
+    kit_file!("briefing/assets/age-badge.js"),
     kit_file!("briefing/assets/feedback-bridge.js"),
+    kit_file!("briefing/assets/post-kit.js"),
+    kit_file!("briefing/assets/reading.js"),
     kit_file!("briefing/examples/engineering.feedback.json"),
     kit_file!("briefing/examples/engineering.html"),
     kit_file!("briefing/examples/engineering.md"),
@@ -72,15 +75,20 @@ pub const FILES: &[KitFile] = &[
     kit_file!("briefing/reference/feedback.md"),
     kit_file!("briefing/reference/html.md"),
     kit_file!("briefing/reference/judgement.md"),
+    kit_file!("briefing/reference/looks.md"),
     kit_file!("briefing/reference/markdown.md"),
+    kit_file!("briefing/reference/posting.md"),
     kit_file!("briefing/reference/purposes.md"),
     kit_file!("briefing/reference/refusals.md"),
     kit_file!("briefing/reference/standing-orders.md"),
     kit_file!("briefing/reference/verification.md"),
     kit_file!("briefing/scripts/brief.py"),
+    kit_file!("briefing/scripts/reading.py"),
+    kit_file!("briefing/scripts/review_server.py"),
     kit_file!("briefing/tests/browser.mjs"),
     kit_file!("decision-brief/LICENSE"),
     kit_file!("decision-brief/assets/base.css"),
+    kit_file!("decision-brief/assets/forward.js"),
     kit_file!("decision-brief/assets/notes.css"),
     kit_file!("decision-brief/assets/notes.js"),
     kit_file!("decision-brief/reference/evidence.md"),
@@ -89,6 +97,7 @@ pub const FILES: &[KitFile] = &[
     kit_file!("decision-brief/reference/notes-markup.html"),
     kit_file!("decision-brief/reference/pictures.md"),
     kit_file!("decision-brief/scripts/brief-wall", true),
+    kit_file!("decision-brief/theme-rolodex.txt"),
     kit_file!("fancy-pants-brief/LICENSE"),
     kit_file!("fancy-pants-brief/assets/sections.js"),
     kit_file!("fancy-pants-brief/scripts/fancy-pants", true),
@@ -298,6 +307,40 @@ mod tests {
             ]),
             "the programs run by name keep their execute bit"
         );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// brief-wall works down a list of chosen wallpapers it finds one directory
+    /// above its own (`decision-brief/theme-rolodex.txt`), and without the list
+    /// picks any installed theme at random, stock ones included. The written
+    /// kit has to put the list where the written script looks for it, and the
+    /// list has to hold at least one wallpaper.
+    #[test]
+    fn brief_wall_finds_its_wallpaper_list_in_the_written_kit() {
+        let wall = text("decision-brief/scripts/brief-wall");
+        assert!(
+            wall.contains(
+                "os.path.dirname(os.path.dirname(os.path.realpath(__file__))), 'theme-rolodex.txt'"
+            ),
+            "brief-wall no longer looks for theme-rolodex.txt one directory above its own; \
+             move the list in FILES to where it looks now"
+        );
+        let root = scratch("rolodex");
+        write(&root).expect("written");
+        let script = root.join("decision-brief/scripts/brief-wall");
+        let list = script
+            .parent()
+            .and_then(Path::parent)
+            .expect("two levels up")
+            .join("theme-rolodex.txt");
+        let body =
+            std::fs::read_to_string(&list).expect("the wallpaper list is written beside scripts/");
+        let wallpapers = body
+            .lines()
+            .map(|l| l.split('#').next().unwrap_or("").trim())
+            .filter(|l| !l.is_empty())
+            .count();
+        assert!(wallpapers > 0, "the wallpaper list names no wallpaper");
         let _ = std::fs::remove_dir_all(&root);
     }
 

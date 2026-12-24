@@ -330,8 +330,15 @@ pub fn starts_indented(s: &str) -> bool {
 }
 
 /// True when a row is *structure*, not flowing text: a code fence, or a rule /
-/// box-drawing separator (≥60% of its ink is `─│┌┐…`, `-`, or `=`). Such rows
-/// bound a paragraph and are never rejoined.
+/// box-drawing separator (≥60% of its ink is `─│┌┐…`, `-`, `=`, `·` or `•`).
+/// Such rows bound a paragraph and are never rejoined.
+///
+/// A row whose rule ink is only ASCII `-` and `=` must also hold three of them
+/// in a row (`---`, `===`, `-=-`). The short tail of a wrapped command, such as
+/// `-- =` or `-- -q`, is mostly dashes too, but its dashes come in ones and twos
+/// between spaces; read as a rule, it split one command into two lines. A row
+/// with any `─│┌┐…`, `·` or `•` keeps the plain share test, because commands
+/// never carry those.
 pub fn is_structural(s: &str) -> bool {
     let t = s.trim();
     let n = t.chars().count();
@@ -341,16 +348,20 @@ pub fn is_structural(s: &str) -> bool {
     if t.starts_with("```") {
         return true;
     }
-    let rule = t
-        .chars()
-        .filter(|c| matches!(c, '\u{2500}'..='\u{257F}' | '-' | '=' | '·' | '•'))
-        .count();
-    rule * 5 >= n * 3
+    let ascii_ink = |c: char| matches!(c, '-' | '=');
+    let drawn_ink = |c: char| matches!(c, '\u{2500}'..='\u{257F}' | '·' | '•');
+    let rule = t.chars().filter(|&c| ascii_ink(c) || drawn_ink(c)).count();
+    if rule * 5 < n * 3 {
+        return false;
+    }
+    let chars: Vec<char> = t.chars().collect();
+    chars.iter().any(|&c| drawn_ink(c)) || chars.windows(3).any(|w| w.iter().all(|&c| ascii_ink(c)))
 }
 
 /// How a width-wrapped row rejoins the logical line above it.
 pub enum WrapJoin {
-    /// Mid-token wrap (previous row filled to `cols`) — concatenate, no space.
+    /// Mid-token wrap (previous row filled to `cols` partway through a token too
+    /// long to have moved down whole) — concatenate, no space.
     Glue,
     /// Word-boundary wrap at the pane width — concatenate with one space.
     Space,
@@ -363,6 +374,23 @@ pub enum WrapJoin {
 /// half-full, neither side is indented or structural, and the first word of `raw`
 /// could not have fit after it (the width test).
 pub fn wrap_join(acc: &str, prev_len: usize, raw: &str, cols: usize) -> WrapJoin {
+    // Ink (Claude Code's renderer) wraps without trimming: when a word fills a
+    // row exactly, the space that followed it opens the next row (`--oneline`,
+    // then ` status`). A renderer that cuts by character leaves the same shape
+    // when its cut lands on a space. Either way the row carries its own space,
+    // so it glues as it is rather than reading as an indented row.
+    let carries_its_space = {
+        let mut c = raw.chars();
+        c.next() == Some(' ') && c.next().is_some_and(|c| !c.is_whitespace())
+    };
+    if prev_len >= cols
+        && carries_its_space
+        && !starts_indented(acc)
+        && !is_structural(raw)
+        && !is_structural(acc)
+    {
+        return WrapJoin::Glue;
+    }
     let joinable = prev_len * 2 >= cols
         && !starts_indented(raw)
         && !starts_indented(acc)
@@ -371,17 +399,39 @@ pub fn wrap_join(acc: &str, prev_len: usize, raw: &str, cols: usize) -> WrapJoin
     if !joinable {
         return WrapJoin::Break;
     }
-    if prev_len >= cols {
-        return WrapJoin::Glue;
-    }
     let first_word = raw
         .split_whitespace()
         .next()
         .map_or(0, |w| w.chars().count());
+    if prev_len >= cols {
+        return full_row_join(acc, first_word, cols);
+    }
     if prev_len + 1 + first_word > cols {
         WrapJoin::Space
     } else {
         WrapJoin::Break
+    }
+}
+
+/// A row that reached the last column is either a token cut mid-way or a word
+/// wrap that happened to fill the row exactly. A word wrapper only cuts a token
+/// too long to move down whole, so when the token ending the row and the one
+/// starting the next would have fit on one row together, nothing was cut: the
+/// row ended at a space and the join gets it back (`--oneline` + `status`). The
+/// one exception is a row ending in a hyphen after a letter or digit
+/// (`and-a-` + `longer`): a hyphenating wrapper breaks words there, so it glues
+/// as it always did.
+fn full_row_join(acc: &str, first_word: usize, cols: usize) -> WrapJoin {
+    let last_word = acc
+        .split_whitespace()
+        .next_back()
+        .map_or(0, |w| w.chars().count());
+    let mut tail = acc.chars().rev();
+    let hyphen_break = tail.next() == Some('-') && tail.next().is_some_and(char::is_alphanumeric);
+    if last_word + first_word > cols || hyphen_break {
+        WrapJoin::Glue
+    } else {
+        WrapJoin::Space
     }
 }
 
@@ -479,6 +529,43 @@ mod tests {
 
         let blank = [line("git status"), line(""), line("git log")];
         assert_eq!(Document::from_grid_rows(&blank, 80).lines.len(), 3);
+    }
+
+    /// The reader rejoins with the same rules as the copy chip (issues 1573 and
+    /// 1574): a word wrap that filled its row keeps its space, and a dashed tail
+    /// is part of the command, while `---` still bounds a paragraph.
+    #[test]
+    fn recovery_keeps_the_space_of_a_full_row_and_the_tail_of_a_command() {
+        let full = [line("git log --oneline"), line("status")];
+        let doc = Document::from_grid_rows(&full, 17);
+        assert_eq!(doc.lines.len(), 1);
+        assert_eq!(doc.lines[0].text, "git log --oneline status");
+
+        let tail = [
+            line("cargo test --locked --package terminal-delight"),
+            line("-- -q"),
+        ];
+        let doc = Document::from_grid_rows(&tail, 47);
+        assert_eq!(doc.lines.len(), 1);
+        assert_eq!(
+            doc.lines[0].text,
+            "cargo test --locked --package terminal-delight -- -q"
+        );
+
+        for (row, rule) in [
+            ("-- =", false),
+            ("-- -q", false),
+            ("-- -- =", false),
+            ("---", true),
+            ("-=-=-=", true),
+            ("=== Summary ===============", true),
+            ("──────", true),
+            ("│ │ │", true),
+            ("·····", true),
+            ("```rust", true),
+        ] {
+            assert_eq!(is_structural(row), rule, "{row:?}");
+        }
     }
 
     /// Grid rows arrive space-padded. Untrimmed, every row reads as full-width to
