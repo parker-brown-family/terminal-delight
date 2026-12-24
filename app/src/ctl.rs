@@ -2135,6 +2135,33 @@ pub(crate) fn peer_ancestry(pid: Option<u32>) -> impl Iterator<Item = u32> {
     std::iter::successors(pid, |at| ppid_of(*at).filter(|p| *p > 1 && p != at)).take(24)
 }
 
+/// Whether one process's arguments are Claude Code's background-session host:
+/// `claude bg-pty-host --bg-pty-host /tmp/cc-daemon-<uid>/…/pty/…`, the shape
+/// recorded on 2026-11-30 (issue 1542). Either spelling is enough, so a later
+/// Claude that drops one still matches.
+///
+/// It decides only the wording of a refusal, never a grant: a process that
+/// fakes these arguments earns a more specific "no", nothing more.
+pub(crate) fn is_claude_bg_pty_host<S: AsRef<str>>(argv: &[S]) -> bool {
+    argv.iter()
+        .any(|a| matches!(a.as_ref(), "--bg-pty-host" | "bg-pty-host"))
+}
+
+/// Whether any process on `chain` is Claude Code's background-session host
+/// ([`is_claude_bg_pty_host`]), read from `/proc/<pid>/cmdline`. A process
+/// that went or cannot be read counts as not one.
+pub(crate) fn under_claude_bg_pty_host(chain: &[u32]) -> bool {
+    chain.iter().any(|pid| {
+        std::fs::read(format!("/proc/{pid}/cmdline")).is_ok_and(|raw| {
+            let argv: Vec<_> = raw
+                .split(|b| *b == 0)
+                .map(String::from_utf8_lossy)
+                .collect();
+            is_claude_bg_pty_host(&argv)
+        })
+    })
+}
+
 /// One process on the way up from a connection's peer: who owns it and what
 /// it is called (`/proc/<pid>/status` Uid, `/proc/<pid>/comm`).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -2969,6 +2996,72 @@ mod tests {
         let ancestry = [900, 300, 1];
         assert_eq!(verify_caller(caller(5), &ancestry, shell).pane, None);
         assert_eq!(verify_caller(caller(7), &ancestry, shell).pane, Some(7));
+    }
+
+    /// Claude Code's background-session host, as recorded on 2026-11-30
+    /// (issue 1542), is recognised by its arguments; a pane's own claude and
+    /// an ordinary shell are not.
+    #[test]
+    fn claude_bg_pty_host_is_recognised_by_its_arguments() {
+        assert!(is_claude_bg_pty_host(&[
+            "claude",
+            "bg-pty-host",
+            "--bg-pty-host",
+            "/tmp/cc-daemon-1000/x/pty/y",
+        ]));
+        assert!(is_claude_bg_pty_host(&[
+            "claude",
+            "--bg-pty-host",
+            "/tmp/s"
+        ]));
+        assert!(!is_claude_bg_pty_host(&["claude", "--session-id", "abc"]));
+        assert!(!is_claude_bg_pty_host(&[
+            "bash",
+            "-c",
+            "echo bg-pty-host-ish"
+        ]));
+        assert!(!is_claude_bg_pty_host::<&str>(&[]));
+    }
+
+    /// The /proc half reads a live process's real arguments: a process
+    /// carrying the host's arguments is found on a chain, this test process
+    /// is not, and a pid that is gone counts as not one.
+    ///
+    /// `sleep` is run directly with the host's name as its argv[0], so no
+    /// shell can exec over the marks. And the test waits for the arguments to
+    /// appear: `spawn` returns once `execve` has swapped the memory map, a
+    /// moment before the loader records where the arguments are, and in that
+    /// window `/proc/<pid>/cmdline` reads empty. A host that is already
+    /// serving a session is long past it; a process spawned a microsecond ago
+    /// under a parallel test run is not, which is how the first draft of
+    /// this test failed one module run in three.
+    #[test]
+    fn a_chain_through_a_bg_pty_host_is_found_in_proc() {
+        use std::os::unix::process::CommandExt;
+        let mut host = std::process::Command::new("sleep")
+            .arg0("bg-pty-host")
+            .arg("30")
+            .spawn()
+            .expect("spawn sleep");
+        let cmdline = format!("/proc/{}/cmdline", host.id());
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while !std::fs::read(&cmdline).is_ok_and(|b| !b.is_empty())
+            && std::time::Instant::now() < deadline
+        {
+            thread::sleep(Duration::from_millis(5));
+        }
+        let me = std::process::id();
+        assert!(!under_claude_bg_pty_host(&[me]));
+        assert!(
+            under_claude_bg_pty_host(&[me, host.id()]),
+            "cmdline of {}: {:?}",
+            host.id(),
+            std::fs::read(format!("/proc/{}/cmdline", host.id()))
+                .map(|b| String::from_utf8_lossy(&b).into_owned())
+        );
+        let _ = host.kill();
+        let _ = host.wait();
+        assert!(!under_claude_bg_pty_host(&[host.id()]));
     }
 
     /// A word that starts with `-` is a flag unless it is a number, so

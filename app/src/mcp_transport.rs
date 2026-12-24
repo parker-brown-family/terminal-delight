@@ -68,7 +68,87 @@ enum UiReq {
     Open(mcp::OpenRequest, mpsc::Sender<String>),
     /// `ask_agent`: an agent's question for another, decided and answered by
     /// the window, which holds the Threshing Floor's chart and the seat facts.
-    Ask(mcp::AskCall, mpsc::Sender<mcp::AskReply>),
+    /// The [`Claim`] settles who has the last word when the window is slow.
+    Ask(mcp::AskCall, Claim, mpsc::Sender<mcp::AskReply>),
+}
+
+/// Who has the last word on one ask: the window, once it takes the ask up,
+/// or the connection that sent it, once that stops waiting. Exactly one of
+/// the two wins, so an ask the caller was told went unanswered is never
+/// acted on, and an ask the window acted on is always answered with what it
+/// did. Before this, a window slow to answer (seconds after a swap onto a new
+/// build) had the caller told "not in this window" while the ask stayed
+/// queued and the window started the team a moment later (issue #1577).
+#[derive(Clone, Default)]
+pub(crate) struct Claim(Arc<AtomicU8>);
+
+impl Claim {
+    const WAITING: u8 = 0;
+    const TAKEN: u8 = 1;
+    const ABANDONED: u8 = 2;
+
+    /// The window, before it acts: whether it may. False once the caller
+    /// stopped waiting.
+    pub(crate) fn take(&self) -> bool {
+        self.0
+            .compare_exchange(
+                Self::WAITING,
+                Self::TAKEN,
+                Ordering::SeqCst,
+                Ordering::SeqCst,
+            )
+            .is_ok()
+    }
+
+    /// The caller, out of patience: whether the window will now never act.
+    /// False when the window already took the ask, and its answer is coming.
+    fn abandon(&self) -> bool {
+        self.0
+            .compare_exchange(
+                Self::WAITING,
+                Self::ABANDONED,
+                Ordering::SeqCst,
+                Ordering::SeqCst,
+            )
+            .is_ok()
+    }
+}
+
+/// Send one ask to the window and wait for its answer, up to `budget`. If
+/// the budget runs out before the window took the ask up, the caller is told
+/// nothing was done ([`Refusal::Unanswered`]) and the window drops the ask
+/// when it gets to it. If the window took it up first, its answer is what
+/// the caller gets, however long it takes to arrive.
+///
+/// [`Refusal::Unanswered`]: crate::threshing_floor::Refusal::Unanswered
+fn ask_window(
+    call: mcp::AskCall,
+    budget: Duration,
+    send: impl FnOnce(UiReq) -> bool,
+) -> mcp::AskReply {
+    use crate::threshing_floor::Refusal;
+    let (tx, rx) = mpsc::channel();
+    let claim = Claim::default();
+    if !send(UiReq::Ask(call, claim.clone(), tx)) {
+        return mcp::AskReply::Refused(Refusal::Gone);
+    }
+    match rx.recv_timeout(budget) {
+        Ok(answer) => answer,
+        Err(RecvTimeoutError::Disconnected) => mcp::AskReply::Refused(Refusal::Gone),
+        Err(RecvTimeoutError::Timeout) if claim.abandon() => {
+            mcp::AskReply::Refused(Refusal::Unanswered)
+        }
+        // The window has the ask in hand: what it did is the answer.
+        Err(RecvTimeoutError::Timeout) => {
+            rx.recv().unwrap_or(mcp::AskReply::Refused(Refusal::Gone))
+        }
+    }
+}
+
+/// The window's side of an ask: act only if the caller is still waiting.
+/// `None` is an ask the caller gave up on, which is dropped unread.
+fn serve_ask(claim: &Claim, act: impl FnOnce() -> mcp::AskReply) -> Option<mcp::AskReply> {
+    claim.take().then(act)
 }
 
 /// Build a uniform refusal for a whole batch (used when the UI is gone/wedged).
@@ -218,17 +298,20 @@ pub fn start_bridge(cx: &mut Context<Workspace>) {
                         return;
                     }
                 }
-                UiReq::Ask(request, reply) => {
-                    match this.update(cx, |ws, cx| ws.ask_bridge(&request, cx)) {
-                        Ok(answer) => {
-                            let _ = reply.send(answer);
-                        }
-                        Err(_) => {
-                            let _ = reply.send(mcp::AskReply::Refused(
-                                crate::threshing_floor::Refusal::Gone,
-                            ));
-                            return;
-                        }
+                UiReq::Ask(request, claim, reply) => {
+                    let mut window_gone = false;
+                    let answer = serve_ask(&claim, || {
+                        this.update(cx, |ws, cx| ws.ask_bridge(&request, cx))
+                            .unwrap_or_else(|_| {
+                                window_gone = true;
+                                mcp::AskReply::Refused(crate::threshing_floor::Refusal::Gone)
+                            })
+                    });
+                    if let Some(answer) = answer {
+                        let _ = reply.send(answer);
+                    }
+                    if window_gone {
+                        return;
                     }
                 }
             }
@@ -274,6 +357,7 @@ fn scoped_snapshot(
         caller: None,
         peer_in_pane: false,
         peer_over_ssh: None,
+        peer_under_claude_daemon: false,
         far_door_local: far_door_local(),
         engineering: if matches!(need, Engineering) && ws.coordination_full_scope() {
             ws.eng_reports()
@@ -288,6 +372,7 @@ fn scoped_snapshot(
             vec![]
         },
         chart: ws.chart.clone(),
+        lost: ws.floor_lost_lines(cx),
         orgs: ws.floor_orgs.clone(),
         promoted: ws.team.orchestrators.clone(),
         moved: ws.mcp_moves(cx),
@@ -383,6 +468,13 @@ pub(crate) fn respond_as(
                     pane: verified.pane,
                 }
             });
+            // A caller with no verified pane may be a Claude session that
+            // claude-daemon moved out of its pane (issue 1542). Asked only
+            // then, so a placed caller never pays for the /proc reads, and it
+            // changes the refusal's words, not what is refused.
+            snap.peer_under_claude_daemon = !snap.peer_in_pane
+                && snap.caller.as_ref().and_then(|c| c.pane).is_none()
+                && crate::ctl::under_claude_bg_pty_host(&ancestry);
             let home = session::home_dir();
             if mcp::names_agents(line) {
                 let bound = paneident::resolve(&fleet_facts(&snap.panes), &home);
@@ -426,7 +518,6 @@ pub(crate) fn respond_as(
                 }
             };
             let ask = |call: &mcp::AskCall| -> mcp::AskReply {
-                let gone = || mcp::AskReply::Refused(crate::threshing_floor::Refusal::Gone);
                 // A copy is priced here, on this connection's thread: which
                 // conversation the pane holds is a fact about the whole
                 // window, and reading its size is file work the window's
@@ -438,11 +529,7 @@ pub(crate) fn respond_as(
                         req.price = Some(crate::askcopy::price(&bound, req.target));
                     }
                 }
-                let (tx, rx) = mpsc::channel();
-                if !bridge_send(UiReq::Ask(call, tx)) {
-                    return gone();
-                }
-                rx.recv_timeout(SNAPSHOT_BUDGET).unwrap_or_else(|_| gone())
+                ask_window(call, SNAPSHOT_BUDGET, bridge_send)
             };
             mcp::handle_line_asking(
                 line,
@@ -642,6 +729,178 @@ fn notify_loop(
 mod tests {
     use super::*;
 
+    /// An ask the window never got to in time is answered "unanswered", and
+    /// the window, reaching it later, drops it without acting (issue #1577:
+    /// the caller was told "not in this window" and the team started anyway).
+    #[test]
+    fn an_ask_the_caller_gave_up_on_is_never_acted_on() {
+        use crate::threshing_floor::Refusal;
+        let parked = std::sync::Mutex::new(None);
+        let answer = ask_window(
+            mcp::AskCall::Answer {
+                caller_pane: 1,
+                ask_id: crate::threshing_floor::AskId(1),
+            },
+            Duration::from_millis(10),
+            |req| {
+                *parked.lock().unwrap() = Some(req);
+                true
+            },
+        );
+        assert_eq!(answer, mcp::AskReply::Refused(Refusal::Unanswered));
+        let Some(UiReq::Ask(_, claim, reply)) = parked.lock().unwrap().take() else {
+            panic!("the ask was sent");
+        };
+        let mut acted = false;
+        let late = serve_ask(&claim, || {
+            acted = true;
+            mcp::AskReply::Refused(Refusal::NoLine)
+        });
+        assert!(late.is_none() && !acted, "the window dropped it unread");
+        drop(reply);
+    }
+
+    /// The other side of the race: a window that took the ask up before the
+    /// caller's patience ran out is waited for, and its answer is the one the
+    /// caller gets, not a refusal that disagrees with what it did.
+    #[test]
+    fn an_ask_the_window_took_up_is_answered_with_what_it_did() {
+        use crate::threshing_floor::Refusal;
+        let done = mcp::AskReply::Refused(Refusal::PromptBusy);
+        let window = std::sync::Mutex::new(None);
+        let answer = ask_window(
+            mcp::AskCall::Answer {
+                caller_pane: 1,
+                ask_id: crate::threshing_floor::AskId(1),
+            },
+            Duration::from_millis(10),
+            |req| {
+                let UiReq::Ask(_, claim, reply) = req else {
+                    unreachable!()
+                };
+                let done = done.clone();
+                *window.lock().unwrap() = Some(thread::spawn(move || {
+                    let answer = serve_ask(&claim, || {
+                        // Taken at once, answered long after the budget.
+                        thread::sleep(Duration::from_millis(80));
+                        done
+                    });
+                    let _ = reply.send(answer.expect("taken before the caller gave up"));
+                }));
+                true
+            },
+        );
+        assert_eq!(answer, done);
+        let late = window.lock().unwrap().take();
+        if let Some(t) = late {
+            t.join().unwrap();
+        }
+    }
+
+    /// A window that answers inside the budget is simply answered, and a
+    /// window that is not there at all is "gone", as before.
+    #[test]
+    fn an_ask_answered_in_time_or_not_sent_reads_as_before() {
+        use crate::threshing_floor::Refusal;
+        let call = mcp::AskCall::Answer {
+            caller_pane: 1,
+            ask_id: crate::threshing_floor::AskId(1),
+        };
+        let answer = ask_window(call.clone(), Duration::from_secs(5), |req| {
+            let UiReq::Ask(_, claim, reply) = req else {
+                unreachable!()
+            };
+            let _ =
+                reply.send(serve_ask(&claim, || mcp::AskReply::Refused(Refusal::NoLine)).unwrap());
+            true
+        });
+        assert_eq!(answer, mcp::AskReply::Refused(Refusal::NoLine));
+        let answer = ask_window(call, Duration::from_secs(5), |_| false);
+        assert_eq!(answer, mcp::AskReply::Refused(Refusal::Gone));
+    }
+
+    /// The case the issue asks for, on a real window: a `start_team` the
+    /// caller gave up on reaches the window late and no team is queued or
+    /// started. The control, the same request still awaited, is decided.
+    #[gpui::test]
+    fn a_start_team_the_caller_gave_up_on_starts_no_team(cx: &mut gpui::TestAppContext) {
+        let _warp = crate::warp::WARP_SERIAL
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let (ws, cx, _other) = crate::threshing_floor_view::floor_test_fixture(cx);
+        let spec = crate::team::parse(
+            &serde_json::json!({
+                "name": "late crew",
+                "project": std::env::temp_dir(),
+                "agents": [{ "role": "review", "harness": "codex" }]
+            }),
+            None,
+        )
+        .expect("a well-formed team");
+        let call = mcp::AskCall::Team {
+            caller_pane: 10,
+            spec,
+        };
+        let tabs_before = ws.update(cx, |ws, cx| {
+            ws.mcp.enabled = true;
+            ws.mcp.team = true;
+            let lead = ws
+                .threshing_floor_seat_leaf(crate::threshing_floor::SeatId(100), cx)
+                .expect("the lead's pane");
+            ws.team_promote(&lead, true, cx);
+            ws.tabs.len()
+        });
+        let gave_up = Claim::default();
+        assert!(gave_up.abandon(), "the caller's budget ran out first");
+        ws.update(cx, |ws, cx| {
+            let late = serve_ask(&gave_up, || ws.ask_bridge(&call, cx));
+            assert!(late.is_none(), "the window dropped it");
+            assert_eq!(ws.team.queued(), 0, "and queued no team");
+        });
+        cx.update(|w, cx| ws.update(cx, |ws, cx| ws.team_drain(w, cx)));
+        ws.update(cx, |ws, _| {
+            assert_eq!(ws.tabs.len(), tabs_before, "nothing started")
+        });
+        // The control: the same request, still awaited, reaches the decision.
+        let awaited = Claim::default();
+        ws.update(cx, |ws, cx| {
+            let answer = serve_ask(&awaited, || ws.ask_bridge(&call, cx));
+            assert!(
+                matches!(answer, Some(mcp::AskReply::Said(_))),
+                "the window answers in words: {answer:?}"
+            );
+        });
+    }
+
+    /// #1503 on a real window: closing a worker's pane marks the line to it as
+    /// lost in the snapshot agents are answered from, and bringing the pane
+    /// back from the trash mends it.
+    #[gpui::test]
+    fn closing_a_workers_pane_loses_the_line_and_reopening_it_mends_it(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::threshing_floor::{Rung, SeatId};
+        let _warp = crate::warp::WARP_SERIAL
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let (ws, cx, _other) = crate::threshing_floor_view::floor_test_fixture(cx);
+        let (lead, worker) = (SeatId(100), SeatId(101));
+        let lost = |ws: &gpui::Entity<Workspace>, cx: &mut gpui::VisualTestContext| {
+            ws.update(cx, |ws, cx| snapshot_of(ws, cx).lost.noticed(lead, worker))
+        };
+        let pane = ws.update(cx, |ws, cx| {
+            ws.chart.draw(lead, worker, Rung::Prompt);
+            ws.threshing_floor_seat_leaf(worker, cx)
+                .expect("the worker's pane")
+        });
+        assert_eq!(lost(&ws, cx), None, "both panes are here");
+        cx.update(|w, cx| ws.update(cx, |ws, cx| ws.close_pane(pane.entity_id(), w, cx)));
+        let at = lost(&ws, cx);
+        assert!(matches!(at, Some(Some(_))), "lost while it ran: {at:?}");
+        assert!(cx.update(|w, cx| ws.update(cx, |ws, cx| ws.reopen_newest(w, cx))));
+        assert_eq!(lost(&ws, cx), None, "the pane is back with its seat");
+    }
+
     /// Claude Code's per-project transcript-dir slug (mirrors session.rs).
     fn slug(cwd: &str) -> String {
         cwd.chars()
@@ -690,12 +949,14 @@ mod tests {
             caller: None,
             peer_in_pane: false,
             peer_over_ssh: None,
+            peer_under_claude_daemon: false,
             far_door_local: false,
             engineering: vec![],
             coordination: None,
             engineering_allowed: false,
             documents: vec![],
             chart: crate::threshing_floor::Chart::default(),
+            lost: crate::threshing_floor::LostLines::default(),
             orgs: crate::threshing_floor::Orgs::default(),
             promoted: Default::default(),
             moved: vec![],

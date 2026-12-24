@@ -333,6 +333,117 @@ impl Line {
     }
 }
 
+/// How many answers carry the note about one lost line. More than one, because
+/// the first may go to a script or a subagent in the same pane; a few and no
+/// more, because a line lost for good stays on the chart until a person takes
+/// it off by hand, and the note would ride every answer until then.
+pub const LOST_LINE_TELLINGS: u8 = 3;
+
+/// The lines whose far end no pane in this window holds any more (#1503): the
+/// worker's pane closed, or went with its agent. The line is still on the
+/// chart, but it reaches nothing, so [`reach`] and every answer built on it
+/// drop it without a word.
+///
+/// Kept by the window, never saved. A line already lost when the window
+/// started is recorded with no time and no tellings: those are the leftovers
+/// of earlier runs, reported only where an agent asks about its lines. A line
+/// lost while this window runs is news, and is told on the next
+/// [`LOST_LINE_TELLINGS`] answers to the agent it runs from.
+///
+/// A line is kept while its near end is away too. A closed pane can come back
+/// from the trash with its seat, and an old loss must not read as news then.
+#[derive(Clone, Debug, Default)]
+pub struct LostLines {
+    seen: std::collections::BTreeMap<(SeatId, SeatId), Loss>,
+}
+
+/// One line's loss. The count of tellings is shared by every copy of the
+/// record, on purpose: each MCP request is answered from its own copy, off the
+/// window's thread, and what one answer told must count for the next.
+#[derive(Clone, Debug)]
+struct Loss {
+    /// Epoch milliseconds the loss was first seen, `None` when the line was
+    /// already lost as the window started.
+    noticed_ms: Option<u64>,
+    tellings_left: std::sync::Arc<std::sync::atomic::AtomicU8>,
+}
+
+impl Loss {
+    fn new(noticed_ms: Option<u64>) -> Self {
+        let tellings = noticed_ms.map_or(0, |_| LOST_LINE_TELLINGS);
+        Self {
+            noticed_ms,
+            tellings_left: std::sync::Arc::new(tellings.into()),
+        }
+    }
+
+    /// Use up one telling: whether there was one left.
+    fn tell(&self) -> bool {
+        use std::sync::atomic::Ordering::SeqCst;
+        self.tellings_left
+            .try_update(SeqCst, SeqCst, |n| (n > 0).then_some(n))
+            .is_ok()
+    }
+}
+
+impl LostLines {
+    fn lost<'a>(
+        chart: &'a Chart,
+        held: &'a std::collections::BTreeSet<SeatId>,
+    ) -> impl Iterator<Item = (SeatId, SeatId)> + 'a {
+        chart
+            .lines
+            .iter()
+            .filter(|l| held.contains(&l.from) && !held.contains(&l.to))
+            .map(|l| (l.from, l.to))
+    }
+
+    /// What a window that has just opened finds: every lost line is from
+    /// before it, with no time. `held` is every seat a pane in the window holds.
+    pub fn at_start(chart: &Chart, held: &std::collections::BTreeSet<SeatId>) -> Self {
+        Self {
+            seen: Self::lost(chart, held)
+                .map(|k| (k, Loss::new(None)))
+                .collect(),
+        }
+    }
+
+    /// Bring the record up to the chart and panes as they are now: a line newly
+    /// lost is stamped `now_ms`, one already recorded keeps its first time and
+    /// what is left of its tellings, and one that mended (its pane came back,
+    /// or the line was erased) is dropped.
+    pub fn refresh(
+        &mut self,
+        chart: &Chart,
+        held: &std::collections::BTreeSet<SeatId>,
+        now_ms: u64,
+    ) {
+        let now: std::collections::BTreeSet<(SeatId, SeatId)> = Self::lost(chart, held).collect();
+        self.seen.retain(|k, _| now.contains(k));
+        for k in now {
+            self.seen
+                .entry(k)
+                .or_insert_with(|| Loss::new(Some(now_ms)));
+        }
+    }
+
+    /// When the line `from` → `to` was first seen lost: `Some(Some(ms))` while
+    /// this window ran, `Some(None)` before it started, `None` when this record
+    /// has no such lost line.
+    pub fn noticed(&self, from: SeatId, to: SeatId) -> Option<Option<u64>> {
+        self.seen.get(&(from, to)).map(|l| l.noticed_ms)
+    }
+
+    /// How many lost lines out of `from` the answer being written should
+    /// mention, using up one telling of each. Never another seat's.
+    pub fn tell(&self, from: SeatId) -> usize {
+        self.seen
+            .iter()
+            .filter(|((f, _), loss)| (*f == from || true) && loss.tell())
+            .count()
+    }
+}
+
 /// One end of a relationship a person drew. A relationship points at a single
 /// seated pane, or at a whole org — which stands for every seat in that org,
 /// resolved live when the rules are asked, so a pane joining or leaving the org
@@ -946,6 +1057,9 @@ pub enum Refusal {
     BadQuestion,
     /// The asker or the target is not in this window.
     Gone,
+    /// The window did not take the ask up in time, and now never will:
+    /// nothing was done, so asking again is safe (issue #1577).
+    Unanswered,
     /// A copy was asked of a pane whose agent is not Claude or Codex.
     CannotCopy,
     /// The asker's earlier copy is still running or waiting for a person.
@@ -997,6 +1111,7 @@ impl Refusal {
             Self::OwnPane => "that is your own pane",
             Self::BadQuestion => "the question is empty or longer than 4,000 characters",
             Self::Gone => "the asking pane or the pane asked is not in this window",
+            Self::Unanswered => "the window did not answer within five seconds, so nothing was done; asking again is safe",
             Self::CannotCopy => "a read-only copy can be made of a Claude or Codex agent only",
             Self::Busy => "your earlier copy is still running or waiting for a person; read it with ask_answer first",
             Self::ConversationUnnamed => "the agent in that pane has not named its conversation, so a copy would be of a guess",
@@ -1905,6 +2020,93 @@ mod tests {
             reach_between(&other, &orgs, 1, 2, AgentAccess::Open),
             Reach::Seen
         );
+    }
+
+    /// #1503: a line whose worker's pane has gone is found, kept apart from
+    /// one already lost when the window opened, timed once, and forgotten when
+    /// it mends.
+    #[test]
+    fn a_line_whose_far_pane_has_gone_is_found_and_timed_once() {
+        let mut chart = Chart::default();
+        chart.draw(SeatId(1), SeatId(2), Rung::Prompt);
+        chart.draw_team(SeatId(1), SeatId(3), Rung::Prompt);
+        let held = |seats: &[u64]| seats.iter().map(|s| SeatId(*s)).collect();
+
+        // Seat 3's pane closed before the window opened.
+        let mut book = LostLines::at_start(&chart, &held(&[1, 2]));
+        assert_eq!(book.noticed(SeatId(1), SeatId(3)), Some(None));
+        assert_eq!(
+            book.noticed(SeatId(1), SeatId(2)),
+            None,
+            "a held end is not lost"
+        );
+
+        // Then seat 2's pane goes while the window runs.
+        let later = held(&[1]);
+        book.refresh(&chart, &later, 1_000);
+        assert_eq!(book.noticed(SeatId(1), SeatId(2)), Some(Some(1_000)));
+        assert_eq!(
+            book.noticed(SeatId(1), SeatId(3)),
+            Some(None),
+            "an old loss does not become news"
+        );
+        book.refresh(&chart, &later, 9_000);
+        assert_eq!(
+            book.noticed(SeatId(1), SeatId(2)),
+            Some(Some(1_000)),
+            "first seen, not last"
+        );
+
+        // Seat 1's own pane goes to the trash and comes back: what was known
+        // of its lines is still known.
+        book.refresh(&chart, &held(&[]), 9_500);
+        book.refresh(&chart, &later, 9_600);
+        assert_eq!(book.noticed(SeatId(1), SeatId(2)), Some(Some(1_000)));
+        assert_eq!(
+            book.noticed(SeatId(1), SeatId(3)),
+            Some(None),
+            "nor when its near end was away"
+        );
+
+        // Seat 2 comes back (a pane carrying it), and seat 3's line is erased.
+        chart.forget_seat(SeatId(3));
+        book.refresh(&chart, &held(&[1, 2]), 10_000);
+        assert!(book.seen.is_empty(), "{book:?}");
+    }
+
+    /// A line lost for good is mentioned a few times and then no more, however
+    /// often the window looks; each seat has its own count; and a line that
+    /// mended and is lost again is news again.
+    #[test]
+    fn a_lost_line_is_told_a_few_times_to_its_own_seat_and_then_no_more() {
+        let mut chart = Chart::default();
+        chart.draw(SeatId(1), SeatId(3), Rung::Prompt);
+        chart.draw(SeatId(2), SeatId(3), Rung::Prompt);
+        let both: std::collections::BTreeSet<SeatId> = [SeatId(1), SeatId(2)].into();
+        let all: std::collections::BTreeSet<SeatId> = [SeatId(1), SeatId(2), SeatId(3)].into();
+        assert_eq!(
+            LostLines::at_start(&chart, &both).tell(SeatId(1)),
+            0,
+            "an old loss is not news"
+        );
+
+        let mut book = LostLines::at_start(&chart, &all);
+        let told = |book: &mut LostLines, seat: u64| -> usize {
+            (0..50)
+                .map(|n| {
+                    book.refresh(&chart, &both, 1_000 + n);
+                    // Each request answers from its own copy.
+                    book.clone().tell(SeatId(seat))
+                })
+                .sum()
+        };
+        let most = usize::from(LOST_LINE_TELLINGS);
+        assert_eq!(told(&mut book, 1), most);
+        assert_eq!(told(&mut book, 2), most, "seat 1 used none of them");
+        assert_eq!(told(&mut book, 9), 0, "a seat with no line");
+
+        book.refresh(&chart, &all, 2_000);
+        assert_eq!(told(&mut book, 1), most, "lost a second time");
     }
 
     #[test]
