@@ -622,13 +622,13 @@ mod tests {
     // ---- the reset clocks' column ----------------------------------------
 
     /// TERMINIMALIST, 2026-12-23: eight 7.2 px monospace characters in a column
-    /// fixed at 52 lost the 4 of "4.5 days". Mutation-tested: returning the
-    /// floor alone fails the first two cases, and leaving the scale out of the
-    /// division fails the second.
+    /// fixed at 52 lost the 4 of "4.5 days". Mutation-tested: the floor alone,
+    /// no floor, the scale left out, and measuring only the first clock or only
+    /// the last each fail it, which is why the widest sits in the middle.
     #[test]
     fn the_clock_column_holds_its_widest_clock() {
         let eight_mono = 8. * 7.2;
-        assert!(clock_col([eight_mono, 40.].into_iter(), 1.0) >= eight_mono);
+        assert!(clock_col([40., eight_mono, 30.].into_iter(), 1.0) >= eight_mono);
         // `widths` are as drawn, so the column has to hold them once scaled
         for scale in [0.7, 1.0, 1.37, 2.0] {
             let col = clock_col([eight_mono * scale].into_iter(), scale);
