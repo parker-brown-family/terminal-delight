@@ -367,8 +367,13 @@ struct ResultRec {
 }
 
 struct Compaction {
-    post: u64,
-    dropped: u64,
+    /// The context left after it. `None` when the record carries no
+    /// `compactMetadata`, which is not a compaction down to nothing.
+    post: Option<u64>,
+    /// `cumulativeDroppedTokens`: the session's RUNNING total of tokens
+    /// compacted away, as of this compaction — not this compaction's share.
+    /// `None` when the record does not say.
+    dropped: Option<u64>,
     call_index: usize,
 }
 
@@ -652,14 +657,10 @@ fn parse_transcript(body: &str) -> Transcript {
         {
             let m = v.get("compactMetadata");
             t.compactions.push(Compaction {
-                post: m
-                    .and_then(|m| m.get("postTokens"))
-                    .and_then(Value::as_u64)
-                    .unwrap_or(0),
+                post: m.and_then(|m| m.get("postTokens")).and_then(Value::as_u64),
                 dropped: m
                     .and_then(|m| m.get("cumulativeDroppedTokens"))
-                    .and_then(Value::as_u64)
-                    .unwrap_or(0),
+                    .and_then(Value::as_u64),
                 call_index: t.calls.len(),
             });
             continue;
@@ -949,9 +950,15 @@ struct FatigueStat {
 fn fatigue_stat(t: &Transcript, limit: u64) -> FatigueStat {
     // Scars. A compaction trades detail for room, and the agent afterwards works
     // from its own summary. Two is a different animal from none.
-    let dropped: u64 = t.compactions.iter().map(|c| c.dropped).sum();
-    let scars = (t.compactions.len() as f64 * 0.34 + (dropped as f64 / limit.max(1) as f64) * 0.25)
-        .clamp(0.0, 1.0);
+    //
+    // What was dropped is the NEWEST running total, never their sum: the field
+    // is cumulative, and summing four of them once read 3.2M for a session
+    // that had dropped 1.27M. A compaction whose record says nothing still
+    // counts as a scar and adds nothing for its drop, so with no count at all
+    // the bar is a lower bound and the reason below does not print a number.
+    let dropped: Option<u64> = t.compactions.iter().filter_map(|c| c.dropped).max();
+    let dropped_share = dropped.map_or(0.0, |d| d as f64 / limit.max(1) as f64);
+    let scars = (t.compactions.len() as f64 * 0.34 + dropped_share * 0.25).clamp(0.0, 1.0);
 
     // Errors, as a TREND. The level is a property of the task — exploratory shell
     // work errors more than file editing, and neither is fatigue. Two errors that
@@ -1078,12 +1085,14 @@ fn fatigue_stat(t: &Transcript, limit: u64) -> FatigueStat {
         .map(|(n, _, _)| *n)
         .unwrap_or("age");
     let reason = match top {
-        "scars" => format!(
-            "{} compaction{}, {} dropped",
-            t.compactions.len(),
-            if t.compactions.len() == 1 { "" } else { "s" },
-            fmt_tokens(dropped)
-        ),
+        "scars" => {
+            let n = t.compactions.len();
+            let what = format!("{n} compaction{}", if n == 1 { "" } else { "s" });
+            match dropped {
+                Some(d) => format!("{what}, {} dropped", fmt_tokens(d)),
+                None => what,
+            }
+        }
         "errors" => format!(
             "tool errors climbing ({}% of calls)",
             (error_rate * 100.0).round()
@@ -1168,7 +1177,10 @@ fn relevance_stat(t: &Transcript, win: &WindowStat) -> RelevanceStat {
         .last()
         .map(|c| c.call_index as isize)
         .unwrap_or(-1);
-    let summary = t.compactions.last().map(|c| c.post).unwrap_or(0);
+    // With no compaction there is no summary, and zero is true. A compaction
+    // whose record carries no size leaves the summary out of both sides of
+    // the share rather than inventing one.
+    let summary = t.compactions.last().and_then(|c| c.post).unwrap_or(0);
 
     // Which results are still resident. A transcript is the whole history; the
     // window is its tail. Summing every result a 621-turn session ever loaded gave
@@ -2351,6 +2363,15 @@ mod tests {
             ));
             self
         }
+        /// A `compact_boundary` carrying no `compactMetadata`: a compaction
+        /// happened and its record says nothing about how much it dropped.
+        fn compaction_without_counts(&mut self) -> &mut Self {
+            let ts = self.ts();
+            self.rows.push(format!(
+                r#"{{"type":"system","subtype":"compact_boundary","timestamp":"{ts}"}}"#
+            ));
+            self
+        }
         fn body(&self) -> String {
             self.rows.join("\n")
         }
@@ -3080,6 +3101,71 @@ mod tests {
         b.assistant(ctx, 0, 50, &[]);
         let scarred = v(&b.body());
         assert!(scarred.fatigue.fill.unwrap() > clean.fatigue.fill.unwrap());
+    }
+
+    /// `cumulativeDroppedTokens` is Claude Code's running total for the whole
+    /// session, not the size of one compaction. Four compactions in one real
+    /// transcript on this machine (December 2026) read 320,021, 639,963,
+    /// 960,490 and 1,274,627: each the one before plus that compaction's
+    /// `preTokens - postTokens`. Summing them told the fatigue bar 3.2M tokens
+    /// were dropped from a session that had dropped 1.27M, and printed it.
+    ///
+    /// Mutation: putting back `.sum()` over the compactions fails both
+    /// assertions (scars 0.755, reason `300k dropped`).
+    #[test]
+    fn tokens_dropped_are_the_last_running_total_not_the_sum_of_them() {
+        let mut b = Build::new();
+        b.prompt().compaction(40_000, 100_000);
+        let mut ctx = 40_000u64;
+        for i in 0..6 {
+            let (id, file) = (format!("a{i}"), format!("a{i}.rs"));
+            ctx += 1_000;
+            b.assistant(ctx, 1_000, 100, &[(&id, "Read", &file)])
+                .results(&[(&id, 4_000, false)]);
+        }
+        b.compaction(40_000, 200_000);
+        b.assistant(ctx, 0, 50, &[]);
+        let t = parse_transcript(&b.body());
+        let f = fatigue_stat(&t, 1_000_000);
+        let want = 2.0 * 0.34 + 0.2 * 0.25;
+        assert!(
+            (f.parts[0] - want).abs() < 1e-9,
+            "scars {} — two compactions and 200k dropped of a 1M window is {want}",
+            f.parts[0]
+        );
+        assert!(
+            f.reason.contains("2 compactions") && !f.reason.contains("300"),
+            "reason was {}",
+            f.reason
+        );
+    }
+
+    /// A compaction whose record carries no counts dropped an unknown amount,
+    /// not nothing: it still counts as a scar, and the reason does not print a
+    /// confident `0 dropped`.
+    ///
+    /// Mutation: defaulting the missing count to zero again fails it.
+    #[test]
+    fn a_compaction_with_no_counts_does_not_claim_nothing_was_dropped() {
+        let mut b = Build::new();
+        b.prompt().compaction_without_counts();
+        let mut ctx = 30_000u64;
+        for i in 0..6 {
+            let (id, file) = (format!("b{i}"), format!("b{i}.rs"));
+            ctx += 1_000;
+            b.assistant(ctx, 1_000, 100, &[(&id, "Read", &file)])
+                .results(&[(&id, 4_000, false)]);
+        }
+        b.assistant(ctx, 0, 50, &[]);
+        let t = parse_transcript(&b.body());
+        assert_eq!(
+            t.compactions.len(),
+            1,
+            "the compaction itself is still read"
+        );
+        let f = fatigue_stat(&t, 200_000);
+        assert!((f.parts[0] - 0.34).abs() < 1e-9, "scars {}", f.parts[0]);
+        assert_eq!(f.reason, "1 compaction", "reason was {}", f.reason);
     }
 
     #[test]

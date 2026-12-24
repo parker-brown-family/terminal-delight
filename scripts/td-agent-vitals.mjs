@@ -165,8 +165,9 @@ function buildModel(rows) {
         ts,
         trigger: m.trigger || "unknown",
         pre: m.preTokens || 0,
-        post: m.postTokens || 0,
-        dropped: m.cumulativeDroppedTokens || 0,
+        post: m.postTokens ?? null,
+        // a RUNNING total for the session, not this compaction's share
+        dropped: m.cumulativeDroppedTokens ?? null,
         index: calls.length, // where in the call stream it fell
       });
       continue;
@@ -398,8 +399,11 @@ function fatigueStat(m, win) {
   // Scars. A compaction is not free: it trades detail for room, and the agent
   // afterwards is working from its own summary. Two of them is a different
   // animal from none.
-  const dropped = m.compactions.reduce((a, c) => a + c.dropped, 0);
-  parts.scars = clamp01(m.compactions.length * 0.34 + (dropped / win.limit) * 0.25);
+  // The newest running total, never their sum (the field is cumulative).
+  // null when no compaction said how much it dropped.
+  const known = m.compactions.map((c) => c.dropped).filter((d) => d != null);
+  const dropped = known.length ? Math.max(...known) : null;
+  parts.scars = clamp01(m.compactions.length * 0.34 + ((dropped ?? 0) / win.limit) * 0.25);
 
   // Errors, as a TREND. The level is a property of the task — a session doing
   // exploratory shell work errors more than one editing files, and neither is
@@ -615,7 +619,7 @@ function relevanceStat(m, win) {
   // carrying now, which is the thing the question is about. The summary that
   // replaced them is counted at its real size, and counted as live: it is by
   // construction a statement of the task.
-  const summaryTokens = m.compactions.length ? m.compactions[m.compactions.length - 1].post : 0;
+  const summaryTokens = m.compactions.length ? m.compactions[m.compactions.length - 1].post ?? 0 : 0;
 
   // Which results are still resident. A transcript is the whole history; the
   // window is its tail. Summing every result a 621-turn session ever loaded
@@ -870,7 +874,7 @@ function topFatigue(fat) {
     .map(([k, v]) => [k, v * FATIGUE_WEIGHTS[k]])
     .sort((a, b) => b[1] - a[1]);
   const names = {
-    scars: `${fat.compactions} compaction${fat.compactions === 1 ? "" : "s"}, ${fmt(fat.droppedTokens)} tokens dropped`,
+    scars: `${fat.compactions} compaction${fat.compactions === 1 ? "" : "s"}${fat.droppedTokens == null ? "" : `, ${fmt(fat.droppedTokens)} tokens dropped`}`,
     errors: `tool errors climbing (${pct(fat.errorRate * 100)} of calls)`,
     churn: "repeating calls it has already made",
     latency: "turns slowing per token produced",
