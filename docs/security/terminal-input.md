@@ -9,7 +9,7 @@ pointer gesture you made (a scroll, a ▲/▼ click, a context-menu paste, a ↪
 bar), the terminal protocol answering the program running in the pane, a prompt another agent
 sent along a line you drew at `prompt` in the Threshing Floor (row #10, since 0.5 development), or
 your own notes, when you send them in the page reader Hotiron, in a window where you switched
-that on (row #10, since 0.5.6 development; see *A person's notes from Hotiron*). No timer, plugin or notification callback can put text in front of an agent that
+that on (row #10, since 0.5.6; see *A person's notes from Hotiron*). No timer, plugin or notification callback can put text in front of an agent that
 is already running, and the one MCP verb that can, `prompt_agent`, reaches only an agent whose
 person drew that line, by the rules in *A prompt from another agent*.
 
