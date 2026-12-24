@@ -293,7 +293,11 @@ fn copy_properties(input: &str) {
     let ink = |s: &str| s.chars().filter(|c| !c.is_whitespace()).collect::<String>();
     for cols in [0, 1, 7, 40, 80, 200] {
         let out = crate::pane::reflow_wrapped_copy(input, cols);
-        assert_eq!(ink(&out), ink(input), "cols {cols} lost or invented ink: {input:?} -> {out:?}");
+        assert_eq!(
+            ink(&out),
+            ink(input),
+            "cols {cols} lost or invented ink: {input:?} -> {out:?}"
+        );
         assert!(
             out.split('\n').count() <= input.split('\n').count(),
             "cols {cols} made more lines than it was given: {input:?}"
@@ -306,12 +310,18 @@ fn usage_properties(v: &Value) {
     let Some(r) = crate::usage::Record::from_json(v) else {
         return;
     };
-    assert!(!r.id.is_empty() && !r.name.is_empty(), "a record with no name: {v}");
+    assert!(
+        !r.id.is_empty() && !r.name.is_empty(),
+        "a record with no name: {v}"
+    );
     for l in &r.limits {
         let _ = crate::usage::parse_epoch(&l.resets_at);
     }
     for pair in r.models.windows(2) {
-        assert!(pair[0].total() >= pair[1].total(), "models out of order: {v}");
+        assert!(
+            pair[0].total() >= pair[1].total(),
+            "models out of order: {v}"
+        );
     }
 }
 
@@ -341,7 +351,10 @@ fn surface_properties(v: &Value) {
         );
     }
     if !v.get("weight").is_some_and(Value::is_object) {
-        assert!(s.weight.is_silent(), "a weight nobody declared was filled in: {v}");
+        assert!(
+            s.weight.is_silent(),
+            "a weight nobody declared was filled in: {v}"
+        );
     }
     assert!(
         s.title.chars().count() <= crate::surface::TITLE_MAX_CHARS,
@@ -409,7 +422,11 @@ fn deep() {
 /// nothing, the same answer a zone of letters already got.
 #[test]
 fn found_a_reset_stamp_with_a_wide_zone_reads_as_nothing() {
-    for ts in ["2026-01-01T00:00:00+😀", "2026-01-01T00:00:00-a€", "2026-01-01T00:00:00.5+1€"] {
+    for ts in [
+        "2026-01-01T00:00:00+😀",
+        "2026-01-01T00:00:00-a€",
+        "2026-01-01T00:00:00.5+1€",
+    ] {
         assert_eq!(crate::usage::parse_epoch(ts), None, "{ts:?}");
     }
     // The shapes collectors write still read, offset applied.
@@ -453,11 +470,37 @@ fn word_wrap(line: &str, width: usize) -> Vec<String> {
 /// [`found_a_wrapped_command_whose_last_row_reads_as_a_rule_splits`].
 #[test]
 fn a_command_copies_the_same_at_every_width() {
-    const VERBS: &[&str] = &["git", "cargo", "jq", "curl", "gh", "./scripts/land.sh", "TD_FUZZ_SECS=600"];
+    const VERBS: &[&str] = &[
+        "git",
+        "cargo",
+        "jq",
+        "curl",
+        "gh",
+        "./scripts/land.sh",
+        "TD_FUZZ_SECS=600",
+    ];
     const WORDS: &[&str] = &[
-        "-C", "/home/me/Work/repo", "log", "--oneline", "-5", "status", "--locked",
-        "origin/dev/0.5.6", "fuzz::deep", "--", "--ignored", "|", "&&", ">", "s.tmp",
-        "https://example.com/a/b?c=d", "'.a.b", "=", "$e[0]'", "settings.json", "é-ñ",
+        "-C",
+        "/home/me/Work/repo",
+        "log",
+        "--oneline",
+        "-5",
+        "status",
+        "--locked",
+        "origin/dev/0.5.6",
+        "fuzz::deep",
+        "--",
+        "--ignored",
+        "|",
+        "&&",
+        ">",
+        "s.tmp",
+        "https://example.com/a/b?c=d",
+        "'.a.b",
+        "=",
+        "$e[0]'",
+        "settings.json",
+        "é-ñ",
     ];
     let chip = crate::pane::is_copyable_command;
     let reflow = crate::pane::reflow_wrapped_copy;
@@ -515,7 +558,10 @@ fn a_command_copies_the_same_at_every_width() {
     eprintln!(
         "copy relation: {checked} wrappings held; set aside {full_rows} that filled a row exactly and {rule_rows} with a row that reads as a rule"
     );
-    assert!(checked > 10_000, "the relation was barely exercised: {checked}");
+    assert!(
+        checked > 10_000,
+        "the relation was barely exercised: {checked}"
+    );
 }
 
 /// The ambiguity the reflow chose, pinned. A row an agent's renderer filled to
