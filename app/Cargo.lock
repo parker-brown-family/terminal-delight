@@ -5767,7 +5767,7 @@ dependencies = [
 
 [[package]]
 name = "terminal-delight"
-version = "0.5.6-rc.1"
+version = "0.5.6-rc.2"
 dependencies = [
  "alacritty_terminal",
  "async-io",

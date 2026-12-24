@@ -16,6 +16,24 @@ reaches 1.0. Until then, `0.x` minor bumps may include breaking changes.
 
 ### Agents
 
+- **An agent can steer another in the middle of its turn.** `prompt_agent` takes
+  `steer: true`, which types the message into the turn the worker is running, so
+  an urgent order no longer waits for the turn to end. The rules for typing still
+  hold: never over you, a dialog or a permission prompt (#1515).
+- **`start_team` can start a Claude agent as a fork of a saved conversation.** The
+  new agent begins with everything said there and reads it from the cache that
+  conversation already paid for. The original is left as it was (#1529).
+- **A prompt reaches a worker that has finished.** An agent resting at its prompt
+  could be read as blocked, and its order failed after ten minutes. A long turn
+  ahead in the queue no longer uses up the next sender's wait (#1527, #1576). A
+  worker whose terminal is held in another window is waited for, and
+  `prompt_status` says why (#1491).
+- **An agent outside every pane is told so.** Claude Code can move a session's
+  work to its own background host, where Terminal Delight cannot tell which pane
+  it came from. The refusal now names that and says how to get back (#1542).
+- **The fatigue bar counts dropped tokens once.** A session compacted more than
+  once had its running total added up again at each compaction, so 1.27 million
+  dropped tokens read as 3.2 million.
 - **Two windows starting at once both get their skills.** Two windows that
   started together on a new build could collide while installing the skills
   agents use, and the one that lost went without them until it was restarted.
@@ -87,6 +105,10 @@ reaches 1.0. Until then, `0.x` minor bumps may include breaking changes.
 
 ### Documents
 
+- **A note on a section that a rebuilt brief lost is still handed over.** The map
+  counted it and left out its words. It is now listed at the end (#1356).
+- Briefs built from the kit Terminal Delight carries take the next of the chosen
+  wallpapers, not any installed theme (#1581).
 - **Buttons and hover cards in an HTML brief work in the reader.** A press on a
   control, a tick box, a select list or a choice card reaches the page, and
   resting the pointer on a marked name shows its card. A choice is saved into the
@@ -108,6 +130,21 @@ reaches 1.0. Until then, `0.x` minor bumps may include breaking changes.
 
 ### Tabs and the desktop
 
+- **Settings lists this machine's other sessions and opens any of them.** Settings ›
+  Environments › This machine shows each one with what it is doing, when it was
+  saved and how many panes it has. Open starts a window on a session nobody is
+  showing.
+- **The session host can be restarted on purpose.** The UPDATES card offers it when
+  a release asks for it, or when the host runs a different build from the window.
+  It asks twice and says how many terminals will end. From a shell,
+  `terminal-delight update restart-host` prints what would end, and `--yes` does
+  it (#1446).
+- **A terminal opens on the desktop you are using.** The session host can outlive
+  the desktop it started on, and its new shells inherited the old one, so an agent
+  could not reach the clipboard. The window now sends its own display along
+  (#1043).
+- **Pane titles survive a window update.** After one, most panes were named
+  `shell` until their program set a title again (#1117).
 - **A launcher can ask your window for a tab.** `terminal-delight ctl
   request-tab --cwd <dir> [--run <cmd>] [--from <name>]` puts a question on the
   window, such as *Folio asks to open a tab in ~/Work/x that runs: claude*.
@@ -125,6 +162,30 @@ reaches 1.0. Until then, `0.x` minor bumps may include breaking changes.
 
 ### Fixes
 
+- **The session host keeps answering after an internal failure.** One panic at the
+  wrong moment left it running while every window that connected to it failed. It
+  also no longer writes its own older layout over a backup you restored while no
+  window was open.
+- **A late answer from a busy session host is not taken for the next one.** After
+  one request timed out, every later one of the same kind could read the answer
+  before it (#1582). A slow save is logged once, with whether the file took it
+  (#1579).
+- **New colours keep their colour in a long, colourful history.** After about
+  65,000 different styles, new text was drawn in the default colour. Terminal
+  Delight now takes the colour off the oldest lines instead, and keeps their text.
+- **A wrapped command copies whole** when a row fills the pane exactly, or when its
+  last row is only dashes.
+- **A usage limit with no number reads as unknown.** It was drawn as a full
+  allowance, and a prepaid balance with no total was drawn as empty (#799, #1571).
+  A malformed date in a usage file no longer closes the window.
+- **The Codex card shows every limit the account has,** a model's own included, and
+  the free resets it holds.
+- A button in a page that goes to another page closes the page, even when the
+  browser is slow to say so.
+- A program that ends one synchronized update and starts another in the same write
+  no longer shows a half-drawn frame.
+- The composer's card no longer leaves a band of empty space under its key hint
+  (#1399).
 - **The countdown to a refill shows its first digit.** In a look with wide type,
   the allowance cards cut the front off the time left, so 4.5 days read as
   ".5 days", and in French 4,5 jours read as "5 jours". The column is now as
