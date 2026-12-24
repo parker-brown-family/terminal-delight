@@ -507,7 +507,7 @@ prompt that has not been sent, including in the second between the paste and
 Enter: the line is read again before Enter, and a line that is gone means no
 Enter. A prompt already sent is the worker's and runs to its end. Every stage leaves a line in the same `asks.jsonl`, with `via` set
 to `prompt`, the words' length and SHA-256, never the words and never the reply.
-A person's notes from Hotiron leave the same lines with `via` set to `reader` *(0.5.6 dev)*; no MCP tool sends them.
+A person's notes from Hotiron leave the same lines with `via` set to `reader`; no MCP tool sends them.
 
 `floor_position` tells an agent where it stands: whether it is seated, its org
 and role, the panes it reaches along a line and how far, and the panes that reach
@@ -521,7 +521,7 @@ done, prompt again when a reply falls short, and stop and tell the person after
 two or three tries).
 
 A line stays drawn when the pane at its far end closes, and then reaches nothing.
-`floor_position` lists such lines under `lines_lost` *(0.5.6 dev)*: the seat, the
+`floor_position` lists such lines under `lines_lost`: the seat, the
 rung, and `noticed_ms`, when the window first saw the loss, or `null` if the pane
 had gone before the window started. When a line is lost while the window runs, the
 next three answers to the agent it runs from, whatever the tool, also carry a
