@@ -6269,6 +6269,9 @@ impl Workspace {
             },
             mcp::AskCall::Far(call) => self.far_bridge(call, cx),
             mcp::AskCall::Team { caller_pane, spec } => self.team_request(*caller_pane, spec, cx),
+            mcp::AskCall::CloseTeam { caller_pane, name } => {
+                self.team_close(*caller_pane, name.as_deref(), cx)
+            }
         }
     }
 
@@ -6347,6 +6350,12 @@ impl Workspace {
         } else {
             crate::prompt::header(id, &sender, c.read(cx).shell_pid(), returns)
         };
+        // A steer says so under the header, which stays the first line.
+        let header = if req.steer {
+            format!("{header}\n{}", crate::prompt::STEER_NOTE)
+        } else {
+            header
+        };
         let taken = self.prompts.send_durable(
             crate::prompt::NewPrompt {
                 id,
@@ -6359,6 +6368,7 @@ impl Workspace {
                 brief_len: entry.question_len,
                 brief_sha256: entry.question_sha256.clone(),
                 now_ms: now,
+                steer: req.steer,
             },
             &self.prompt_key_path,
         );
@@ -6494,6 +6504,7 @@ impl Workspace {
         };
         crate::prompt::Worker {
             seen,
+            running: v.turn_is_running(),
             label,
             takes_paste: v.takes_bracketed_paste(),
             picker: v.dial_picker_up(),
@@ -11010,6 +11021,7 @@ mod tests {
                         target,
                         brief: "check the build".into(),
                         key: None,
+                        steer: false,
                     }),
                     cx,
                 )
@@ -12559,8 +12571,10 @@ mod tests {
         let stop = worker.read_with(cx, |v, _| v.fixture_shutdown());
         cx.on_quit(stop);
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        // A first screen of several rows is drawn once its last one is.
+        let last = first.rsplit("\\n").next().unwrap_or(first).trim();
         while worker.read_with(cx, |v, _| {
-            !v.takes_bracketed_paste() || v.grep_grid(first, 50).is_empty()
+            !v.takes_bracketed_paste() || v.grep_grid(last, 50).is_empty()
         }) {
             assert!(
                 std::time::Instant::now() < deadline,
@@ -12613,6 +12627,7 @@ mod tests {
                     target: pid,
                     brief: brief.into(),
                     key: None,
+                    steer: false,
                 }),
                 cx,
             )
@@ -12651,6 +12666,7 @@ mod tests {
                         target,
                         brief: "new work".into(),
                         key: Some(key.into()),
+                        steer: false,
                     }),
                     cx,
                 )
@@ -12866,6 +12882,94 @@ mod tests {
         assert_eq!(text.matches("\x1b[201~").count(), 1, "{text:?}");
         assert_eq!(text.matches("\x1b[200~").count(), 1, "{text:?}");
         assert!(!text.contains('\x07'), "{text:?}");
+    }
+
+    /// Pull request 1643, on real terminals: a steer is held while a pane asks
+    /// its person something under an old status row, and while a pane only
+    /// looks as if it is working; it is typed into one whose screen shows a
+    /// running turn.
+    #[gpui::test]
+    fn a_steer_is_typed_into_a_running_turn_and_never_a_dialog_under_an_old_row(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let _warp = crate::warp::WARP_SERIAL
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let (ws, cx, _) = fixture(cx);
+        let dir = prompt_scratch("steer-screens");
+        let screens = [
+            (
+                "dialog",
+                "\u{273b} Forming\u{2026} (6m 34s \u{b7} 50.0k tokens)\\n Do you want to proceed?\\n \u{276f} 1. Yes",
+                crate::prompt::Seen::Blocked,
+                false,
+            ),
+            (
+                "unclear",
+                "\u{273b} Forming\u{2026} (6m 34s \u{b7} 50.0k tokens)",
+                crate::prompt::Seen::Working,
+                false,
+            ),
+            (
+                "running",
+                "\u{273b} Forming\u{2026} (6m 34s \u{b7} 50.0k tokens)\\n\u{2500}\u{2500}\u{2500}\u{2500}\\n\u{276f}\\n\u{2500}\u{2500}\u{2500}\u{2500}\\n  auto mode on \u{b7} esc to interrupt",
+                crate::prompt::Seen::Working,
+                true,
+            ),
+        ];
+        ws.update(cx, |ws, _| {
+            ws.chart.draw(
+                threshing_floor::SeatId(100),
+                threshing_floor::SeatId(102),
+                threshing_floor::Rung::Prompt,
+            )
+        });
+        for (name, screen, seen, typed) in screens {
+            let log = dir.join(format!("{name}.log"));
+            let worker = prompt_worker(&ws, cx, &log, screen);
+            assert_eq!(worker.read_with(cx, |v, _| v.prompt_seen()), seen, "{name}");
+            let pid = worker.read_with(cx, |v, _| v.shell_pid().unwrap());
+            let reply = ws.update(cx, |ws, cx| {
+                ws.ask_bridge(
+                    &mcp::AskCall::Prompt(mcp::PromptRequest {
+                        caller_pane: 10,
+                        target: pid,
+                        brief: "GO".into(),
+                        key: None,
+                        steer: true,
+                    }),
+                    cx,
+                )
+            });
+            let mcp::AskReply::Prompt(status) = reply else {
+                panic!("{name}: not taken: {reply:?}");
+            };
+            // The control waits as long as it needs; the held ones get three
+            // seconds, thirty looks, in which to be typed wrongly.
+            let secs = if typed { 45 } else { 3 };
+            let stage = prompt_ticks_until(&ws, cx, status.prompt_id, secs, |s| {
+                !matches!(
+                    s,
+                    crate::prompt::PromptStage::Waiting { .. } | crate::prompt::PromptStage::Typing
+                )
+            });
+            let waiting = matches!(stage, crate::prompt::PromptStage::Waiting { .. });
+            assert_eq!(waiting, !typed, "{name}: {stage:?}");
+            if !typed {
+                std::thread::sleep(std::time::Duration::from_millis(200));
+                assert!(!log.exists(), "{name}: something was typed");
+            }
+            // The next worker takes this one's seat and pane id.
+            ws.update(cx, |ws, cx| {
+                let now = crate::prompt::now_ms();
+                ws.prompts
+                    .fail(status.prompt_id, "the test is done with it", now);
+                worker.update(cx, |v, _| {
+                    v.seat = None;
+                    v.fixture_set_pane_id(900 + u64::from(pid));
+                });
+            });
+        }
     }
 
     /// A worker showing a question for its person is never typed into, and a

@@ -5389,7 +5389,6 @@ impl TerminalView {
     /// readily as a resting one, so `Ready` here is the idle furniture on
     /// screen and nothing else.
     pub(crate) fn prompt_seen(&self) -> crate::prompt::Seen {
-        use crate::hud::AgentState;
         use crate::prompt::Seen;
         if self.rest.dormancy.asleep().is_some() || self.rest.dormancy.is_resting() {
             return Seen::Dormant;
@@ -5403,14 +5402,13 @@ impl TerminalView {
             _ => None,
         };
         let state = cached.unwrap_or_else(|| crate::hud::parse_status_line(&rows).state);
-        match state {
-            AgentState::Idle => Seen::Ready,
-            AgentState::Working => Seen::Working,
-            AgentState::Blocked => Seen::Blocked,
-            AgentState::Error => Seen::Errored,
-            AgentState::Resting | AgentState::Asleep => Seen::Dormant,
-            AgentState::Finished | AgentState::Unknown => Seen::Unreadable,
-        }
+        Seen::of_screen(state, &rows)
+    }
+
+    /// Whether this pane's screen shows a running turn beyond doubt, which is
+    /// what a steer is typed on.
+    pub(crate) fn turn_is_running(&self) -> bool {
+        self.mode.is_agent() && crate::hud::turn_is_running(&self.live_rows())
     }
 
     /// This pane as the Threshing Floor's rules see it.

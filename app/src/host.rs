@@ -50,8 +50,8 @@ use crate::vt::{self, Event as TermEvent, Listener, Msg, Notifier, TermMode, Win
 use crate::gridwire;
 use crate::hostproto::{
     host_socket_path, parse_stream_greeting, ClosedPane, GridCheck, Outcome, PaneGeom, PaneId,
-    PaneInfo, Persisted, Push, Reply, Request, WireMode, ENV_PANE_ID, ENV_SESSION, ENV_TAG,
-    LAYOUT_SCHEMA, PROTO_VERSION,
+    PaneInfo, Persisted, Push, Reply, Request, WireMode, DESKTOP_KEYS, ENV_PANE_ID, ENV_SESSION,
+    ENV_TAG, LAYOUT_SCHEMA, PROTO_VERSION,
 };
 use crate::session::PaneRuntime;
 
@@ -602,13 +602,34 @@ impl Host {
         })
     }
 
-    /// Start a terminal: a real pseudoterminal, a real child, and an emulator
-    /// whose grid is the truth every client will be shown.
+    /// [`Host::spawn_pane_on`] on the host's own desktop: what a test means by
+    /// a pane. A window's request always says which desktop it is on.
+    #[cfg(test)]
     pub fn spawn_pane(
         &self,
         cwd: Option<String>,
         resume: Option<String>,
         geom: PaneGeom,
+    ) -> io::Result<Spawn> {
+        self.spawn_pane_on(cwd, resume, geom, None)
+    }
+
+    /// Start a terminal: a real pseudoterminal, a real child, and an emulator
+    /// whose grid is the truth every client will be shown.
+    ///
+    /// It starts on the desktop of the window asking. `desktop`
+    /// is that window's display connection; the new terminal gets it in place
+    /// of the host's own, which can be from a desktop long gone or from before
+    /// there was one (issue 1043). An agent resumed here is typed into that
+    /// terminal, so it inherits the same. Only [`DESKTOP_KEYS`] are taken
+    /// from it, and a variable the window did not send is left as the host
+    /// has it rather than cleared or invented.
+    pub fn spawn_pane_on(
+        &self,
+        cwd: Option<String>,
+        resume: Option<String>,
+        geom: PaneGeom,
+        desktop: Option<&std::collections::BTreeMap<String, String>>,
     ) -> io::Result<Spawn> {
         // The pane table is held from the check to the insert, and that is the
         // whole of the fix rather than an implementation detail. A client
@@ -666,6 +687,11 @@ impl Host {
             ENV_TAG.to_string(),
             crate::hostproto::session_tag(&self.key),
         );
+        for (key, value) in desktop.into_iter().flatten() {
+            if DESKTOP_KEYS.contains(&key.as_str()) && !value.is_empty() && !value.contains('\0') {
+                options.env.insert(key.clone(), value.clone());
+            }
+        }
         if self.shell.is_none() {
             if let Err(error) = crate::skills::shell_environment(&mut options.env) {
                 eprintln!("TD skill command bridge unavailable: {error}");
@@ -1863,7 +1889,12 @@ fn handle_control_line(host: &Arc<Host>, line: &str, conn: Option<&Arc<Conn>>) -
         Request::ListPanes => Reply::Panes {
             panes: host.list_panes(),
         },
-        Request::SpawnPane { cwd, resume, geom } => match host.spawn_pane(cwd, resume, geom) {
+        Request::SpawnPane {
+            cwd,
+            resume,
+            geom,
+            desktop,
+        } => match host.spawn_pane_on(cwd, resume, geom, desktop.as_ref()) {
             Ok(spawn) => Reply::Spawned {
                 outcome: Outcome::Ok(spawn.info),
                 started: spawn.started,
@@ -2727,6 +2758,62 @@ mod owning {
     }
 
     #[test]
+    fn every_control_line_gets_exactly_one_answer_in_order() {
+        // The window matches a reply to its request by place: the n-th line
+        // back answers the n-th line sent (`hostctl::Conn::owed`). That holds
+        // only while the host answers every line once, nonsense and blank
+        // lines included, and never speaks unasked on a connection that has
+        // not asked to watch. A host that dropped one answer, or doubled one,
+        // would leave every later call reading the wrong reply (#1582).
+        let host = Host::with_shell("test", Some("/bin/cat".into()));
+        let (client, server) = UnixStream::pair().expect("pair");
+        let conn = Arc::new(Conn::new(1, server.try_clone().expect("clone"), None));
+        let asked = [
+            r#"{"verb":"list-panes"}"#,
+            "this is not a request",
+            "",
+            r#"{"verb":"grid-check","pane":99}"#,
+            r#"{"verb":"list-panes","an_unknown_field":true}"#,
+        ];
+        let mut writer = client.try_clone().expect("clone");
+        for line in &asked[1..] {
+            writer
+                .write_all(format!("{line}\n").as_bytes())
+                .expect("write a request");
+        }
+        drop(writer);
+        let _ = client.shutdown(std::net::Shutdown::Write);
+        let serving = host.clone();
+        let first = format!("{}\n", asked[0]);
+        let served = std::thread::spawn(move || {
+            control_loop(&serving, &conn, first, BufReader::new(server));
+        });
+        let _ = client.set_read_timeout(Some(Duration::from_secs(5)));
+        let mut answers = Vec::new();
+        let mut reader = BufReader::new(client);
+        loop {
+            let mut line = String::new();
+            match reader.read_line(&mut line) {
+                Ok(0) | Err(_) => break,
+                Ok(_) => answers.push(line),
+            }
+        }
+        served.join().expect("the conversation");
+        let shapes: Vec<String> = answers
+            .iter()
+            .map(|line| {
+                let value: serde_json::Value = serde_json::from_str(line.trim()).expect("json");
+                value["reply"].as_str().unwrap_or("?").to_string()
+            })
+            .collect();
+        assert_eq!(
+            shapes,
+            ["panes", "error", "error", "grid-checked", "panes"],
+            "one answer per line, in the order asked"
+        );
+    }
+
+    #[test]
     fn the_wire_answers_every_verb_and_refuses_nonsense() {
         let (host, pane) = host_with_cat_pane();
 
@@ -3167,19 +3254,29 @@ mod owning {
         let host = Host::with_shell("session-under-test", Some("/bin/cat".into()));
         let info = spawn_guarded(&host);
 
-        // Until exec, /proc still exposes the test parent's environment.
-        // Wait for the executable transition, independently of the identity
-        // assertions below: a missing identity must still fail after exec.
+        // Until exec, /proc still exposes the test parent's environment, so
+        // wait for the executable transition. And then for the environment
+        // itself: the kernel points `exe` at the new program when it swaps in
+        // the new address space, but records where that space keeps its
+        // environment only later, after mapping the program, and
+        // `/proc/<pid>/environ` reads empty until then. On a busy machine
+        // the child can be preempted in between (#1595). Both waits are
+        // independent of the identity assertions below: an environment that
+        // arrives without the session still fails them.
         let executable = std::fs::canonicalize("/bin/cat").expect("fixture executable");
+        let mut environ = Vec::new();
         assert!(
-            crate::testsync::soon(
-                || std::fs::read_link(format!("/proc/{}/exe", info.shell_pid))
-                    .is_ok_and(|path| path == executable)
-            ),
-            "the fixture child did not exec"
+            crate::testsync::soon(|| {
+                let exec_done = std::fs::read_link(format!("/proc/{}/exe", info.shell_pid))
+                    .is_ok_and(|path| path == executable);
+                if exec_done {
+                    environ = std::fs::read(format!("/proc/{}/environ", info.shell_pid))
+                        .expect("read the child's environment");
+                }
+                !environ.is_empty()
+            }),
+            "the fixture child did not exec with an environment"
         );
-        let environ = std::fs::read(format!("/proc/{}/environ", info.shell_pid))
-            .expect("read the child's environment");
         let environ = String::from_utf8_lossy(&environ);
         assert!(
             environ.contains("TD_SESSION=session-under-test"),
@@ -3193,6 +3290,105 @@ mod owning {
         assert!(
             environ.contains(&format!("TD_TAG={tag}")),
             "the child was not told the tag its bench signs with"
+        );
+    }
+
+    /// The environment a child process was started with, read once it has
+    /// exec'd `program` (until then /proc shows the test parent's).
+    fn environ_after_exec(pid: u32, program: &str) -> Vec<String> {
+        let executable = std::fs::canonicalize(program).expect("fixture executable");
+        assert!(
+            crate::testsync::soon(|| std::fs::read_link(format!("/proc/{pid}/exe"))
+                .is_ok_and(|path| path == executable)),
+            "the fixture child did not exec"
+        );
+        let environ = std::fs::read(format!("/proc/{pid}/environ")).expect("read the environment");
+        environ
+            .split(|b| *b == 0)
+            .map(|item| String::from_utf8_lossy(item).into_owned())
+            .collect()
+    }
+
+    #[test]
+    fn a_pane_is_started_on_the_desktop_of_the_window_asking() {
+        // Issue 1043. A host outlives windows and can start before the
+        // desktop does, so what it inherited says nothing about the desktop
+        // the person is on. The window asking for the terminal says, and its
+        // answer is the one the child gets: a synthetic display here, which no
+        // test runner has, so it can only have come from the request.
+        let host = Host::with_shell("desktop-under-test", Some("/bin/cat".into()));
+        let desktop: std::collections::BTreeMap<String, String> = [
+            ("DISPLAY", ":1043"),
+            ("WAYLAND_DISPLAY", "wayland-issue-1043"),
+            ("XAUTHORITY", "/tmp/xauth-issue-1043"),
+            // Not a desktop variable: a client cannot set this in a terminal.
+            ("LD_PRELOAD", "/tmp/not-a-desktop-variable.so"),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect();
+        let info = {
+            let _guard = crate::testsync::forks_and_locks();
+            host.spawn_pane_on(None, None, PaneGeom::default(), Some(&desktop))
+                .expect("start a pane")
+                .info
+        };
+        let environ = environ_after_exec(info.shell_pid, "/bin/cat");
+        for want in [
+            "DISPLAY=:1043",
+            "WAYLAND_DISPLAY=wayland-issue-1043",
+            "XAUTHORITY=/tmp/xauth-issue-1043",
+        ] {
+            assert!(
+                environ.iter().any(|item| item == want),
+                "the child was not started on the window's desktop: {want} missing"
+            );
+        }
+        assert!(
+            !environ.iter().any(|item| item.starts_with("LD_PRELOAD=")),
+            "a variable that is not a desktop variable reached the child"
+        );
+    }
+
+    #[test]
+    fn an_agent_resumed_by_the_host_reaches_the_window_s_desktop() {
+        // Issue 1043, the restored half. The recipe arrives on the wire
+        // beside the window's desktop and the host types it into the new
+        // shell, so what the recipe runs sees the window's display. The
+        // recipe here writes the display it sees to a file, standing in for an
+        // agent that needs it to paste an image.
+        let host = Host::with_shell("resume-desktop", Some("/bin/sh".into()));
+        let out = std::env::temp_dir().join(format!("td-desktop-1043-{}", std::process::id()));
+        let _ = std::fs::remove_file(&out);
+        let recipe = format!(
+            "printf '%s|%s' \"$WAYLAND_DISPLAY\" \"$DISPLAY\" > {}",
+            out.display()
+        );
+        let request = serde_json::json!({
+            "verb": "spawn-pane",
+            "resume": recipe,
+            "geom": PaneGeom::default(),
+            "desktop": {"WAYLAND_DISPLAY": "wayland-issue-1043", "DISPLAY": ":1043"},
+        })
+        .to_string();
+        let reply = {
+            let _guard = crate::testsync::forks_and_locks();
+            answer(&host, &request)
+        };
+        assert!(
+            matches!(reply, Reply::Spawned { started: true, .. }),
+            "the host did not start the terminal: {reply:?}"
+        );
+        assert!(
+            within(Duration::from_secs(10), || std::fs::read_to_string(&out)
+                .is_ok_and(|s| s.contains('|'))),
+            "the resumed command never ran"
+        );
+        let seen = std::fs::read_to_string(&out).unwrap();
+        let _ = std::fs::remove_file(&out);
+        assert_eq!(
+            seen, "wayland-issue-1043|:1043",
+            "the resumed command saw another desktop"
         );
     }
 

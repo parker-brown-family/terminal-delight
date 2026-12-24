@@ -321,17 +321,24 @@ pub(super) struct Core {
     /// An open synchronized update's bytes, kept from `parser` until it
     /// closes (`vt/hold.rs`).
     hold: super::hold::Hold,
+    /// Room kept in the style table, so a new colour is never drawn in the
+    /// default (`vt/styles.rs`).
+    styles: super::styles::StyleRoom,
 }
 
 /// The parser and its grid, as the hold hands them bytes.
 struct Parsing<'a> {
     parser: &'a mut Processor,
     term: &'a mut Crosswords<Relay>,
+    styles: &'a mut super::styles::StyleRoom,
 }
 
 impl super::hold::Core for Parsing<'_> {
     fn parse(&mut self, bytes: &[u8]) {
-        self.parser.advance(self.term, bytes);
+        for piece in bytes.chunks(super::styles::PIECE) {
+            self.styles.before(&mut self.term.grid, piece);
+            self.parser.advance(self.term, piece);
+        }
     }
 
     fn open(&self) -> bool {
@@ -370,6 +377,7 @@ impl Backend for Core {
             text: Default::default(),
             mouse: Default::default(),
             hold: Default::default(),
+            styles: Default::default(),
         }
     }
 
@@ -381,8 +389,13 @@ impl Backend for Core {
             text,
             mouse,
             hold,
+            styles,
         } = self;
-        let mut core = Parsing { parser, term };
+        let mut core = Parsing {
+            parser,
+            term,
+            styles,
+        };
         guard.feed(bytes, &mut |bytes| {
             text.feed(bytes, &mut |bytes| {
                 mouse.feed(bytes, &mut |bytes| hold.advance(&mut core, bytes))
@@ -407,6 +420,7 @@ impl Backend for Core {
         self.hold.flush(&mut Parsing {
             parser: &mut self.parser,
             term: &mut self.term,
+            styles: &mut self.styles,
         });
         self.guard.delete_what_the_core_read();
     }
@@ -1456,5 +1470,103 @@ mod tests {
             }
         }
         out
+    }
+
+    /// The colour [`colours`] gives cell `i`: no two alike below 2^24.
+    fn colour_of(i: usize) -> crate::vt::Color {
+        crate::vt::Color::Spec(crate::vt::Rgb {
+            r: (i % 256) as u8,
+            g: (i / 256 % 256) as u8,
+            b: (i / 65_536 % 256) as u8,
+        })
+    }
+
+    /// `count` cells from cell `from` on, each in a truecolour no other has,
+    /// eighty to a line and each line ended, so a terminal 80 wide puts them
+    /// all in history but the last screenful.
+    fn colours(from: usize, count: usize) -> Vec<u8> {
+        use std::io::Write;
+        let mut out = Vec::with_capacity(count * 20);
+        for i in from..from + count {
+            let crate::vt::Color::Spec(c) = colour_of(i) else {
+                unreachable!()
+            };
+            write!(out, "\x1b[38;2;{};{};{}m#", c.r, c.g, c.b).unwrap();
+            if (i + 1 - from).is_multiple_of(80) {
+                out.extend_from_slice(b"\r\n");
+            }
+        }
+        out
+    }
+
+    fn fg(term: &Term, line: i32, column: usize) -> crate::vt::Color {
+        term.cell(crate::vt::Point::new(
+            crate::vt::Line(line),
+            crate::vt::Column(column),
+        ))
+        .fg
+    }
+
+    /// The review's probe for issue 836 item 8. rio-vt's style table holds
+    /// 65,535 styles, and 70,000 in history keep every one of them in use, so
+    /// unguarded, red and every colour after it came out in the default.
+    #[test]
+    fn seventy_thousand_colours_in_history_leave_room_for_red() {
+        use crate::vt::{Color, NamedColor, Rgb};
+        let mut term = Term::new(TermSize::new(80, 24, 8, 16), Arc::new(Heard::default()));
+        term.advance(&colours(0, 70_000));
+        term.advance(b"\x1b[31mRED\x1b[38;2;1;2;254mX");
+        assert_eq!(fg(&term, 23, 0), Color::Named(NamedColor::Red));
+        assert_eq!(fg(&term, 23, 2), Color::Named(NamedColor::Red));
+        assert_eq!(fg(&term, 23, 3), Color::Spec(Rgb { r: 1, g: 2, b: 254 }));
+        // The last cells of the flood, too, were drawn in their own colours.
+        assert_eq!(fg(&term, 22, 79), colour_of(69_999));
+        // 875 lines, the last on screen line 22: line -1 is the flood's 851st.
+        assert_eq!(fg(&term, -1, 0), colour_of(851 * 80));
+    }
+
+    /// What pays for it is the oldest history's colour, and only that: the
+    /// screen and the newest history keep theirs, and the text stays.
+    #[test]
+    fn only_the_oldest_history_gives_up_its_colour() {
+        use crate::vt::{Color, NamedColor};
+        let mut term = Term::new(TermSize::new(80, 24, 8, 16), Arc::new(Heard::default()));
+        let count = 200_000;
+        term.advance(&colours(0, count));
+        let lines = count / 80;
+        // The flood's last line is on screen line 22; line 23 is empty.
+        let first_on = |line: i32| (lines as i32 - 1 - (22 - line)) as usize * 80;
+        for line in 0..23 {
+            for column in 0..80 {
+                assert_eq!(
+                    fg(&term, line, column),
+                    colour_of(first_on(line) + column),
+                    "screen line {line}, column {column}"
+                );
+            }
+        }
+        for line in [-1, -100, -300] {
+            assert_eq!(fg(&term, line, 5), colour_of(first_on(line) + 5), "{line}");
+        }
+        let oldest = -(term.history_size() as i32);
+        assert_eq!(fg(&term, oldest, 5), Color::Named(NamedColor::Foreground));
+        let cell = term.cell(crate::vt::Point::new(
+            crate::vt::Line(oldest),
+            crate::vt::Column(5),
+        ));
+        assert_eq!(cell.c, '#');
+    }
+
+    /// A count that finds no more styles in use than it keeps cuts nothing:
+    /// forty-five thousand colours in history, all still in use, all kept.
+    #[test]
+    fn a_count_that_finds_room_cuts_nothing() {
+        let mut term = Term::new(TermSize::new(80, 24, 8, 16), Arc::new(Heard::default()));
+        term.advance(&colours(0, 45_000));
+        let in_use = super::super::styles::make_room(&mut term.core.term.grid);
+        assert_eq!(in_use, 45_000);
+        let oldest = -(term.history_size() as i32);
+        assert_eq!(fg(&term, oldest, 0), colour_of(0));
+        assert_eq!(fg(&term, oldest, 79), colour_of(79));
     }
 }

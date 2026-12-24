@@ -12,11 +12,13 @@ from collections import Counter
 from contextlib import contextmanager
 from datetime import datetime, timezone
 import hashlib
+import importlib.util
 from html import escape as html_escape, unescape as html_unescape
 from html.parser import HTMLParser
 import json
 import os
 from pathlib import Path
+from types import SimpleNamespace
 import re
 import shutil
 import subprocess
@@ -37,12 +39,16 @@ MIRROR = re.compile(r'<!--\nREADER NOTES —.*?-->', re.S)
 CONTENT = re.compile(r'<!--brief-content-->(.*?)<!--/brief-content-->', re.S)
 VOID_TAGS = set('area base br col embed hr img input link meta param source track wbr'.split())
 # An HTML build reads these from the sibling skills; Markdown needs none of them.
-KIT_FILES = [KIT / 'assets/base.css', KIT / 'assets/notes.css', KIT / 'assets/notes.js',
+KIT_FILES = [KIT / 'assets/base.css', KIT / 'assets/notes.css', KIT / 'assets/notes.js', KIT / 'assets/forward.js',
              KIT / 'reference/notes-markup.html', KIT / 'scripts/brief-wall', LOOK / 'assets/sections.js']
 # A scaffold's unwritten passages. `check` refuses a brief that still carries one.
 UNWRITTEN = 'TODO(brief)'
 # A card holds the question and the recommendation; anything longer belongs in a section it links to.
 DECISION_WORDS = 80
+# A choice's options are cards of their own (`.choice .options .option`), each with a name, a few lines and stats.
+OPTION_WORDS = 60
+# How notes.js records a pick on a choice: a note on the decision, "Picked: <option>".
+PICK = re.compile(r'^Picked: (.+?)(?: \(recommended\))?$')
 CALL_WORDS = {'title': 12, 'chose': 15, 'because': 25}
 # What notes.js gives a CONCUR stamp: `.ask`, `.grill-q`, and `.q` inside a `.grill` but not inside an `.ask`.
 DECISION_CLASSES = {'ask', 'grill-q'}
@@ -65,6 +71,21 @@ SCOPE_BOUNDARY = set('applet button caption html marquee object table td templat
 
 class Refusal(ValueError):
     pass
+
+
+def reading_support():
+    """Load the sibling without depending on the caller's working directory or sys.path."""
+    name = '_brief_reading'
+    if name not in sys.modules:
+        spec = importlib.util.spec_from_file_location(name, Path(__file__).with_name('reading.py'))
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        sys.modules[name] = module
+    return sys.modules[name]
+
+
+def reading_api():
+    return SimpleNamespace(Scripts=Scripts, island=island, content_revision=content_revision, Page=Page, encode=encode)
 
 
 def read(path):
@@ -110,10 +131,13 @@ class Decisions(HTMLParser):
     """The decisions a reader can stamp, in document order, with each one's anchor and title.
 
     Mirrors notes.js's CONCUR selector: `.ask`, `.grill-q`, and `.q` inside a `.grill` but not inside an
-    `.ask`. The title is the text of the first h3, h4 or b inside it."""
+    `.ask`. The title is the text of the first h3, h4 or b inside it. A `.choice` among them is answered
+    by picking one of its `.option` cards rather than by a stamp; each option's words are its own and do
+    not count toward the card, and its name is its `data-option` or its h4."""
     def __init__(self, text):
         super().__init__()
         self.stack, self.found, self.capture = [], [], None
+        self.options_at, self.option, self.option_name = [], None, None
         self.feed(text)
 
     def owner(self):
@@ -138,8 +162,17 @@ class Decisions(HTMLParser):
         # notes.js: '.grill .q:not(.ask .q), .grill-q, .ask' — only an .ask ancestor excludes a .q.
         if classes & DECISION_CLASSES or ('q' in classes and in_grill and not in_ask):
             self.found.append({'anchor': attrs.get('data-brief-anchor'), 'title': '', 'tag': tag, 'words': 0,
-                               'generated': 'data-call' in attrs})
+                               'generated': 'data-call' in attrs, 'choice': 'choice' in classes, 'options': []})
             index = len(self.found) - 1
+        owner = self.owner()
+        if 'options' in classes and owner is not None:
+            self.options_at.append(len(self.stack))
+        elif 'option' in classes and self.options_at and self.option is None:
+            self.option = {'name': ' '.join((attrs.get('data-option') or '').split()), 'words': 0,
+                           'rec': 'data-rec' in attrs, 'depth': len(self.stack)}
+            self.found[owner]['options'].append(self.option)
+        if tag == 'h4' and self.option is not None and not self.option['name'] and self.option_name is None:
+            self.option_name = len(self.stack)
         self.stack.append((tag, 'grill' in classes, index, 'ask' in classes))
         owner = self.owner()
         if tag in ('h3', 'h4', 'b') and owner is not None and not self.found[owner]['title'] and self.capture is None:
@@ -155,18 +188,58 @@ class Decisions(HTMLParser):
             if self.stack[i][0] == tag:
                 if self.capture and self.capture[1] >= i:
                     self.capture = None
+                if self.option_name is not None and self.option_name >= i:
+                    self.option_name = None
+                if self.option is not None and self.option['depth'] >= i:
+                    self.option = None
+                self.options_at = [d for d in self.options_at if d < i]
                 del self.stack[i:]
                 return
 
     def handle_data(self, data):
         if self.capture:
             self.found[self.capture[0]]['title'] += data
+        if self.option_name is not None:
+            self.option['name'] = ' '.join((self.option['name'] + ' ' + data).split())
         owner = self.owner()
         if owner is not None and not any(tag == 'figure' for tag, _, _, _ in self.stack):
-            self.found[owner]['words'] += len(data.split())
+            if self.option is not None:
+                self.option['words'] += len(data.split())
+            elif not self.options_at:
+                self.found[owner]['words'] += len(data.split())
 
     def decisions(self):
-        return [{**found, 'title': ' '.join(found['title'].split())} for found in self.found]
+        return [{**found, 'title': ' '.join(found['title'].split()),
+                 'options': [{k: o[k] for k in ('name', 'words', 'rec')} for o in found['options']]}
+                for found in self.found]
+
+
+def choice_problems(decisions):
+    """What would stop a reader's pick on a choice from being recorded or read back, one line each."""
+    out = []
+    for d in decisions:
+        if not d['choice']:
+            continue
+        names = [o['name'] for o in d['options']]
+        if len(names) < 2:
+            out.append(f"{d['anchor']}: a choice needs at least two .option cards inside its .options, found {len(names)}")
+        if any(not n for n in names):
+            out.append(f"{d['anchor']}: every option needs a name, an h4 or data-option; a pick is recorded by that name")
+        dup = sorted({n for n in names if n and names.count(n) > 1})
+        if dup:
+            out.append(f"{d['anchor']}: two options share the name {', '.join(dup)}; a pick on one would light both")
+        out += [f"{d['anchor']}: option {o['name'] or '(unnamed)'} has {o['words']} words, over {OPTION_WORDS}; link to a section for the rest"
+                for o in d['options'] if o['words'] > OPTION_WORDS]
+    return out
+
+
+def last_pick(entries):
+    """The option named by the last "Picked: …" note on a choice, and when it was made; None when nothing was picked."""
+    for n in reversed(entries or []):
+        m = PICK.match(str(n.get('text') or '').strip())
+        if m:
+            return m[1], n.get('ts')
+    return None
 
 
 def unanchored_decisions(text):
@@ -210,15 +283,21 @@ class Content(HTMLParser):
     def __init__(self, text, keep_nav=False):
         super().__init__()
         self.parts, self.skip, self.keep_nav, self.duplicated = [], 0, keep_nav, False
+        self.skip_tag = None
         self.feed(text)
 
     def handle_starttag(self, tag, attrs):
         if len({key for key, _ in attrs}) != len(attrs):
             self.duplicated = True  # a browser shows the first of two same-named attributes; this parser keeps the last
         attrs = {key: '' if value is None else value for key, value in attrs}
-        if tag == 'nav' and 'sections' in attrs.get('class', '').split() and not self.keep_nav:
-            self.skip += 1
         if self.skip:
+            if tag == self.skip_tag:
+                self.skip += 1
+            return
+        if ('data-reader-ui' in attrs or
+                tag == 'nav' and 'sections' in attrs.get('class', '').split() and not self.keep_nav):
+            if tag not in VOID_TAGS:
+                self.skip, self.skip_tag = 1, tag
             return
         for name in ('data-nid', 'data-ntitle'):
             attrs.pop(name, None)
@@ -242,7 +321,7 @@ class Content(HTMLParser):
 
     def handle_endtag(self, tag):
         if self.skip:
-            if tag == 'nav':
+            if tag == self.skip_tag:
                 self.skip -= 1
             return
         if tag != 'tbody':
@@ -384,10 +463,14 @@ def check(path):
             raise Refusal('the title and first line take no note: wrap them in <div class="opening" id="top" '
                           'data-brief-anchor="top">, because that line is where a reader says whether this is on track')
         notes(text)
+        if any(b[0].get('id') == 'report-reading' for b in Scripts(text).blocks):
+            result['reading_sessions'] = len(reading_support().read_record(text, reading_api())['sessions'])
         # Only a built page has a recorded revision to compare; Markdown leaves this undeclared.
         result['edited_since_build'] = revision != meta['revision']
         result['wallpaper'] = wall_label(text)
         result['comment_targets'] = len(page.targets)
+        # Brevity is reported, not enforced: a long section is the writer's call, made with the number in view.
+        result.update(reading_support().brevity(text))
         region = CONTENT.search(text)[1]
     else:
         region = markdown_prose(text)
@@ -400,6 +483,9 @@ def check(path):
         if long:
             raise Refusal(f'decisions over {DECISION_WORDS} words: ' + '; '.join(f"{d['anchor']} ({d['words']})" for d in long) +
                           '. Keep the question and the recommendation on the card, move the reasoning to a section, and link to it')
+        problems = choice_problems(Decisions(region).decisions())
+        if problems:
+            raise Refusal('choices a reader could not pick from cleanly: ' + '; '.join(problems))
     for parent in meta.get('derives_from') or []:
         if not (path.parent / parent).is_file():
             raise Refusal(f'derives_from names {parent}, which is not there; fix the path or drop it')
@@ -462,6 +548,8 @@ def atomic(path, text, expected=None):
     try:
         with os.fdopen(fd, 'wb') as stream:
             stream.write(text.encode())
+            stream.flush()
+            os.fsync(stream.fileno())
         # mkstemp makes 0600; a page is for readers, so keep its old mode or honour the umask.
         if path.exists():
             os.chmod(temporary, path.stat().st_mode & 0o777)
@@ -474,6 +562,12 @@ def atomic(path, text, expected=None):
         if actual != expected:
             raise Refusal('output changed during build; retry from the latest file')
         os.replace(temporary, path)
+        if os.name == 'posix':
+            directory = os.open(path.parent, os.O_RDONLY)
+            try:
+                os.fsync(directory)
+            finally:
+                os.close(directory)
     finally:
         if os.path.exists(temporary):
             os.unlink(temporary)
@@ -553,6 +647,15 @@ def source_extras(text):
 
 
 def build(source, output, identity=None, purpose=None, no_wall=False, discard_edits=False, wall_from=None):
+    output.parent.mkdir(parents=True, exist_ok=True)
+    if fcntl is None:
+        # Retain the existing build-only compare-before-replace fallback on non-POSIX hosts.
+        return _build(source, output, identity, purpose, no_wall, discard_edits, wall_from)
+    with reading_support().review_lock(output):
+        return _build(source, output, identity, purpose, no_wall, discard_edits, wall_from)
+
+
+def _build(source, output, identity=None, purpose=None, no_wall=False, discard_edits=False, wall_from=None):
     if output.suffix != '.html':
         raise Refusal('HTML output needs an .html suffix')
     if source.resolve() == output.resolve():
@@ -620,12 +723,18 @@ def build(source, output, identity=None, purpose=None, no_wall=False, discard_ed
     note_js = note_js.replace(hook, "if (el.hasAttribute('data-brief-anchor')) id = el.getAttribute('data-brief-anchor');\n        else " + hook)
     if '</script' in note_js.lower():
         raise Refusal('canonical notes script contains a closing script tag')
+    forward_js = read(KIT / 'assets/forward.js')
+    if '</script' in forward_js.lower():
+        raise Refusal('canonical forward script contains a closing script tag')
     wall = pick_wall(old if old is not None else wall_from, no_wall)
     revision = content_revision(text, identity, purpose)
     meta = {'id': identity, 'medium': 'html', 'purpose': purpose, 'revision': revision, 'feedback_revision': revision,
             'built_at': utc_minute(), **extras}
     if previous and previous.get('revision') == revision and not edited and previous.get('built_at'):
         meta['built_at'] = previous['built_at']  # same content: stamps made since the last build still count
+    project = td_project() or (previous.get('project') if previous else None)
+    if project:
+        meta['project'] = project  # absent means unknown, and the tab badge draws "?"
     if previous and retained and (retained[1] or retained[3]):
         # Format 1 has no per-comment content revision. Mixed-origin notes stay unknown, and so
         # do notes a reader left on hand-edited wording that this rebuild discards.
@@ -640,6 +749,11 @@ def build(source, output, identity=None, purpose=None, no_wall=False, discard_ed
         mirrors = list(MIRROR.finditer(old))
         if mirrors:
             markup += mirrors[-1][0]
+    reading_block = '<script type="application/json" id="report-reading" data-format="1">' + encode({'format': 1, 'sessions': []}) + '</script>'
+    if old is not None and any(b[0].get('id') == 'report-reading' for b in Scripts(old).blocks):
+        reading_support().read_record(old, reading_api())
+        reading_block, _ = island(old, 'report-reading')
+    markup += reading_block
     head = '<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="dark">'
     head += '<style>' + base + '</style>' + wall + '<style>' + note_css + '</style>'
     config = '<script>window.NOTES_TARGETS=[[\'[data-brief-anchor]\',\'brief\']];window.NOTES_FILE=' + encode(identity + '-' + revision[7:19]) + ';</script>'
@@ -647,7 +761,18 @@ def build(source, output, identity=None, purpose=None, no_wall=False, discard_ed
     bridge = read(HERE / 'assets/feedback-bridge.js')
     if '</script' in bridge.lower():
         raise Refusal('feedback bridge contains a closing script tag')
-    payload += '<script>' + read(LOOK / 'assets/sections.js') + '</script><script>' + note_js + '</script><script>' + bridge + '</script>'
+    reading_js = read(HERE / 'assets/reading.js')
+    if '</script' in reading_js.lower():
+        raise Refusal('reading script contains a closing script tag')
+    age_js = read(HERE / 'assets/age-badge.js')
+    if '</script' in age_js.lower():
+        raise Refusal('age badge script contains a closing script tag')
+    payload += '<script>' + read(LOOK / 'assets/sections.js') + '</script><script>' + note_js + '</script><script>' + forward_js + '</script><script>' + bridge + '</script><script>' + reading_js + '</script><script>' + age_js + '</script>'
+    if 'data-post-kit' in text:  # a brief that hands over a video to post (reference/posting.md)
+        post_js = read(HERE / 'assets/post-kit.js')
+        if '</script' in post_js.lower():
+            raise Refusal('posting kit contains a closing script tag')
+        payload += '<script>' + post_js + '</script>'
     text = text.replace('<!--BRIEF:head-->', head).replace('<!--BRIEF:notes-->', payload)
     # Validate all islands, and that the page fingerprints as its source did, before touching the previous file.
     notes(text)
@@ -951,6 +1076,57 @@ def resolve(path, map_path):
 
 def utc_minute(now=None):
     return (now or datetime.now(timezone.utc)).strftime('%Y-%m-%dT%H:%MZ')
+
+
+def project_symbol(name):
+    """Two letters, capital then lowercase, like an element: the first two words' initials, or a single word's first two letters."""
+    words = re.findall(r'[A-Za-z0-9]+', name)
+    if not words:
+        return None
+    if len(words) > 1:
+        return words[0][0].upper() + words[1][0].lower()
+    return words[0][0].upper() + words[0][1:2].lower()
+
+
+def td_project(environ=None, home=None):
+    """The left-bar project of the Terminal Delight pane building this brief, for the tab badge.
+
+    BRIEF_PROJECT names it outright. Otherwise the pane (TD_SESSION, TD_PANE_ID) is looked up in the
+    session's saved layout. Anything missing or unreadable answers None: the badge then draws "?",
+    because an unknown project is not a guessed one.
+    """
+    environ = os.environ if environ is None else environ
+    named = (environ.get('BRIEF_PROJECT') or '').strip()
+    if named:
+        return {'name': named, 'symbol': project_symbol(named)} if project_symbol(named) else None
+    session, pane = environ.get('TD_SESSION'), environ.get('TD_PANE_ID')
+    if not session or not pane or not pane.isdigit() or '/' in session:
+        return None
+    try:
+        import tomllib
+    except ImportError:  # Python before 3.11 cannot read the layout; say unknown rather than parse by hand
+        return None
+    path = Path(home or Path.home()) / '.config/terminal-delight/sessions' / (session + '.toml')
+    try:
+        layout = tomllib.loads(path.read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        return None
+
+    def holds(node):
+        if isinstance(node, dict):
+            return node.get('pane_id') == int(pane) or any(holds(value) for value in node.values())
+        if isinstance(node, list):
+            return any(holds(value) for value in node)
+        return False
+
+    for tab in layout.get('tabs', []):
+        if isinstance(tab, dict) and holds(tab.get('node')):
+            for project in layout.get('projects', []):
+                if isinstance(project, dict) and project.get('id') == tab.get('project') and project.get('name'):
+                    symbol = project_symbol(str(project['name']))
+                    return {'name': str(project['name']), 'symbol': symbol} if symbol else None
+            return None
+    return None
 
 
 def file_digest(path):
@@ -1495,6 +1671,11 @@ def standing(path, seen=None, depth=0, ledger=None):
             overturned.append({'anchor': anchor, 'title': title, 'note': (call.get('verdict') or {}).get('note')})
         elif status == 'superseded' or (status in ('open', 'asked') and anchor not in concurs):
             continue  # open and asked calls have their own lists in the read-out, at every depth
+        elif d.get('choice') and last_pick(saved.get(anchor)):
+            # A choice is answered by the option the reader picked, which notes.js keeps as a note on it.
+            option, at = last_pick(saved.get(anchor))
+            entry = {'anchor': anchor, 'title': f'{title} → picked: {option}', 'at': at}
+            (approved if current(at) else restamp).append(entry)
         elif anchor in concurs and current(concurs[anchor]):
             approved.append({'anchor': anchor, 'title': title, 'at': concurs[anchor]})
         elif anchor in concurs:
@@ -1642,8 +1823,10 @@ QUESTIONS = {
 HTML_SCAFFOLD = '''<!doctype html>
 <html lang="en"><head><title>{title}</title><!-- briefing: {meta} --><!--BRIEF:head-->
 <style>
-/* This brief's own figures and notes. The house look arrives through BRIEF:head. */
-svg{display:block;width:100%;height:auto}.small{font-size:13px;color:var(--dim)}
+/* This brief's own figures and notes. The house look arrives through BRIEF:head, and it
+   already sizes a drawing: figure svg { display: block; width: 100%; height: auto }. Scope any
+   SVG rule of your own to figure svg; a bare svg { } also resizes the page's own controls. */
+.small{font-size:13px;color:var(--dim)}
 </style></head><body>
 <!--brief-content-->
 <header class="top"><div class="wrap">{last_time}<div class="eyebrow">Briefing · {purpose} · HTML</div><div class="opening" id="top" data-brief-anchor="top"><h1>{title}</h1> <p class="lede">TODO(brief): where this stands, in a line or two. It is what the reader reacts to first, so say the thing they would argue with.</p></div><nav class="sections"></nav></div></header>
@@ -1807,6 +1990,17 @@ def doctor():
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest='command', required=True)
+    p = commands.add_parser('review', help='start/reuse original-file saving and open the connected page in your browser')
+    p.add_argument('document', type=Path)
+    p.add_argument('--no-open', action='store_true', help='print the live URL without opening the browser')
+    p = commands.add_parser('serve', help='serve one built HTML brief locally, saving review data to that exact file')
+    p.add_argument('document', type=Path)
+    p.add_argument('--port', type=int, default=0, help='loopback port; default chooses a free port')
+    p = commands.add_parser('reading', help='extract all embedded visible-time sessions, including historical versions')
+    p.add_argument('document', type=Path)
+    p = commands.add_parser('attention', help='which passages readers scrolled past, from the visible time saved in each brief')
+    p.add_argument('documents', type=Path, nargs='+')
+    p.add_argument('--json', action='store_true')
     p = commands.add_parser('new', help='write a starting .md or .src.html source; never overwrites')
     p.add_argument('source', type=Path)
     p.add_argument('--id', required=True)
@@ -1876,6 +2070,34 @@ def main():
     p.add_argument('--superseded-by', metavar='CALL')
     args = parser.parse_args()
     try:
+        if args.command == 'review':
+            from review_server import review
+            info = review(args.document, open_browser=not args.no_open, api=sys.modules[__name__])
+            print('Browser review · saves notes and visible time into the original HTML')
+            print(info['url'])
+            return 0
+        if args.command == 'serve':
+            from review_server import serve_review
+            serve_review(args.document, port=args.port, api=sys.modules[__name__])
+            return 0
+        if args.command == 'reading':
+            result = reading_support().read_record(read(args.document), reading_api())
+            print(json.dumps(result, ensure_ascii=False, indent=2))
+            return 0
+        if args.command == 'attention':
+            support = reading_support()
+            for d in args.documents:
+                if d.suffix != '.html' or d.name.endswith('.src.html'):
+                    raise Refusal(f'{d.name}: attention reads a built .html brief, not a source; its times live in the page')
+            reports = [support.attention(read(d), reading_api()) for d in args.documents]
+            if args.json:
+                print(json.dumps(reports[0] if len(reports) == 1 else reports, ensure_ascii=False, indent=2))
+                return 0
+            for report in reports:
+                print(support.attention_text(report))
+            if len(reports) > 1:
+                print(support.attention_across(reports)[0])
+            return 0
         if args.command == 'orient':
             tree = orient(args.document, args.calls)
             if args.json:

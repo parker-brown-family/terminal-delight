@@ -147,9 +147,10 @@ working on that machinery, or using it, needs to know.
   not interaction.
 - **A pinned note does not start a turn.** `leave_note` draws on the pane's glass; nothing types
   it into the agent's prompt, so an order left that way waits until the agent happens to look.
-  When `prompt_agent` answers `prompt_busy`, write the order to a file, pin the note, and send a
-  short `prompt_agent` pointing at the file as soon as the pane rests; poll `prompt_status` on
-  the open prompt when a person is waiting.
+  An order that cannot wait for the worker's turn to end goes as `prompt_agent` with
+  `steer: true`: it is typed into the running turn and the worker takes it at its next tool
+  call. It is taken beside your own open prompt to that pane, so `prompt_busy` does not stop it
+  (#1515).
 - **A window swap loses calls in flight.** When the window is swapped mid-session, a verb in
   flight (a `start_team`, say) may or may not have happened. Check before sending it again:
   nothing deduplicates a repeat, so a second `start_team` starts a second team. For a team,
