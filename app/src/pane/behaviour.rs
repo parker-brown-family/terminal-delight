@@ -3532,6 +3532,16 @@ fn ctrl_shift_enter_over_a_brief_sends_its_notes_as_the_button_does(cx: &mut Tes
     assert!(pane.float_path().is_some(), "the square stays up after it");
 }
 
+/// A program that prints back whatever is pasted into it. Bracketed paste is
+/// on, as an agent has it, so a paste has somewhere to go.
+///
+/// The terminal's own echo is off, so `cat` is the only writer. With it on,
+/// the kernel echoes the paste while `cat` repeats the first finished line,
+/// and that line can land in the middle of a word the test is waiting for.
+/// It failed the v0.5.6 release run that way, on a commit that had passed.
+/// Line buffering is off too, or `cat` would hold a last line with no return.
+const PASTE_BACK: &str = "stty -echo -icanon; printf '\\033[?2004hready\\n'; exec cat";
+
 /// ↪ on a brief beside an agent that is showing its BENCH puts the notes map
 /// in the bench's composer, whole, and writes nothing to the terminal; the
 /// same press on the terminal face pastes it into the prompt, unsent. A brief
@@ -3540,9 +3550,7 @@ fn ctrl_shift_enter_over_a_brief_sends_its_notes_as_the_button_does(cx: &mut Tes
 /// first".
 #[gpui::test]
 fn notes_sent_to_an_agent_on_its_bench_land_in_the_composer(cx: &mut TestAppContext) {
-    // `cat` echoes whatever reaches the terminal, and bracketed paste is
-    // turned on first, as an agent does, so a paste would have somewhere to go.
-    let mut pane = Pane::running(cx, "printf '\\033[?2004hready\\n'; exec cat");
+    let mut pane = Pane::running(cx, PASTE_BACK);
     pane.wait_for("ready");
     let map = "NOTES — brief.html\n\n[fig-01-what-a-miss] 01 · What a miss costs\n  · Draw the cold start too.";
     pane.view.update(pane.cx, |v, cx| {
@@ -3582,7 +3590,7 @@ fn notes_sent_to_an_agent_on_its_bench_land_in_the_composer(cx: &mut TestAppCont
 
 #[gpui::test]
 fn brief_launch_local_notes_reach_composer_and_prompt(cx: &mut TestAppContext) {
-    let mut pane = Pane::running(cx, "printf '\\033[?2004hready\\n'; exec cat");
+    let mut pane = Pane::running(cx, PASTE_BACK);
     pane.wait_for("ready");
     let map = "NOTES — local-brief.html\n[fig-01] Draw the missing case.";
     pane.view.update(pane.cx, |v, cx| {
