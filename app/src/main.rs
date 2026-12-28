@@ -9938,7 +9938,7 @@ impl Workspace {
                 Ok(())
             });
         }
-        let _ = cmd.spawn();
+        let _ = session::spawn_and_reap(&mut cmd);
     }
 
     /// Build the read-only snapshot the MCP control surface would expose: every
@@ -55487,7 +55487,7 @@ fn spawn_seeded_window(rt: &session::PaneRuntime) {
             Ok(())
         });
     }
-    let _ = cmd.spawn();
+    let _ = session::spawn_and_reap(&mut cmd);
 }
 
 /// `terminal-delight probe <pid>` — the td-send forensics verb (see main()).

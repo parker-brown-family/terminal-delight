@@ -6960,7 +6960,7 @@ pub fn theme_path() -> PathBuf {
 /// the body — mirroring `apply_warp` — so the signature exists on every target.
 pub fn open_in_default_app(path: &std::path::Path) {
     #[cfg(target_os = "linux")]
-    let _ = std::process::Command::new("xdg-open").arg(path).spawn();
+    let _ = crate::session::spawn_and_reap(std::process::Command::new("xdg-open").arg(path));
     #[cfg(not(target_os = "linux"))]
     let _ = path; // other platforms: no-op (see doc note)
 }

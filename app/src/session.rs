@@ -162,6 +162,20 @@ pub fn staging_path(path: &Path) -> PathBuf {
     path.with_file_name(name)
 }
 
+/// Start a program nobody here waits for, and answer its pid.
+///
+/// Somebody still has to take its exit, or it stays in the process table until
+/// this window closes: one entry for every link, folder and notice opened.
+pub(crate) fn spawn_and_reap(cmd: &mut std::process::Command) -> io::Result<u32> {
+    let mut child = cmd.spawn()?;
+    let pid = child.id();
+    let _ = std::thread::Builder::new()
+        .name("td-reap".into())
+        .stack_size(64 * 1024)
+        .spawn(move || child.wait());
+    Ok(pid)
+}
+
 // ---- kernel-side plumbing ----
 
 fn fg_pgid(master: &File) -> Option<u32> {
@@ -1026,6 +1040,18 @@ pub(crate) fn collect_jsonl(dir: &Path, out: &mut Vec<PathBuf>, depth: u8) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A program that has ended leaves nothing in the process table.
+    #[test]
+    fn a_program_nobody_waits_for_is_still_taken_when_it_ends() {
+        let pid = spawn_and_reap(&mut std::process::Command::new("true")).unwrap();
+        assert!(
+            crate::testsync::soon(|| !Path::new(&format!("/proc/{pid}")).exists()),
+            "process {pid} was left behind: {}",
+            proc_read(pid, "stat")
+        );
+        assert!(spawn_and_reap(&mut std::process::Command::new("/no/such/program")).is_err());
+    }
 
     /// Issue #1447: the rollout a Codex child holds open is found from the
     /// pane's foreground wrapper, so the pane is saved as `codex resume <id>`.

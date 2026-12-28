@@ -1511,7 +1511,10 @@ fn reflow_rows(rows: &[&str], soft: &[bool], cols: usize) -> Vec<LogicalLine> {
                 } else {
                     0
                 };
-                let joined = wrap_join(&acc[m..], prev_len - m, &raw[m..], cols.saturating_sub(m));
+                // The row above can be shorter than the indent its line began
+                // with, where the terminal's own wrap left a few letters over.
+                let filled = prev_len.saturating_sub(m);
+                let joined = wrap_join(&acc[m..], filled, &raw[m..], cols.saturating_sub(m));
                 let raw = &raw[m..];
                 match joined {
                     WrapJoin::Glue => {
@@ -1704,7 +1707,7 @@ fn spawn_detached(program: &str, args: &[&str]) {
             Ok(())
         });
     }
-    let _ = cmd.spawn();
+    let _ = crate::session::spawn_and_reap(&mut cmd);
 }
 
 thread_local! {
@@ -1801,7 +1804,7 @@ fn reveal_target_on(target: &str, host: Option<&str>) -> Option<String> {
     let here = authority.is_empty()
         || authority.eq_ignore_ascii_case("localhost")
         || host.is_some_and(|h| authority.eq_ignore_ascii_case(h));
-    here.then(|| percent_decode(path))
+    here.then(|| crate::docview::percent_decode(path))
 }
 
 /// The name this machine goes by, read once: the kernel's, which is what
@@ -1817,26 +1820,6 @@ fn this_host() -> Option<&'static str> {
             .filter(|h| !h.is_empty())
     })
     .as_deref()
-}
-
-/// Decode `%XX` escapes in a URI path. Leaves a malformed escape as written —
-/// a literal `%` in a filename is likelier than a truncated escape.
-fn percent_decode(s: &str) -> String {
-    let b = s.as_bytes();
-    let mut out: Vec<u8> = Vec::with_capacity(b.len());
-    let mut i = 0;
-    while i < b.len() {
-        if b[i] == b'%' && i + 2 < b.len() {
-            if let Ok(v) = u8::from_str_radix(&s[i + 1..i + 3], 16) {
-                out.push(v);
-                i += 3;
-                continue;
-            }
-        }
-        out.push(b[i]);
-        i += 1;
-    }
-    String::from_utf8_lossy(&out).into_owned()
 }
 
 /// Encode an absolute path as a `file://` URI. Everything outside the URI
@@ -17143,6 +17126,12 @@ mod tests {
             Some("/home/parker/my file.md".into())
         );
         // nothing on this disk to show
+        // An escape cut short by a letter of more than one byte is kept as it is
+        // written, and no longer ends the window that was asked about it.
+        assert_eq!(
+            reveal_target("file:///tmp/%aé.md").as_deref(),
+            Some("/tmp/%aé.md")
+        );
         assert_eq!(reveal_target("https://example.com/x"), None);
         assert_eq!(reveal_target("mailto:a@b.c"), None);
         // someone else's disk
@@ -17280,7 +17269,7 @@ mod tests {
         // and a decode of our own encoding is the identity
         let p = "/home/parker/BROWN FAMILY/kf-aero (2026).pdf";
         assert_eq!(
-            percent_decode(path_to_file_uri(p).strip_prefix("file://").unwrap()),
+            crate::docview::percent_decode(path_to_file_uri(p).strip_prefix("file://").unwrap()),
             p
         );
     }
@@ -18191,6 +18180,16 @@ mod tests {
                 30
             ),
             ["$ cargo test --locked --package terminal-delight"]
+        );
+        // An indented line whose last letters wrapped alone, and the next line
+        // at the same indent: two lines, however short the leftover is.
+        assert_eq!(
+            text(
+                &["    cargo test --lib", "s", "    git status"],
+                &[true, false, false],
+                20
+            ),
+            ["    cargo test --libs", "    git status"]
         );
         // Cut on a space: the row keeps its last column, and so its space.
         assert_eq!(
