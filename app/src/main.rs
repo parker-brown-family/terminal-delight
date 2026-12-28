@@ -8586,6 +8586,7 @@ impl Workspace {
                 stage,
                 look,
                 cpu_prev: v.rest.cpu_prev,
+                jobs_read: v.rest.jobs_read.clone(),
                 thresholds,
                 rest_on: prefs.rest_on(),
                 sleep_on: prefs.sleep_on(),
@@ -8635,6 +8636,9 @@ impl Workspace {
                 v.rest.usage = o.usage;
                 if o.cpu.is_some() {
                     v.rest.cpu_prev = o.cpu;
+                }
+                if o.jobs_read.is_some() {
+                    v.rest.jobs_read = o.jobs_read.clone();
                 }
                 let mut gave_up = false;
                 // A pending stop is answered by every outcome: `Stopping` puts
@@ -12803,10 +12807,10 @@ impl Workspace {
 
         // ---- where the tokens went ------------------------------------------
         if !rec.models.is_empty() {
-            let top = rec.models[0].total().max(1);
+            let top = rec.models[0].total().unwrap_or(0).max(1);
             let mut list = div().flex().flex_col().gap_0p5();
             for m in rec.models.iter().take(6) {
-                let frac = m.total() as f32 / top as f32;
+                let frac = m.total().map(|t| t as f32 / top as f32);
                 list = list.child(
                     div()
                         .flex()
@@ -12823,7 +12827,7 @@ impl Workspace {
                                 .child(m.model.clone()),
                         )
                         .child(div().flex_1().min_w(px(0.)).child(meter(
-                            Some(frac),
+                            frac,
                             th.complement.alpha(0.75),
                             5.,
                         )))

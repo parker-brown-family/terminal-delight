@@ -38,6 +38,8 @@ pub struct Job {
     /// Everything [`Look`] holds that the window knows; the rest is filled here.
     pub look: Look,
     pub cpu_prev: Option<(Instant, u64)>,
+    /// How far the last tick had read its conversation for scheduled jobs.
+    pub jobs_read: Option<JobsRead>,
     pub thresholds: Thresholds,
     pub rest_on: bool,
     pub sleep_on: bool,
@@ -78,6 +80,9 @@ pub struct Outcome {
     pub group: Result<PaneGroup, String>,
     pub usage: Usage,
     pub cpu: Option<(Instant, u64)>,
+    /// How far this tick read its conversation for scheduled jobs, `None` when
+    /// it did not read it.
+    pub jobs_read: Option<JobsRead>,
     pub act: Act,
     pub refusal: Option<Refusal>,
 }
@@ -99,6 +104,7 @@ pub fn run(mut job: Job) -> Outcome {
         group: group.clone(),
         usage: Usage::default(),
         cpu: None,
+        jobs_read: None,
         act: Act::Nothing,
         refusal: None,
     };
@@ -170,8 +176,14 @@ pub fn run(mut job: Job) -> Outcome {
     if let Some(r) = &report {
         job.look.said_idle_for = r.idle_for(now_ms());
     }
-    // A wakeup it scheduled for itself, from the end of its conversation.
-    if job.agent == Some(Agent::Claude) {
+    // A turn it scheduled for itself, from its conversation. Asked only of a
+    // Claude idle long enough to rest, since the first look at a conversation
+    // reads all of it; `may_rest` refuses a busier one before it gets here.
+    let settled = job
+        .look
+        .said_idle_for
+        .is_some_and(|d| d >= job.thresholds.rest_after);
+    if job.agent == Some(Agent::Claude) && settled {
         let home = crate::session::home_dir();
         let cwd = agent_pid.and_then(|pid| agent_cwd(pid, job.shell));
         let session = report.as_ref().and_then(|r| r.session_id.as_deref());
@@ -180,7 +192,11 @@ pub fn run(mut job: Job) -> Outcome {
                 match conversation_tail(&home, &cwd, session, agentrest::WAKEUP_TAIL) {
                     // No file: no turn has run, so nothing is scheduled.
                     Ok(None) => Some(false),
-                    Ok(Some(tail)) => Some(agentrest::wakeup_pending(&tail, now_ms())),
+                    Ok(Some(tail)) if agentrest::wakeup_pending(&tail, now_ms()) => Some(true),
+                    Ok(Some(_)) => {
+                        out.jobs_read = read_jobs(job.jobs_read.take(), &home, &cwd, session).ok();
+                        out.jobs_read.as_ref().map(|r| r.jobs.pending(now_ms()))
+                    }
                     Err(_) => None,
                 }
             }
@@ -464,6 +480,59 @@ fn agent_cwd(pid: i32, shell: i32) -> Option<PathBuf> {
         .ok()
 }
 
+/// Where Claude files conversation `session` of an agent working in `cwd`.
+fn conversation_file(home: &Path, cwd: &Path, session: &str) -> std::io::Result<PathBuf> {
+    let Some(cwd) = cwd.to_str() else {
+        return Err(std::io::Error::other("folder is not UTF-8"));
+    };
+    Ok(home
+        .join(".claude/projects")
+        .join(crate::session::claude_slug(cwd))
+        .join(format!("{session}.jsonl")))
+}
+
+/// How far a conversation has been read for the jobs its Claude scheduled,
+/// kept with the pane so each look reads only what was written since.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct JobsRead {
+    file: PathBuf,
+    /// Bytes read, always up to the end of a line.
+    upto: u64,
+    jobs: agentrest::ScheduledJobs,
+}
+
+/// Read what a conversation has gained since `last`: all of it the first time,
+/// or when the pane is in another conversation, or the file is shorter than
+/// what was read of it.
+fn read_jobs(
+    last: Option<JobsRead>,
+    home: &Path,
+    cwd: &Path,
+    session: &str,
+) -> std::io::Result<JobsRead> {
+    use std::io::{BufRead, Seek, SeekFrom};
+    let file = conversation_file(home, cwd, session)?;
+    let f = std::fs::File::open(&file)?;
+    let len = f.metadata()?.len();
+    let mut read = last
+        .filter(|l| l.file == file && l.upto <= len)
+        .unwrap_or(JobsRead {
+            file,
+            upto: 0,
+            jobs: Default::default(),
+        });
+    let mut f = std::io::BufReader::with_capacity(1 << 20, f);
+    f.seek(SeekFrom::Start(read.upto))?;
+    let mut line = Vec::new();
+    // A last line still being written waits for its end.
+    while f.read_until(b'\n', &mut line)? > 0 && line.ends_with(b"\n") {
+        read.jobs.read_line(&String::from_utf8_lossy(&line));
+        read.upto += line.len() as u64;
+        line.clear();
+    }
+    Ok(read)
+}
+
 /// The last `bytes` of a Claude conversation file, whole lines only.
 /// `Ok(None)` when there is no such file: no turn has run in it yet.
 pub fn conversation_tail(
@@ -473,13 +542,7 @@ pub fn conversation_tail(
     bytes: u64,
 ) -> std::io::Result<Option<String>> {
     use std::io::{Read, Seek, SeekFrom};
-    let Some(cwd) = cwd.to_str() else {
-        return Err(std::io::Error::other("folder is not UTF-8"));
-    };
-    let file = home
-        .join(".claude/projects")
-        .join(crate::session::claude_slug(cwd))
-        .join(format!("{session}.jsonl"));
+    let file = conversation_file(home, cwd, session)?;
     let mut f = match std::fs::File::open(&file) {
         Ok(f) => f,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -513,14 +576,9 @@ pub fn conversation_tail(
 /// A slug Claude shortens (a path over 200 characters) is not found, and the
 /// pane stays awake: that costs memory, where the other mistake costs the pane.
 pub fn conversation_saved(home: &std::path::Path, cwd: &std::path::Path, session: &str) -> bool {
-    let Some(cwd) = cwd.to_str() else {
-        return false;
-    };
-    let file = home
-        .join(".claude/projects")
-        .join(crate::session::claude_slug(cwd))
-        .join(format!("{session}.jsonl"));
-    std::fs::metadata(file).is_ok_and(|m| m.is_file() && m.len() > 0)
+    conversation_file(home, cwd, session)
+        .and_then(std::fs::metadata)
+        .is_ok_and(|m| m.is_file() && m.len() > 0)
 }
 
 /// The model word in a launch line, for the sleep card: Claude's `--model`, or
@@ -1283,6 +1341,59 @@ mod tests {
         );
         let called = crate::flyout::rfc3339_ms("2026-11-10T18:00:00Z").unwrap() as u64;
         assert!(agentrest::wakeup_pending(&tail, called + 600_000));
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// A job is found however far back it was made, each look reads on from the
+    /// last, and a line caught half written is read once it is whole.
+    #[test]
+    fn a_conversation_is_read_on_from_where_the_last_look_stopped() {
+        use std::io::Write;
+        let home = std::env::temp_dir().join(format!("td-rest-jobs-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        let cwd = std::path::Path::new("/home/p/nightly");
+        let id = "4b2c4f7e-9b1d-4a52-8f7a-0c1d2e3f4a5b";
+        let file = conversation_file(&home, cwd, id).unwrap();
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        let made = "{\"type\":\"user\",\"timestamp\":\"2026-12-04T18:11:06Z\",\
+                    \"toolUseResult\":{\"id\":\"ddebd4ee\",\"recurring\":true,\
+                    \"nextFireAt\":1796413620000,\"maxAgeMs\":2592000000}}\n";
+        let filler = format!("{{\"type\":\"user\",\"text\":\"{}\"}}\n", "x".repeat(200));
+        std::fs::write(&file, made.to_owned() + &filler.repeat(2_000)).unwrap();
+        let now = 1_796_500_000_000;
+
+        let tail = conversation_tail(&home, cwd, id, agentrest::WAKEUP_TAIL);
+        assert!(
+            !tail.unwrap().unwrap().contains("ddebd4ee"),
+            "past the tail"
+        );
+        let first = read_jobs(None, &home, cwd, id).unwrap();
+        assert!(first.jobs.pending(now));
+        assert_eq!(first.upto, std::fs::metadata(&file).unwrap().len());
+
+        // Cancelled, in a line written in two halves.
+        let gone = "{\"type\":\"user\",\"toolUseResult\":{\"id\":\"ddebd4ee\"}}\n";
+        let append = |text: &str| {
+            let mut f = std::fs::OpenOptions::new()
+                .append(true)
+                .open(&file)
+                .unwrap();
+            f.write_all(text.as_bytes()).unwrap();
+        };
+        append(&gone[..30]);
+        let half = read_jobs(Some(first.clone()), &home, cwd, id).unwrap();
+        assert_eq!(half, first, "half a line says nothing yet");
+        append(&gone[30..]);
+        let whole = read_jobs(Some(half), &home, cwd, id).unwrap();
+        assert!(!whole.jobs.pending(now));
+        assert_eq!(whole.upto, first.upto + gone.len() as u64);
+
+        // Another conversation, or this one cut short, is read from its start.
+        std::fs::write(&file, made).unwrap();
+        assert!(read_jobs(Some(whole), &home, cwd, id)
+            .unwrap()
+            .jobs
+            .pending(now));
         let _ = std::fs::remove_dir_all(&home);
     }
 

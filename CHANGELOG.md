@@ -28,6 +28,10 @@ reaches 1.0. Until then, `0.x` minor bumps may include breaking changes.
   options are no longer read as options, an editor open on a Codex file is no
   longer taken for Codex, and a Codex pane is bound to the conversation it names
   (#1641).
+- **A Claude with a scheduled job stays awake for it.** One that had set itself a
+  repeating or one-time job says it is idle between runs, so it was put to rest
+  and then to sleep, and the job never ran. It now stays awake until the job is
+  cancelled, has run its one time or has expired (#1670).
 - **An answer with a comma in it is still that answer.** Options whose labels held
   a comma, or one label inside another, could be recorded as the wrong choice.
 
