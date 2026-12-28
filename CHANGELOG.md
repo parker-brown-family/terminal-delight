@@ -78,6 +78,9 @@ reaches 1.0. Until then, `0.x` minor bumps may include breaking changes.
 
 ### Windows and hosts
 
+- **A host that is slow to save its session is waited for** when it is asked to stop
+  after an update or an uninstall. The command used to say "Resource temporarily
+  unavailable" and fail, though the host did stop.
 - **A link with a broken escape in it no longer closes the window.** Pointing at one
   with Alt held was enough.
 - **A window will not use a runtime folder that somebody else made.** This matters only

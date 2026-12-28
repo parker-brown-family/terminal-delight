@@ -90,15 +90,6 @@ const ALLOWED: &[(&str, usize, &str)] = &[
         "a JSON-RPC error's `code`, carried into an error message only",
     ),
     (
-        "usage.rs",
-        3,
-        "prompt, session and token counts: the record's own totals, one day's \
-         tokens and one model's split. A collector that cannot count prompts \
-         says so with `hasPromptStats` and the line is dropped; a count left \
-         out without that flag still reads as zero. The limit and balance \
-         sites this list was written for carry an `Option` since 2026-12-21",
-    ),
-    (
         "vitals.rs",
         1,
         "a turn's usage tokens: a turn whose summed context is zero is dropped as \

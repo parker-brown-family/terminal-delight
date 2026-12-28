@@ -266,12 +266,25 @@ pub fn stand_down_at(path: &Path, budget: Duration) -> std::io::Result<()> {
     // an unread error line would be taken for the answer to the next thing
     // asked, which is the only thing this connection has to ask.
     let _ = conn.hello(ClientKind::Window);
+    ask_to_stop(conn, path, budget)
+}
+
+/// Ask the host on `conn` to save and exit, and wait until it is gone.
+///
+/// It answers when its session is on disk, which on a busy disk can take longer
+/// than `budget`. A late answer is still a host on its way out, so that wait is
+/// followed by the one for its socket rather than ending the call, and only a
+/// host that is there after both is an error.
+fn ask_to_stop(mut conn: Conn, path: &Path, budget: Duration) -> std::io::Result<()> {
+    use std::io::ErrorKind::{TimedOut, WouldBlock};
     conn.send(&Request::Shutdown)?;
-    conn.expect(|reply| match reply {
+    match conn.expect(|reply| match reply {
         Reply::ShuttingDown => Ok(()),
         other => Err(other),
-    })?;
-
+    }) {
+        Err(e) if !matches!(e.kind(), WouldBlock | TimedOut) => return Err(e),
+        _ => {}
+    }
     // Gone means gone. The next thing the caller does is bind that socket, and
     // a host that is still holding it would refuse — correctly, and for a
     // reason that would look nothing like this one by the time it surfaced.
@@ -283,9 +296,9 @@ pub fn stand_down_at(path: &Path, budget: Duration) -> std::io::Result<()> {
         std::thread::sleep(Duration::from_millis(25));
     }
     Err(std::io::Error::new(
-        std::io::ErrorKind::TimedOut,
+        TimedOut,
         format!(
-            "the host at {} was asked to stand down and is still there",
+            "the host at {} was asked to save and stop and is still there",
             path.display()
         ),
     ))
@@ -313,25 +326,7 @@ pub fn close_at(path: &Path, budget: Duration, allow: &dyn Fn(u32) -> bool) -> s
     // Answered or refused for a version: either way the reply is read here so
     // it is not taken for the answer to the shutdown.
     let _ = conn.hello(ClientKind::Tool);
-    conn.send(&Request::Shutdown)?;
-    conn.expect(|reply| match reply {
-        Reply::ShuttingDown => Ok(()),
-        other => Err(other),
-    })?;
-    let deadline = Instant::now() + budget;
-    while Instant::now() < deadline {
-        if probe_at(path, PROBE_BUDGET).is_absent() {
-            return Ok(());
-        }
-        std::thread::sleep(Duration::from_millis(25));
-    }
-    Err(std::io::Error::new(
-        std::io::ErrorKind::TimedOut,
-        format!(
-            "the host at {} was asked to close and is still there",
-            path.display()
-        ),
-    ))
+    ask_to_stop(conn, path, budget)
 }
 
 fn peer_pid(stream: &UnixStream) -> std::io::Result<u32> {
@@ -1398,6 +1393,41 @@ mod talking {
 
     const ONE_PANE: &[u8] = b"{\"reply\":\"panes\",\"panes\":[{\"pane\":1,\"shell_pid\":1,\"attached\":false,\"ended\":false,\"geom\":{\"cols\":80,\"rows\":80,\"cell_width\":80,\"cell_height\":80}}]}\n";
     const NO_PANES: &[u8] = b"{\"reply\":\"panes\",\"panes\":[]}\n";
+
+    /// A host that is slow to save is still stopping. The wait for its answer
+    /// used to end the call with "Resource temporarily unavailable", and
+    /// whoever asked was told it had failed.
+    #[test]
+    fn a_host_slow_to_save_has_still_been_stopped() {
+        let dir = tmp("slowsave");
+        let host = |name: &str, goes: bool| {
+            let path = dir.join(name);
+            let listener = std::os::unix::net::UnixListener::bind(&path).expect("bind");
+            std::thread::spawn(move || {
+                let (stream, _) = listener.accept().expect("accept");
+                let mut reader = BufReader::new(stream.try_clone().expect("clone"));
+                let mut line = String::new();
+                reader.read_line(&mut line).expect("hello");
+                let _ = (&stream).write_all(b"{\"reply\":\"error\",\"msg\":\"older\"}\n");
+                reader.read_line(&mut line).expect("shutdown");
+                // Longer than the caller's patience for an answer.
+                std::thread::sleep(Duration::from_millis(500));
+                if !goes {
+                    std::thread::sleep(Duration::from_secs(3));
+                }
+            });
+            path
+        };
+        let wait = Duration::from_millis(400);
+        let slow = host("slow.sock", true);
+        stand_down_at(&slow, wait).expect("it stopped, late");
+        let slow = host("slow-tool.sock", true);
+        close_at(&slow, wait, &|_| true).expect("it stopped, late");
+        let stuck = host("stuck.sock", false);
+        let said = stand_down_at(&stuck, wait).unwrap_err().to_string();
+        assert!(said.contains("still there"), "{said}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn a_late_answer_is_not_the_next_answer() {
