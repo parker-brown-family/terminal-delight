@@ -345,6 +345,23 @@ subprocess.run(hook,shell=True,input='{"session_id":"fixture"}',text=True,check=
                     self.assertEqual(source["revision"], commit)
                     self.assertEqual((Path(source["path"]).parents[1] / "reference.txt").read_text(), "shared supporting resource")
                     self.assertIn("/tree/" + commit + "/skills/", source["url"])
+        # A branch only the remote has, named the way the dialog asks for it.
+        git("checkout", "--quiet", "feature/loadout")
+        self.skill(repo / "skills/four", "repo-four")
+        git("add", ".")
+        git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgsign=false", "commit", "--quiet", "-m", "branch")
+        branch = git("rev-parse", "HEAD")
+        git("checkout", "--quiet", "main")
+        def fetch(reference):
+            return subprocess.run(["python3", str(self.package / "bridge.py"), "import", reference],
+                                  env=env, cwd=self.work, text=True, capture_output=True, timeout=25)
+        result = fetch(origin + "#feature/loadout:skills")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual({source["revision"] for source in json.loads(result.stdout)}, {branch})
+        self.assertEqual(len(json.loads(result.stdout)), 4)
+        result = fetch(origin + "#no-such-branch")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("no branch, tag or commit named no-such-branch", result.stderr)
         escaped = origin + "/tree/main/../../../escape"
         result = subprocess.run(["python3", str(self.package / "bridge.py"), "import", escaped],
                                 env=env, cwd=self.work, text=True, capture_output=True, timeout=25)
