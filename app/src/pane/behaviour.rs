@@ -6867,3 +6867,68 @@ fn the_cache_chip_opens_keep_warm_and_the_menu_stops_it(cx: &mut TestAppContext)
     });
     assert!(pane.read(|v| v.keep_warm.is_none()));
 }
+
+/// Words typed at the bottom of the bench stay there when a card's Open or
+/// Copy is pressed, and go with a press that speaks to the agent.
+#[gpui::test]
+fn a_line_being_typed_outlives_a_press_that_says_nothing_to_the_agent(cx: &mut TestAppContext) {
+    use crate::{surface::Action, workbench::Hit};
+    let mut pane = Pane::running(cx, "exec cat");
+    let doc = serde_json::json!({
+        "td": "0.1", "kind": "markdown", "id": "words", "title": "Words",
+        "actions": ["copy", "approve"],
+        "model": { "body": "the body" }
+    });
+    open_bench_fixture(&mut pane, &doc);
+    let press = |pane: &mut Pane, action| {
+        let view = pane.view.clone();
+        pane.cx.update(|w, cx| {
+            view.update(cx, |v, cx| {
+                v.bench_hit(
+                    Hit::Verb {
+                        action,
+                        target: None,
+                    },
+                    point(px(0.), px(0.)),
+                    w,
+                    cx,
+                )
+            })
+        });
+    };
+    let typed =
+        |pane: &mut Pane| pane.read(|v| v.wb_compose.as_ref().map(|l| l.text().to_string()));
+    pane.view
+        .update(pane.cx, |v, cx| v.bench_type("and look at the", cx));
+    press(&mut pane, Action::Copy);
+    assert_eq!(typed(&mut pane).as_deref(), Some("and look at the"));
+    // A press with nowhere to go loses nothing either.
+    press(&mut pane, Action::OpenSource);
+    assert_eq!(typed(&mut pane).as_deref(), Some("and look at the"));
+    // Approve carries it, so it leaves the box.
+    press(&mut pane, Action::Approve);
+    assert_eq!(typed(&mut pane), None);
+}
+
+/// A file that was still being written when it was first pointed at is a
+/// document once it is written, without pointing at something else between.
+#[gpui::test]
+fn a_file_that_becomes_a_document_is_one_under_the_same_link(cx: &mut TestAppContext) {
+    let dir = Scratch::new("doc-memo");
+    let path = dir.join("report");
+    std::fs::write(&path, b"").unwrap();
+    let link = path.to_str().unwrap().to_string();
+    let mut pane = Pane::running(cx, "exec cat");
+    assert!(pane.read(|v| v.document_of(&link)).is_none());
+    std::fs::write(&path, b"%PDF-1.7\n1 0 obj\n").unwrap();
+    assert!(
+        pane.read(|v| v.document_of(&link)).is_none(),
+        "one look a second is enough for a still pointer"
+    );
+    pane.read(|v| {
+        if let Some((_, at, _)) = v.doc_memo.borrow_mut().as_mut() {
+            *at -= super::doc::DOC_MEMO_HOLDS;
+        }
+    });
+    assert!(pane.read(|v| v.document_of(&link)).is_some());
+}

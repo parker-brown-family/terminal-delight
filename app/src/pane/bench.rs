@@ -4032,14 +4032,24 @@ impl TerminalView {
                 return;
             }
         }
+        // What is typed goes with a press that reaches the agent in words, and
+        // leaves the composer only then. Opening a file, copying a card and
+        // driving a menu have nowhere to put it, so the line stays where it
+        // was being written. An empty box is put away by any press.
         let comment = if keep_draft {
             None
         } else {
-            self.wb_compose
-                .take()
+            let typed = self
+                .wb_compose
+                .as_ref()
                 .map(|l| l.text().to_string())
-                .filter(|c| !c.trim().is_empty())
+                .filter(|c| !c.trim().is_empty());
+            if typed.is_none() {
+                self.wb_compose = None;
+            }
+            typed
         };
+        let said = comment.is_some();
         match self.bench.act(&action, target, comment) {
             crate::workbench::Dispatch::Open(href) => self.bench_open_href(&href, cx),
             // No journal entry and no line typed anywhere. A copy is a person
@@ -4050,6 +4060,9 @@ impl TerminalView {
                 cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
             }
             crate::workbench::Dispatch::Tell(report) => {
+                if said {
+                    self.wb_compose = None;
+                }
                 // The journal first: a line typed into a terminal can be eaten
                 // by whatever the program is doing at that instant, and the
                 // file is what makes the answer recoverable when it is.

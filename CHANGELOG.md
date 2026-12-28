@@ -59,6 +59,8 @@ reaches 1.0. Until then, `0.x` minor bumps may include breaking changes.
 - **An answer with quotation marks in it is recorded whole.**
 - **An answer with a comma in it is still that answer.** Options whose labels held
   a comma, or one label inside another, could be recorded as the wrong choice.
+- **A line you are typing on the bench stays when you press Open or Copy on a card.**
+  It was thrown away.
 - **The room an agent has left is measured against its own model.** Claude 4.7 and
   later hold a million tokens, and a session on one was measured against 200,000
   until it had passed that. The turns left are now counted to the size at which the
@@ -108,6 +110,8 @@ reaches 1.0. Until then, `0.x` minor bumps may include breaking changes.
 - **A page you put away leaves no browser page open**, and the page engine wakes twice
   a minute when nothing is asked of it, where it woke 20 times a second.
 - **A paused recording takes the colour of a new theme.**
+- **A link to a file that was still being written opens once it is written.** It had
+  to be pointed at again after something else.
 
 ### Windows and hosts
 
