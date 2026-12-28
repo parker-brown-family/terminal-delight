@@ -12713,9 +12713,9 @@ impl Workspace {
             lang::fill(
                 ui.use_today_full,
                 &[
-                    ("tokens", &hud::fmt_tokens(rec.today_tokens)),
-                    ("prompts", &rec.today_prompts.to_string()),
-                    ("sessions", &rec.today_sessions.to_string()),
+                    ("tokens", &hud::fmt_turn_tokens(rec.today_tokens)),
+                    ("prompts", &usage::count(rec.today_prompts)),
+                    ("sessions", &usage::count(rec.today_sessions)),
                 ],
             )
         } else {
@@ -12723,7 +12723,7 @@ impl Workspace {
             // for prompts would be a number the collector never had.
             lang::fill(
                 ui.use_today_tokens,
-                &[("tokens", &hud::fmt_tokens(rec.today_tokens))],
+                &[("tokens", &hud::fmt_turn_tokens(rec.today_tokens))],
             )
         };
         detail = detail.child(
@@ -12747,13 +12747,15 @@ impl Workspace {
         );
 
         // ---- the week behind it ---------------------------------------------
-        let peak = rec.recent_days.iter().map(|d| d.tokens).max().unwrap_or(0);
-        if peak > 0 {
+        // A day nobody counted is drawn as a gap: the meter's unknown rail and a
+        // dash. A week with no counted use at all is not drawn.
+        let peak = rec.recent_days.iter().filter_map(|d| d.tokens).max();
+        if let Some(peak) = peak.filter(|p| *p > 0) {
             let last = rec.recent_days.len().saturating_sub(1);
             let mut list = div().flex().flex_col().gap_0p5();
             for (i, d) in rec.recent_days.iter().enumerate() {
                 let is_today = i == last;
-                let frac = d.tokens as f32 / peak as f32;
+                let frac = d.tokens.map(|t| t as f32 / peak as f32);
                 let col = if is_today {
                     th.accent
                 } else {
@@ -12773,19 +12775,14 @@ impl Workspace {
                                 .text_color(th.text.alpha(if is_today { 0.9 } else { 0.5 }))
                                 .child(usage::weekday_in(&d.date, self.lang)),
                         )
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w(px(0.))
-                                .child(meter(Some(frac), col, 5.)),
-                        )
+                        .child(div().flex_1().min_w(px(0.)).child(meter(frac, col, 5.)))
                         .child(
                             div()
                                 .w(px(58.))
                                 .flex_none()
                                 .text_color(th.text.alpha(if is_today { 0.95 } else { 0.6 }))
                                 .when(is_today, |x| x.font_weight(gpui::FontWeight::BOLD))
-                                .child(hud::fmt_tokens(d.tokens)),
+                                .child(hud::fmt_turn_tokens(d.tokens)),
                         ),
                 );
             }
@@ -12835,17 +12832,13 @@ impl Workspace {
                                 .w(px(58.))
                                 .flex_none()
                                 .text_color(th.text.alpha(0.7))
-                                .child(hud::fmt_tokens(m.total())),
+                                .child(hud::fmt_turn_tokens(m.total())),
                         ),
                 );
             }
-            let (mut i, mut o, mut cr, mut cw) = (0u64, 0u64, 0u64, 0u64);
-            for m in &rec.models {
-                i = i.saturating_add(m.input);
-                o = o.saturating_add(m.output);
-                cr = cr.saturating_add(m.cache_read);
-                cw = cw.saturating_add(m.cache_create);
-            }
+            let part = |of: fn(&usage::ModelUse) -> Option<u64>| {
+                hud::fmt_turn_tokens(usage::sum_known(rec.models.iter().map(of)))
+            };
             detail = detail.child(
                 div()
                     .flex()
@@ -12865,10 +12858,10 @@ impl Workspace {
                             .child(lang::fill(
                                 ui.use_token_split,
                                 &[
-                                    ("input", &hud::fmt_tokens(i)),
-                                    ("output", &hud::fmt_tokens(o)),
-                                    ("cache_read", &hud::fmt_tokens(cr)),
-                                    ("cache_write", &hud::fmt_tokens(cw)),
+                                    ("input", &part(|m| m.input)),
+                                    ("output", &part(|m| m.output)),
+                                    ("cache_read", &part(|m| m.cache_read)),
+                                    ("cache_write", &part(|m| m.cache_create)),
                                 ],
                             )),
                     ),
@@ -12881,13 +12874,13 @@ impl Workspace {
         if let Some(t) = usage::since_in(&rec.updated_at, usage::now_epoch(), self.lang) {
             prov.push(lang::fill(ui.use_collected_ago, &[("ago", &t)]));
         }
-        if rec.total_prompts > 0 {
+        if rec.total_prompts.is_some_and(|n| n > 0) {
             prov.push(lang::fill(
                 ui.use_totals,
                 &[
-                    ("prompts", &rec.total_prompts.to_string()),
-                    ("sessions", &rec.total_sessions.to_string()),
-                    ("days", &rec.active_days.to_string()),
+                    ("prompts", &usage::count(rec.total_prompts)),
+                    ("sessions", &usage::count(rec.total_sessions)),
+                    ("days", &usage::count(rec.active_days)),
                 ],
             ));
         }
@@ -34760,14 +34753,14 @@ impl Render for Workspace {
             let stamped = "2026-06-22T07:20:00+00:00";
             let day = |d: &str, t: u64| usage::Day {
                 date: d.into(),
-                tokens: t,
+                tokens: Some(t),
             };
             let model = |m: &str, i: u64, o: u64, cr: u64, cw: u64| usage::ModelUse {
                 model: m.into(),
-                input: i,
-                output: o,
-                cache_read: cr,
-                cache_create: cw,
+                input: Some(i),
+                output: Some(o),
+                cache_read: Some(cr),
+                cache_create: Some(cw),
             };
             // Through the same door as every real set, so the capture shows
             // the marks a real one would.
@@ -34791,9 +34784,9 @@ impl Render for Workspace {
                             resets_at: String::new(),
                         },
                     ],
-                    today_prompts: 412,
-                    today_sessions: 9,
-                    today_tokens: 96_400_000,
+                    today_prompts: Some(412),
+                    today_sessions: Some(9),
+                    today_tokens: Some(96_400_000),
                     recent_days: vec![
                         day("2026-06-16", 41_200_000),
                         day("2026-06-17", 78_900_000),
@@ -34807,9 +34800,9 @@ impl Render for Workspace {
                         model("claude-opus-5", 9_100, 1_940_000, 402_100_000, 11_300_000),
                         model("claude-sonnet-5", 2_400, 310_000, 61_800_000, 2_100_000),
                     ],
-                    total_prompts: 3_180,
-                    total_sessions: 44,
-                    active_days: 21,
+                    total_prompts: Some(3_180),
+                    total_sessions: Some(44),
+                    active_days: Some(21),
                     ..Default::default()
                 },
                 usage::Record {
@@ -34821,18 +34814,18 @@ impl Render for Workspace {
                     has_prompt_stats: true,
                     status_text: "Codex limits unavailable".into(),
                     auth_help: "Sign in with `codex login` to read the plan's windows.".into(),
-                    today_prompts: 38,
-                    today_sessions: 2,
-                    today_tokens: 3_910_000,
+                    today_prompts: Some(38),
+                    today_sessions: Some(2),
+                    today_tokens: Some(3_910_000),
                     recent_days: vec![
                         day("2026-06-20", 1_100_000),
                         day("2026-06-21", 640_000),
                         day("2026-06-22", 3_910_000),
                     ],
                     models: vec![model("gpt-5.6-sol", 118_000, 21_400, 2_940_000, 0)],
-                    total_prompts: 96,
-                    total_sessions: 11,
-                    active_days: 6,
+                    total_prompts: Some(96),
+                    total_sessions: Some(11),
+                    active_days: Some(6),
                     ..Default::default()
                 },
                 usage::Record {
@@ -34849,7 +34842,7 @@ impl Render for Workspace {
                         currency: "USD".into(),
                         estimated: true,
                     }),
-                    today_tokens: 1_240_000,
+                    today_tokens: Some(1_240_000),
                     recent_days: vec![day("2026-06-21", 810_000), day("2026-06-22", 1_240_000)],
                     models: vec![model("kimi-k2-instruct", 640_000, 92_000, 0, 0)],
                     ..Default::default()
