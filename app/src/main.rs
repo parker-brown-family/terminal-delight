@@ -11327,6 +11327,8 @@ impl Workspace {
         self.adopt_usage_records(usage::read_all(&home));
         self.clamp_usage_pick();
         self.usage_status = None;
+        // The card's launch defaults, as any window last left them.
+        self.launch_defaults = launchpref::load();
         self.savings_tab = OverlayTab::Usage;
         self.savings_menu = true;
         cx.notify();
@@ -21434,7 +21436,7 @@ impl Workspace {
             };
             let briefing = recipe
                 .takes_briefing()
-                .then(|| surfacefeed::session_dir().map(|d| d.join("briefing.txt")))
+                .then(|| surfacefeed::session_dir().map(|d| d.join(lp.harness.briefing_file())))
                 .flatten();
             let adapter = if lp.harness == launcher::Harness::Local {
                 lp.local_adapter.as_ref().map(Some).map_err(|e| e.clone())
