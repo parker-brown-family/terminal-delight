@@ -83,6 +83,9 @@
 //! main thread and keeps the reader's place — the block that was at the top of
 //! the view stays at the top, or, when that block is gone, the same fraction of
 //! the page.
+//!
+//! A picture is followed too, alone in the square or drawn by a Markdown
+//! document. The one shown stays until the new one has decoded.
 
 pub mod backend;
 pub mod cache;
@@ -1101,9 +1104,6 @@ impl DocumentView {
         self.backend.notes_report()
     }
 
-    /// A key the pane's layer ladder handed to the view. Escape answers true
-    /// while a brief's note box or one of its own dialogs is open, and closes
-    /// it; otherwise false, so the pane's Escape closes the square.
     /// Asked before anything closes or replaces this document on purpose:
     /// answers whether it kept itself open, once, because closing would lose
     /// notes not yet saved into the file. Only a brief carries notes.
@@ -1115,6 +1115,10 @@ impl DocumentView {
         guarded
     }
 
+    /// A key the pane's layer ladder handed to the view. Escape answers true
+    /// while a brief's note box or one of its own dialogs is open, and closes
+    /// it; otherwise false, so the pane's Escape closes the square.
+    ///
     /// A square lent to the FOCUS reader is not closed by Escape — the reader
     /// is, and the square comes back holding every note — so it answers as the
     /// Document face does, and never warns about notes it will not lose.
@@ -1337,11 +1341,27 @@ impl DocumentView {
         cx.spawn(async move |this, cx| loop {
             cx.background_executor().timer(WATCH_EVERY).await;
             let stat = path.clone();
-            let now = cx
+            let Ok(also) = this.update(cx, |view, _| view.backend.also_draws()) else {
+                return;
+            };
+            let (now, also) = cx
                 .background_executor()
-                .spawn(async move { FileStamp::of(&stat) })
+                .spawn(async move {
+                    let stamped = |p: PathBuf| {
+                        let stamp = FileStamp::of(&p);
+                        (p, stamp)
+                    };
+                    let also: Vec<_> = also.into_iter().map(stamped).collect();
+                    (FileStamp::of(&stat), also)
+                })
                 .await;
-            if this.update(cx, |view, cx| view.watched(now, cx)).is_err() {
+            let told = this.update(cx, |view, cx| {
+                view.watched(now, cx);
+                if !also.is_empty() {
+                    view.backend.also_seen(also, cx);
+                }
+            });
+            if told.is_err() {
                 return;
             }
         })
@@ -1977,10 +1997,7 @@ mod tests {
             "a re-read gives back what it stops drawing: {read}"
         );
 
-        let decode = src
-            .split("fn decode_images(")
-            .nth(1)
-            .expect("decode_images");
+        let decode = src.split("fn decode_image(").nth(1).expect("decode_image");
         let decode = decode.split("\n}\n").next().unwrap_or(decode);
         let fetch = decode
             .find("fetch_asset::<ImgResourceLoader>")
@@ -1989,6 +2006,66 @@ mod tests {
             .find("remove_asset::<ImgResourceLoader>")
             .expect("taken out of gpui's cache");
         assert!(fetch < remove);
+    }
+
+    /// An agent draws a chart again, or writes the page before the chart it
+    /// shows. Either is on screen half a second later, and a picture half
+    /// written never takes the place of a whole one.
+    #[gpui::test]
+    fn a_picture_that_changes_on_disk_is_drawn_again(cx: &mut gpui::TestAppContext) {
+        let dir = crate::testsync::Scratch::new("doc-picture-follows");
+        let at = |name: &str| dir.join(name);
+        let draw = |name: &str, side: u32| {
+            let png = ::image::RgbaImage::new(side, side);
+            let file = at(".new.png");
+            png.save(&file).unwrap();
+            std::fs::rename(file, at(name)).unwrap();
+        };
+        draw("a.png", 4);
+        std::fs::write(at("page.md"), "![a](a.png)\n\n![b](b.png)\n").unwrap();
+        let open = |cx: &mut gpui::TestAppContext, name: &str, kind| {
+            let path = at(name);
+            cx.new(|cx| DocumentView::new(DocTarget { path, kind }, cx))
+        };
+        let page = open(cx, "page.md", DocKind::Markdown);
+        let alone = open(cx, "a.png", DocKind::Image);
+        let tick = |cx: &mut gpui::TestAppContext| {
+            cx.run_until_parked();
+            cx.executor()
+                .advance_clock(WATCH_EVERY + Duration::from_millis(1));
+            cx.run_until_parked();
+        };
+        let shown = |cx: &mut gpui::TestAppContext| {
+            let side = |i: &Arc<gpui::RenderImage>| i.size(0).width.0;
+            let of = |md: &markdown::MarkdownDoc, name: &str| match md.images.get(&at(name)) {
+                Some(Ok(i)) => Some(side(i)),
+                _ => None,
+            };
+            let drawn = page.update(cx, |v, _| {
+                let md = v.backend.downcast_mut::<markdown::MarkdownDoc>().unwrap();
+                (of(md, "a.png"), of(md, "b.png"))
+            });
+            let alone = alone.update(cx, |v, _| {
+                let doc = v.backend.downcast_mut::<image::ImageDoc>().unwrap();
+                doc.shown_side()
+            });
+            (drawn.0, drawn.1, alone)
+        };
+        tick(cx);
+        assert_eq!(shown(cx), (Some(4), None, Some(4)));
+        draw("a.png", 9);
+        draw("b.png", 5);
+        tick(cx);
+        assert_eq!(shown(cx), (Some(9), Some(5), Some(9)));
+        std::fs::write(at("a.png"), b"\x89PNG\r\n\x1a\n").unwrap();
+        tick(cx);
+        assert_eq!(shown(cx), (Some(9), Some(5), Some(9)), "half a picture");
+        std::fs::remove_file(at("a.png")).unwrap();
+        tick(cx);
+        assert_eq!(shown(cx), (Some(9), Some(5), Some(9)), "none");
+        draw("a.png", 3);
+        tick(cx);
+        assert_eq!(shown(cx), (Some(3), Some(5), Some(3)), "back");
     }
 
     #[test]

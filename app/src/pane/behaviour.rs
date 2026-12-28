@@ -3204,9 +3204,17 @@ fn a_paste_while_writing_a_note_lands_in_the_note_and_never_the_terminal(cx: &mu
         "all three chords paste into the note, in order, line break kept"
     );
 
+    // The box, then the word that something typed was never added, then the
+    // square.
     pane.keys("escape escape");
     pane.redraw();
-    assert!(pane.float_path().is_none(), "the note box, then the square");
+    assert!(
+        pane.float_path().is_some(),
+        "what was typed and not added is spoken for before the square goes"
+    );
+    pane.keys("escape");
+    pane.redraw();
+    assert!(pane.float_path().is_none(), "asked again, the square goes");
     pane.keys("e c h o e d enter");
     pane.wait_for("echoed");
     let rows = pane.rows();

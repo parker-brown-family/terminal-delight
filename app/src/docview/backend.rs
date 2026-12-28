@@ -54,7 +54,7 @@
 //! every backend's.
 
 use std::any::Any;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use gpui::{AnyElement, App, Context, Keystroke, Pixels, Point, ScrollDelta, Size, Window};
 
@@ -286,10 +286,23 @@ pub trait Backend {
     // ── the file on disk ────────────────────────────────────────────────────
 
     /// Whether the view should ask the disk every `WATCH_EVERY` whether the
-    /// file changed, and tell this backend when it did. A picture is decoded
-    /// once and never read again, so nothing asks about it.
+    /// file changed, and tell this backend when it did.
     fn follows_its_file(&self) -> bool {
         false
+    }
+
+    /// Other files the document draws, which the watcher of its own file asks
+    /// the disk about at the same time.
+    fn also_draws(&self) -> Vec<PathBuf> {
+        Vec::new()
+    }
+
+    /// Those files as the disk has them now, `None` for one that is missing.
+    fn also_seen(
+        &mut self,
+        _now: Vec<(PathBuf, Option<FileStamp>)>,
+        _cx: &mut Context<DocumentView>,
+    ) {
     }
 
     /// The view has just been made. A backend that reads its file itself

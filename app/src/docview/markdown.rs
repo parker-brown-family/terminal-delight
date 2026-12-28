@@ -1148,6 +1148,8 @@ pub struct MarkdownDoc {
     pub images: Images,
     /// Decodes in flight, by path. Dropping one cancels it.
     pub decoding: HashMap<PathBuf, gpui::Task<()>>,
+    /// Each picture's file as it was when it was last decoded.
+    pub image_stamps: HashMap<PathBuf, Option<super::FileStamp>>,
     /// The file being read and parsed off the main thread, when it is; a
     /// newer read replaces it. See `markdown_view.rs`.
     pub reading: gpui::Task<()>,
@@ -1220,6 +1222,7 @@ impl MarkdownDoc {
             pending: None,
             images: Images::new(),
             decoding: HashMap::new(),
+            image_stamps: HashMap::new(),
             reading: gpui::Task::ready(()),
             drew_all: false,
             zoom: 1.0,
@@ -1381,6 +1384,7 @@ impl MarkdownDoc {
         }
         let keep = image_paths(&new);
         self.decoding.retain(|p, _| keep.contains(p));
+        self.image_stamps.retain(|p, _| keep.contains(p));
         let gone: Vec<PathBuf> = self
             .images
             .keys()

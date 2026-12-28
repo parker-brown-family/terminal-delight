@@ -816,6 +816,28 @@ pub fn pack(src: &[u8], width: u32, height: u32, stride: usize) -> Vec<u8> {
     out
 }
 
+/// Whether these messages ask for a frame, and the size to draw it at. `None`
+/// ends the drawing. A size asks for one even when it is the size already
+/// drawn: a paused waveform is drawn again that way in another colour.
+fn asked(
+    batch: impl Iterator<Item = RenderMsg>,
+    size: &mut Option<(u32, u32)>,
+    mut new_frame: impl FnMut() -> bool,
+) -> Option<bool> {
+    let mut draw = false;
+    for msg in batch {
+        match msg {
+            RenderMsg::Stop => return None,
+            RenderMsg::Update => draw |= new_frame(),
+            RenderMsg::Size(w, h) => {
+                *size = Some((w, h));
+                draw = true;
+            }
+        }
+    }
+    Some(draw)
+}
+
 fn render(
     lib: &'static Lib,
     rctx: *mut c_void,
@@ -825,26 +847,17 @@ fn render(
 ) {
     let mut size: Option<(u32, u32)> = None;
     let mut buf: Vec<Line> = Vec::new();
-    'run: while let Ok(first) = rx.recv() {
-        let mut draw = false;
-        for msg in std::iter::once(first).chain(rx.try_iter()) {
-            match msg {
-                RenderMsg::Stop => break 'run,
-                RenderMsg::Update => {
-                    // SAFETY: this thread is the only one calling the
-                    // render functions, and never from a callback.
-                    if unsafe { (lib.render_update)(rctx) } & UPDATE_FRAME != 0 {
-                        draw = true;
-                    }
-                }
-                RenderMsg::Size(w, h) => {
-                    if size != Some((w, h)) {
-                        size = Some((w, h));
-                        draw = true;
-                    }
-                }
-            }
-        }
+    while let Ok(first) = rx.recv() {
+        let batch = std::iter::once(first).chain(rx.try_iter());
+        let new_frame = || {
+            // SAFETY: `rctx` is live until the loop below ends, and only this
+            // thread uses it.
+            let said = unsafe { (lib.render_update)(rctx) };
+            said & UPDATE_FRAME != 0
+        };
+        let Some(draw) = asked(batch, &mut size, new_frame) else {
+            break;
+        };
         // Nothing is drawn until the view has said how large: an unmeasured
         // view has no size, and a guess would be a frame at the wrong one.
         let Some((w, h)) = size.filter(|_| draw) else {
@@ -912,6 +925,21 @@ mod tests {
         assert_eq!(stride_for(16), 64);
         assert_eq!(stride_for(17), 128);
         assert_eq!(stride_for(1920), 7680);
+    }
+
+    /// A waveform changes colour with the theme by asking for the size it has.
+    #[test]
+    fn a_size_asks_for_a_frame_even_when_it_is_the_same() {
+        let mut size = None;
+        let mut ask = |msgs: Vec<RenderMsg>, new| asked(msgs.into_iter(), &mut size, || new);
+        assert_eq!(ask(vec![RenderMsg::Update], false), Some(false));
+        assert_eq!(ask(vec![RenderMsg::Update], true), Some(true));
+        for _ in 0..2 {
+            assert_eq!(ask(vec![RenderMsg::Size(8, 4)], false), Some(true));
+        }
+        let end = vec![RenderMsg::Size(9, 9), RenderMsg::Stop];
+        assert_eq!(ask(end, true), None);
+        assert_eq!(size, Some((9, 9)));
     }
 
     /// Packing drops each row's padding and makes every pixel opaque,

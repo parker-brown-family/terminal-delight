@@ -1149,13 +1149,19 @@ pub fn remove_stale_profiles(runtime: &Path) {
     }
 }
 
+/// How long until the idle time is worth looking at again, `since` the last
+/// call. Past it there is no browser, or one in the middle of a long call, and
+/// nothing to look at closely: a launch wakes the thread by itself.
+fn next_look(idle: Duration, since: Duration) -> Duration {
+    let left = idle.saturating_sub(since);
+    let left = if left.is_zero() { idle / 10 } else { left };
+    left.max(Duration::from_millis(50))
+}
+
 fn engine_thread(rx: mpsc::Receiver<Job>, shared: Weak<Shared>) {
     loop {
         let wait = match shared.upgrade() {
-            Some(s) => {
-                let since = lock(&s.last_call).elapsed();
-                s.idle.saturating_sub(since).max(Duration::from_millis(50))
-            }
+            Some(s) => next_look(s.idle, lock(&s.last_call).elapsed()),
             None => return,
         };
         match rx.recv_timeout(wait) {
@@ -2003,6 +2009,18 @@ Received signal 6
             "something happened"
         );
         assert_eq!(why_it_died(""), "");
+    }
+
+    /// The thread used to look twenty times a second for as long as the window
+    /// lived, once five minutes had passed with no page asked for.
+    #[test]
+    fn an_idle_engine_is_looked_at_seldom() {
+        let look = |since| next_look(IDLE_SHUTDOWN, Duration::from_secs(since));
+        assert_eq!(look(10), Duration::from_secs(290));
+        assert_eq!(look(300), Duration::from_secs(30));
+        assert_eq!(look(90_000), Duration::from_secs(30));
+        let short = Duration::from_millis(200);
+        assert_eq!(next_look(short, short), Duration::from_millis(50));
     }
 
     #[test]

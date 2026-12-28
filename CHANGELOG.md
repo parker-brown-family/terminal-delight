@@ -97,6 +97,17 @@ reaches 1.0. Until then, `0.x` minor bumps may include breaking changes.
   name as a pattern.
 - **A company's own Git server is left alone.** A pull request on one such as
   `github.acme.com` was looked up on github.com.
+- **A note you typed and did not add is kept.** Escape, or a press beside the box, used
+  to throw it away. Closing the page says so once first.
+- **Notes held back because the page changed are saved once it is drawn again**, as
+  the bar said they would be.
+- **A picture follows its file**, on its own and inside a Markdown page, and a page
+  that could not be drawn is tried again when its file changes.
+- **A press is answered by the page as it is now.** One made just before the page was
+  redrawn could be answered with what stood there before.
+- **A page you put away leaves no browser page open**, and the page engine wakes twice
+  a minute when nothing is asked of it, where it woke 20 times a second.
+- **A paused recording takes the colour of a new theme.**
 
 ### Windows and hosts
 
