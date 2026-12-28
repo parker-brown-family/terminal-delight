@@ -346,7 +346,10 @@ fn resolve_codex(panes: &[PaneFacts], home: &Path) -> HashMap<u32, Bound> {
         let sharers = panes
             .iter()
             .filter(|q| q.is_codex() && q.cwd.as_deref() == Some(cwd))
-            .count();
+            .count()
+            // One in another window shares the directory too. A census that
+            // could not be taken says zero, and this window's count stands.
+            .max(crate::session::live_agents_in("codex", cwd));
         let bond = codex_bond(declared.is_some(), sharers);
         out.insert(
             p.shell_pid,
@@ -394,7 +397,7 @@ fn sees_everyone(mine: usize, machine: usize) -> bool {
 /// Pure: how well evidenced a codex binding is.
 ///
 /// `declared` — the process named this rollout itself. `sharers` — how many
-/// codex panes sit in that directory, this one included, so 1 means alone.
+/// Codexes sit in that directory, this one included, so 1 means alone.
 fn codex_bond(declared: bool, sharers: usize) -> Bond {
     match (declared, sharers) {
         (true, _) => Bond::Declared,
@@ -738,6 +741,72 @@ mod tests {
         // The control: with nothing named, the newest is still the best answer.
         let unnamed = unnamed.expect("a pane alone in its directory is bound");
         assert_eq!((unnamed.path, unnamed.bond), (newest, Bond::Sole));
+    }
+
+    /// A Codex in another window shares the directory as much as one in this
+    /// window does. Codex's own server working there does not.
+    #[test]
+    fn a_codex_in_another_window_leaves_this_one_uncertain() {
+        let home = crate::testsync::Scratch::new("codex-elsewhere");
+        let day = home.join(".codex/sessions/2026/12/28");
+        std::fs::create_dir_all(&day).unwrap();
+        // A program the machine-wide count takes for a Codex: it goes by the
+        // process's name.
+        let codex = home.join("codex");
+        std::fs::copy("/bin/sleep", &codex).unwrap();
+        let folder = |name: &str, n: usize| {
+            let dir = home.join(name);
+            std::fs::create_dir_all(&dir).unwrap();
+            let dir = dir.canonicalize().unwrap();
+            let id = format!("0199aaa{n}-bbbb-4ccc-8ddd-eeeeeeeeeeee");
+            std::fs::write(
+                day.join(format!("rollout-2026-12-28T09-00-0{n}-{id}.jsonl")),
+                serde_json::json!({ "payload": { "cwd": dir } }).to_string(),
+            )
+            .unwrap();
+            dir
+        };
+        let run = |dir: &Path| {
+            use std::os::unix::process::CommandExt;
+            let mut sleep = std::process::Command::new(&codex);
+            sleep.arg("60").current_dir(dir);
+            // On a session of its own, for the reason above.
+            unsafe {
+                sleep.pre_exec(|| match libc::setsid() {
+                    -1 => Err(std::io::Error::last_os_error()),
+                    _ => Ok(()),
+                });
+            }
+            sleep.spawn().unwrap()
+        };
+        let (alone, shared) = (folder("alone", 1), folder("shared", 2));
+        let mut running = [run(&alone), run(&shared), run(&shared)];
+        let bond = |child: u32, dir: &Path| {
+            let facts = PaneFacts {
+                shell_pid: child,
+                mode: "CODEX".into(),
+                cwd: Some(dir.to_string_lossy().into_owned()),
+                resume: None,
+            };
+            resolve_codex(&[facts], &home)
+                .remove(&child)
+                .map(|b| b.bond)
+        };
+        // The count is kept for two seconds, so one taken before these started
+        // may still be the answer for a moment.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut elsewhere = None;
+        while elsewhere != Some(Bond::Guess) && Instant::now() < deadline {
+            elsewhere = bond(running[1].id(), &shared);
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let here = bond(running[0].id(), &alone);
+        for child in &mut running {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        assert_eq!(elsewhere, Some(Bond::Guess));
+        assert_eq!(here, Some(Bond::Sole));
     }
 
     #[test]

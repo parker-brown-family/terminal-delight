@@ -950,6 +950,14 @@ fn scan_agents() -> Vec<AgentProc> {
         if comm != "claude" && comm != "codex" {
             continue;
         }
+        // Codex's server is no agent of its own: it works for the ones here.
+        if comm == "codex"
+            && proc_words(pid)
+                .split_whitespace()
+                .any(|w| w == "app-server")
+        {
+            continue;
+        }
         out.push(AgentProc {
             pid,
             comm,
