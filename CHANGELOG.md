@@ -128,6 +128,12 @@ reaches 1.0. Until then, `0.x` minor bumps may include breaking changes.
   pane again to repair its picture, or an agent woke another that was asleep, the rest
   of what you were typing went to that pane. A document an agent opens beside itself
   leaves your keyboard alone too.
+- **"Close this tab?" closes the tab it asked about.** When the program in an earlier
+  tab ended while the question was up, the question moved to the next tab and Enter
+  closed that one. A name being typed and an open tab menu could move the same way.
+- **Taking back a closed tab brings its group back.** Closing the only tab of a group
+  or a project and pressing Ctrl+Shift+Z returned the tab without them. A pane taken
+  back goes to the tab it left, not to the first tab without a name.
 - **A host that is slow to save its session is waited for** when it is asked to stop
   after an update or an uninstall. The command used to say "Resource temporarily
   unavailable" and fail, though the host did stop.

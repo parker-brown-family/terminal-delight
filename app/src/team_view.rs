@@ -694,6 +694,7 @@ impl Workspace {
         if at <= self.active {
             self.active += 1;
         }
+        self.drop_carried_tabs();
         let seats = self.team_seat_and_line(&coordinator, &panes, &spec, cx);
         if let Some(by) = coordinator.read(cx).seat {
             self.team.teams.add(team::Record {

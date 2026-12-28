@@ -2036,7 +2036,25 @@ fn project_name_for(dir: &str) -> Option<String> {
     start.file_name().map(|n| n.to_string_lossy().to_string())
 }
 
+/// Which tab, whatever its number is by now.
+///
+/// A tab's number is its place in the strip, and places change behind a person:
+/// a shell ends, an agent starts a team, `ctl` reorders. Anything that is asked
+/// now and acted on later (a close question, a name being typed, a menu) holds
+/// one of these. A tab keeps it while it is reshaped and while it is held closed.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+struct TabId(u64);
+
+/// A new tab's: nothing else has had it.
+impl Default for TabId {
+    fn default() -> Self {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        TabId(NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
+    }
+}
+
 struct Tab {
+    id: TabId,
     root: Node,
     name: Option<String>,
     /// The pane that last held focus in this tab — so revisiting the tab (a
@@ -2084,6 +2102,7 @@ struct Tab {
 impl Tab {
     fn new(root: Node, name: Option<String>) -> Self {
         Self {
+            id: TabId::default(),
             level: None,
             hotkey: None,
             side: flyout::Side::default(),
@@ -2109,6 +2128,7 @@ impl Tab {
     /// come and go.
     fn identity(&self) -> TabIdentity {
         TabIdentity {
+            id: self.id,
             side: self.side.clone(),
             name: self.name.clone(),
             color: self.color,
@@ -2128,6 +2148,7 @@ impl Tab {
 /// missing from the next close.
 #[derive(Clone, Default)]
 struct TabIdentity {
+    id: TabId,
     name: Option<String>,
     color: Option<Hsla>,
     text_color: Option<Hsla>,
@@ -2147,6 +2168,7 @@ impl TabIdentity {
     /// whatever is left of its panes.
     fn onto(self, root: Node) -> Tab {
         Tab {
+            id: self.id,
             level: self.level,
             hotkey: self.hotkey,
             side: self.side,
@@ -2559,10 +2581,11 @@ fn unnamed_group(id: u32) -> String {
 struct Deleted {
     /// Each tab with the index it sat at, ascending.
     tabs: Vec<(usize, Tab)>,
-    /// The groups that went with it. A deleted project takes its groups;
-    /// a deleted group is one entry; a deleted tab is none.
+    /// The groups its tabs were in. A deleted project takes all of its groups;
+    /// a deleted group is one entry, and so is a closed tab that was in one: a
+    /// group goes when its last tab does, so the tab has to bring it back.
     groups: Vec<TabGroup>,
-    /// Present only when a whole project was deleted.
+    /// The project they hung from, for the same reason.
     project: Option<Project>,
     /// Whether the active tab was inside. A recover that puts back the branch
     /// you were working in should land you back in it.
@@ -2582,7 +2605,7 @@ enum Retired {
     /// A project, a group, or a whole tab: [`Deleted`] already carries all three.
     Branch(Deleted),
     /// One pane out of a split.
-    Pane(HeldPane),
+    Pane(Box<HeldPane>),
 }
 
 /// What a returning pane aims at: the subtree it used to share a split with.
@@ -2630,6 +2653,9 @@ struct HeldPane {
     /// Where its tab sat, and what that tab was — the second and third homes.
     tab_at: usize,
     ident: TabIdentity,
+    /// The branch that tab was in, for the third.
+    group: Option<TabGroup>,
+    project: Option<Project>,
 }
 
 /// Which home a returning pane actually got.
@@ -3906,7 +3932,7 @@ enum BarMenu {
     Header,
     Project(u32),
     Initiative(u32),
-    Task(usize),
+    Task(TabId),
     /// The strip's project chip, with the tree shut: every top branch, so
     /// moving to another project does not mean opening the spine first.
     Switch,
@@ -5010,9 +5036,9 @@ struct Workspace {
     /// an unchanged transcript costs one `stat` instead of a 256KB read —
     /// which is most panes most of the time, since only a working agent writes.
     tool_probe: std::collections::HashMap<EntityId, toolprop::ToolProbe>,
-    renaming: Option<(usize, EditBuffer)>,
-    /// Tab index awaiting a "close all its panes?" confirmation, if any.
-    confirm_close: Option<usize>,
+    renaming: Option<(TabId, EditBuffer)>,
+    /// The tab awaiting a "close all its panes?" confirmation, if any.
+    confirm_close: Option<TabId>,
     /// The ? help modal is open (keys/commands reference), themed by the outer.
     help_open: bool,
     /// Help modal view: false = keyboard shortcuts, true = the full feature list.
@@ -5503,14 +5529,14 @@ struct Workspace {
     /// reachable by the code that walks rows looking for a place to file into.
     bay_bounds: Arc<Mutex<Option<Bounds<Pixels>>>>,
     /// Which tab's config pane is open, if any (right-click / ctrl+click a tab).
-    tab_menu: Option<usize>,
+    tab_menu: Option<TabId>,
     /// See [`StateFile::tab_digits`].
     tab_digits: Option<bool>,
     /// A tab's menu is waiting for the letter to pin it to.
-    hotkey_capture: Option<usize>,
+    hotkey_capture: Option<TabId>,
     /// Why the last letter offered could not be pinned, for the tab it was
     /// offered to. Cleared by the next press.
-    hotkey_refused: Option<(usize, String)>,
+    hotkey_refused: Option<(TabId, String)>,
     /// Window-space anchor for the open tab config pane.
     tab_menu_at: Option<Point<Pixels>>,
     /// Which group's own config menu is open (right-click its handle/pill), if
@@ -14228,7 +14254,9 @@ impl Workspace {
     /// group). `None` clears a tab override / a group's text lead; a group's fill
     /// is never cleared (a group always has a colour).
     fn tab_set_pip(&mut self, pip: TabPip, hex: Option<String>, cx: &mut Context<Self>) {
-        let Some(i) = self.tab_menu else { return };
+        let Some(i) = self.tab_menu.and_then(|id| self.tab_at(id)) else {
+            return;
+        };
         let col = hex.as_deref().and_then(theme::parse_hex);
         match (self.tab_scope, pip) {
             (TabScope::ThisTab, TabPip::Fill) => {
@@ -14389,7 +14417,11 @@ impl Workspace {
                 self.projects.retain(|q| q.id != id);
                 p
             }
-            _ => None,
+            // Its project may be empty without it, and go in `prune_projects`.
+            _ => groups
+                .first()
+                .and_then(|g| self.project_at(g.project?))
+                .cloned(),
         };
 
         let (_, evicted) = self.trash.take(
@@ -14462,6 +14494,7 @@ impl Workspace {
                 self.ghosts.extend(g);
             }
         }
+        let (group, project) = self.branch_of_tab(i);
         let tab = self.tabs.remove(i);
 
         let (_, evicted) = self.trash.take(
@@ -14471,8 +14504,8 @@ impl Workspace {
             panes,
             Retired::Branch(Deleted {
                 tabs: vec![(i, tab)],
-                groups: vec![],
-                project: None,
+                groups: group.into_iter().collect(),
+                project,
                 held_active: was_active.then_some(0),
             }),
             Instant::now(),
@@ -14539,21 +14572,10 @@ impl Workspace {
         } = match h.payload {
             Retired::Branch(d) => d,
             // A pane knows where it goes and nothing above it does.
-            Retired::Pane(p) => return self.reopen_pane(p, window, cx),
+            Retired::Pane(p) => return self.reopen_pane(*p, window, cx),
         };
 
-        if let Some(p) = project {
-            if !self.projects.iter().any(|q| q.id == p.id) {
-                self.next_project_id = self.next_project_id.max(p.id + 1);
-                self.projects.push(p);
-            }
-        }
-        for g in groups {
-            if !self.groups.iter().any(|x| x.id == g.id) {
-                self.next_group_id = self.next_group_id.max(g.id + 1);
-                self.groups.push(g);
-            }
-        }
+        self.put_branch_back(groups, project);
 
         // Seat them at their old indices where those still exist, clamped, and
         // keep the run contiguous: each tab after the first goes immediately
@@ -14577,6 +14599,36 @@ impl Workspace {
         self.save(cx);
         cx.notify();
         true
+    }
+
+    /// The group tab `i` is in and the project it hangs from, to be held with it.
+    fn branch_of_tab(&self, i: usize) -> (Option<TabGroup>, Option<Project>) {
+        let project = self.place_of(i).project;
+        (
+            self.group_of(i).cloned(),
+            project.and_then(|id| self.project_at(id)).cloned(),
+        )
+    }
+
+    /// Whatever of a held branch is no longer in the window, back in it. What is
+    /// still here is left as it is now.
+    fn put_branch_back(
+        &mut self,
+        groups: impl IntoIterator<Item = TabGroup>,
+        project: Option<Project>,
+    ) {
+        if let Some(p) = project {
+            if !self.projects.iter().any(|q| q.id == p.id) {
+                self.next_project_id = self.next_project_id.max(p.id + 1);
+                self.projects.push(p);
+            }
+        }
+        for g in groups {
+            if !self.groups.iter().any(|x| x.id == g.id) {
+                self.next_group_id = self.next_group_id.max(g.id + 1);
+                self.groups.push(g);
+            }
+        }
     }
 
     /// Let go of held tabs, which ends their shells.
@@ -14619,6 +14671,8 @@ impl Workspace {
             ratio,
             tab_at,
             ident,
+            group,
+            project,
         } = p;
 
         // 1 — the seat. The anchor is the sibling it shared a split with, so
@@ -14640,11 +14694,13 @@ impl Workspace {
         // 2 — the tab, by identity. Its shape has changed underneath the pane,
         // so it goes in as a fresh split against whatever is there now.
         if let Some(l) = leaf.take() {
-            let home = self
-                .tabs
-                .iter()
-                .position(|t| t.name == ident.name && t.group == ident.group)
-                .or_else(|| (tab_at < self.tabs.len()).then_some(tab_at));
+            // Failing the tab itself, one a person would call the same: another
+            // pane of that tab may have come back first, to a tab of its own.
+            let home = self.tab_at(ident.id).or_else(|| {
+                self.tabs.iter().position(|t| {
+                    t.name.is_some() && t.name == ident.name && t.group == ident.group
+                })
+            });
             match home {
                 Some(i) => {
                     let tab = &mut self.tabs[i];
@@ -14660,7 +14716,13 @@ impl Workspace {
                 }
                 // 3 — a tab of its own, wearing what the old tab was called.
                 None => {
+                    self.put_branch_back(group, project);
                     let i = tab_at.min(self.tabs.len());
+                    // Another tab all the same: the old one may be held too.
+                    let ident = TabIdentity {
+                        id: TabId::default(),
+                        ..ident
+                    };
                     self.tabs.insert(i, ident.onto(Tree::Leaf(l)));
                     at = Some((i, Landed::NewTab));
                 }
@@ -14835,7 +14897,8 @@ impl Workspace {
     ) -> Vec<gpui::AnyElement> {
         let ui = self.lang.strings().ui;
         let pin = self.tab_hotkey_line(i);
-        let capturing = self.hotkey_capture == Some(i);
+        let id = self.tab_id(i);
+        let capturing = id.is_some() && self.hotkey_capture == id;
         let digits = self.tab_digits_on();
         let mut rows = vec![Self::bar_menu_rule(th, s).into_any_element()];
         match pin {
@@ -14877,7 +14940,7 @@ impl Workspace {
                     MouseButton::Left,
                     cx.listener(move |ws, _: &MouseDownEvent, _w, cx| {
                         cx.stop_propagation();
-                        ws.hotkey_capture = Some(i);
+                        ws.hotkey_capture = id;
                         ws.hotkey_refused = None;
                         cx.notify();
                     }),
@@ -14885,7 +14948,7 @@ impl Workspace {
                 .into_any_element(),
             ),
         }
-        if let Some((_, why)) = self.hotkey_refused.as_ref().filter(|(t, _)| *t == i) {
+        if let Some((_, why)) = self.hotkey_refused.as_ref().filter(|(t, _)| Some(*t) == id) {
             rows.push(
                 Self::bar_menu_row(sk, s, format!("\u{26a0} {why}"), MenuTone::Quiet)
                     .into_any_element(),
@@ -15321,7 +15384,8 @@ impl Workspace {
                     );
             }
 
-            BarMenu::Task(i) => {
+            BarMenu::Task(id) => {
+                let i = self.tab_at(id)?;
                 let panes = self.tab_pane_count(i);
                 let grouped = self.tabs.get(i).is_some_and(|t| t.group.is_some());
                 items = items
@@ -15489,7 +15553,7 @@ impl Workspace {
         if self.tab_pane_count(i) <= 1 {
             self.close_tab(i, window, cx);
         } else {
-            self.confirm_close = Some(i);
+            self.confirm_close = self.tab_id(i);
             cx.notify();
         }
     }
@@ -15758,9 +15822,9 @@ impl Workspace {
             .max();
         if let Some(last) = last {
             let slot = last + 1;
-            let (dest, _) = reorder_indices(i, slot, self.tabs.len(), self.active);
+            let id = self.tab_id(i);
             self.move_tab(i, slot, cx);
-            self.tab_menu = Some(dest);
+            self.tab_menu = id;
         } else {
             self.save(cx);
         }
@@ -23075,7 +23139,10 @@ impl Workspace {
 
     /// Whether a menu for tab `i` is open to take the letter it is waiting for.
     fn tab_menu_open_for(&self, i: usize) -> bool {
-        self.tab_menu == Some(i) || matches!(self.bar_menu, Some((BarMenu::Task(t), _)) if t == i)
+        self.tab_id(i).is_some_and(|id| {
+            self.tab_menu == Some(id)
+                || matches!(self.bar_menu, Some((BarMenu::Task(t), _)) if t == id)
+        })
     }
 
     /// Pin tab `i` to `alt+shift+<c>`, or say why not. A letter Terminal
@@ -23113,13 +23180,14 @@ impl Workspace {
     /// The tab menu is waiting for a letter: take the next key, whatever has
     /// the focus, so the letter never reaches a terminal. Escape gives up.
     fn hotkey_capture_key(&mut self, ks: &gpui::Keystroke, cx: &mut Context<Self>) -> bool {
-        let Some(i) = self.hotkey_capture else {
+        let Some(id) = self.hotkey_capture else {
             return false;
         };
-        if !self.tab_menu_open_for(i) {
+        let open = self.tab_at(id).filter(|i| self.tab_menu_open_for(*i));
+        let Some(i) = open else {
             self.hotkey_capture = None;
             return false;
-        }
+        };
         let key = ks.key.as_str();
         if key == "escape" {
             self.hotkey_capture = None;
@@ -23138,7 +23206,7 @@ impl Workspace {
                 self.save(cx);
                 None
             }
-            Err(why) => Some((i, why)),
+            Err(why) => Some((id, why)),
         };
         cx.notify();
         true
@@ -23261,6 +23329,43 @@ impl Workspace {
         leaves.iter().filter(|p| p.read(cx).note_pinned()).count()
     }
 
+    fn tab_id(&self, i: usize) -> Option<TabId> {
+        self.tabs.get(i).map(|t| t.id)
+    }
+
+    /// Where that tab is now, if it is still in the window.
+    fn tab_at(&self, id: TabId) -> Option<usize> {
+        self.tabs.iter().position(|t| t.id == id)
+    }
+
+    /// The name being typed for tab `i`, while it is.
+    fn tab_rename(&self, i: usize) -> Option<&EditBuffer> {
+        let (id, typed) = self.renaming.as_ref()?;
+        (self.tab_at(*id) == Some(i)).then_some(typed)
+    }
+
+    /// Close whatever is open about a tab that has gone, so nothing keeps the
+    /// keyboard for a tab nobody can see.
+    fn forget_gone_tabs(&mut self) {
+        let here: Vec<TabId> = self.tabs.iter().map(|t| t.id).collect();
+        let gone = |id: &TabId| !here.contains(id);
+        self.renaming.take_if(|(id, _)| gone(id));
+        self.confirm_close.take_if(|id| gone(id));
+        self.tab_menu.take_if(|id| gone(id));
+        self.hotkey_capture.take_if(|id| gone(id));
+        self.hotkey_refused.take_if(|(id, _)| gone(id));
+        self.bar_menu
+            .take_if(|(menu, _)| matches!(menu, BarMenu::Task(id) if gone(id)));
+    }
+
+    /// Tabs were added or taken away behind the person: a tab being carried or
+    /// dragged is held by its number, which may be another tab's now. Put down.
+    pub(crate) fn drop_carried_tabs(&mut self) {
+        self.bar_carry = None;
+        self.take_tab_drag();
+        self.take_bar_drag();
+    }
+
     /// How many panes a tab holds — drives the "close more than one?" gate.
     fn tab_pane_count(&self, i: usize) -> usize {
         self.tabs
@@ -23280,7 +23385,7 @@ impl Workspace {
             return;
         }
         if self.tab_pane_count(i) > 1 {
-            self.confirm_close = Some(i);
+            self.confirm_close = self.tab_id(i);
             cx.notify();
         } else {
             self.close_tab(i, window, cx);
@@ -23291,8 +23396,20 @@ impl Workspace {
     /// single-pane tab. Closing a tab ends live shells, so it's never silent.
     fn confirm_close_active_tab(&mut self, cx: &mut Context<Self>) {
         if self.active < self.tabs.len() {
-            self.confirm_close = Some(self.active);
+            self.confirm_close = self.tab_id(self.active);
             cx.notify();
+        }
+    }
+
+    /// The close question was answered yes: close the tab it was about, whatever
+    /// its number is by now. If that tab has gone, nothing closes in its place.
+    fn close_asked_tab(&mut self, asked: TabId, window: &mut Window, cx: &mut Context<Self>) {
+        match self.tab_at(asked) {
+            Some(i) => self.close_tab(i, window, cx),
+            None => {
+                self.confirm_close = None;
+                cx.notify();
+            }
         }
     }
 
@@ -23436,11 +23553,11 @@ impl Workspace {
     /// "click off saves" behaviour. Returns true if a rename was open. An empty
     /// name clears back to the auto-numbered label, matching the Enter path.
     fn commit_rename(&mut self, cx: &mut Context<Self>) -> bool {
-        let Some((tab_i, eb)) = self.renaming.take() else {
+        let Some((id, eb)) = self.renaming.take() else {
             return false;
         };
         let name = eb.text();
-        if let Some(tab) = self.tabs.get_mut(tab_i) {
+        if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) {
             tab.name = (!name.trim().is_empty()).then(|| name.trim().to_string());
         }
         self.save(cx);
@@ -23452,10 +23569,11 @@ impl Workspace {
     /// from a double-click. One door, so the seeding can never drift apart.
     fn start_tab_rename(&mut self, i: usize, window: &mut Window, cx: &mut Context<Self>) {
         let Some(tab) = self.tabs.get(i) else { return };
+        let id = tab.id;
         let seed = tab.name.clone().unwrap_or_default();
         self.commit_all_renames(cx);
         self.tab_menu = None;
-        self.renaming = Some((i, EditBuffer::seeded(&seed)));
+        self.renaming = Some((id, EditBuffer::seeded(&seed)));
         window.focus(&self.focus_handle, cx);
         cx.notify();
     }
@@ -24248,13 +24366,13 @@ impl Workspace {
         }
         // The close-tab confirmation owns the keyboard while up: Esc cancels,
         // Enter confirms (so the serious dialog is fully keyboard-drivable).
-        if let Some(i) = self.confirm_close {
+        if let Some(asked) = self.confirm_close {
             match ks.key.as_str() {
                 "escape" => {
                     self.confirm_close = None;
                     cx.notify();
                 }
-                "enter" => self.close_tab(i, window, cx),
+                "enter" => self.close_asked_tab(asked, window, cx),
                 _ => {}
             }
             return;
@@ -24279,11 +24397,11 @@ impl Workspace {
             return;
         }
         // the inline rename box owns the keyboard while open
-        if let Some((tab_i, mut eb)) = self.renaming.take() {
+        if let Some((id, mut eb)) = self.renaming.take() {
             match ks.key.as_str() {
                 "enter" => {
                     let name = eb.text();
-                    if let Some(tab) = self.tabs.get_mut(tab_i) {
+                    if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) {
                         tab.name = (!name.trim().is_empty()).then(|| name.trim().to_string());
                     }
                     self.save(cx);
@@ -24292,7 +24410,7 @@ impl Workspace {
                 "escape" => self.focus_active(window, cx),
                 _ => {
                     eb.apply(ks.key.as_str(), m, ks.key_char.as_deref(), 18);
-                    self.renaming = Some((tab_i, eb));
+                    self.renaming = Some((id, eb));
                 }
             }
             cx.notify();
@@ -24912,7 +25030,10 @@ impl Workspace {
             }
         }
         // tab-config wheel pip drag: hue + saturation follow the cursor, keep `l`
-        if let (Some(pip), Some(i)) = (self.tab_wheel_drag().copied(), self.tab_menu) {
+        if let (Some(pip), Some(i)) = (
+            self.tab_wheel_drag().copied(),
+            self.tab_menu.and_then(|id| self.tab_at(id)),
+        ) {
             if ev.pressed_button == Some(MouseButton::Left) {
                 let b = *self.tab_wheel_bounds.lock().unwrap();
                 if let Some(b) = b {
@@ -24925,7 +25046,7 @@ impl Workspace {
         }
         // tab-config lightness drag for the active pip
         if self.tab_light_drag() && ev.pressed_button == Some(MouseButton::Left) {
-            if let Some(i) = self.tab_menu {
+            if let Some(i) = self.tab_menu.and_then(|id| self.tab_at(id)) {
                 let b = *self.tab_light_bounds.lock().unwrap();
                 if let Some(b) = b {
                     let frac = ((f32::from(ev.position.x) - f32::from(b.origin.x))
@@ -25218,6 +25339,7 @@ impl Workspace {
             }
         }
         let pred = |e: &Entity<TerminalView>| e.entity_id() == id;
+        let (group, project) = self.branch_of_tab(from);
         let tab = self.tabs.remove(from);
         // The tab survives this; only one of its panes is leaving. It goes back
         // as the same task — same name, same colours, same branch.
@@ -25241,7 +25363,7 @@ impl Workspace {
                 label,
                 0,
                 1,
-                Retired::Pane(HeldPane {
+                Retired::Pane(Box::new(HeldPane {
                     leaf,
                     anchor,
                     side,
@@ -25249,7 +25371,9 @@ impl Workspace {
                     ratio,
                     tab_at: from,
                     ident: was,
-                }),
+                    group,
+                    project,
+                })),
                 Instant::now(),
             );
             self.end_held(evicted, cx);
@@ -25619,6 +25743,7 @@ impl Workspace {
                     // must carry every part of its identity across, this
                     // included: a task that loses a pane has not stopped being
                     // the thing the person promoted this morning.
+                    id: t.id,
                     level: t.level,
                     hotkey: t.hotkey,
                     side: t.side,
@@ -25643,6 +25768,9 @@ impl Workspace {
             // when an agent ended it: the tab on screen stays the tab on screen,
             // wherever it now sits in the list.
             self.active = tree::active_after_removal(self.active, &emptied, self.tabs.len());
+            if !emptied.is_empty() {
+                self.drop_carried_tabs();
+            }
             // And the keyboard moves only off a pane that is gone. Where nothing
             // in a pane held it, a rename or a search did, and that is still
             // being typed into; `plan_focus` covers the rest of this frame.
@@ -25657,6 +25785,7 @@ impl Workspace {
             // mass die-off is also caught by the richness guard in `save`.
             self.degraded.set(true);
         }
+        self.forget_gone_tabs();
     }
 
     /// The *effective* choice for a scope: a pane resolves each group to its own
@@ -26850,7 +26979,7 @@ impl Workspace {
     /// Open the tab config pane for tab `i`, anchored at `at`. Defaults the wheel
     /// scope to THIS tab and the active pip to Fill.
     fn open_tab_menu(&mut self, i: usize, at: Point<Pixels>, cx: &mut Context<Self>) {
-        self.tab_menu = Some(i);
+        self.tab_menu = self.tab_id(i);
         self.tab_menu_at = Some(at);
         self.group_menu = None;
         self.take_tab_drag();
@@ -26867,7 +26996,11 @@ impl Workspace {
     fn open_group_menu(&mut self, gid: u32, at: Point<Pixels>, cx: &mut Context<Self>) {
         self.group_menu = Some(gid);
         self.group_menu_at = Some(at);
-        self.tab_menu = self.tabs.iter().position(|t| t.group == Some(gid));
+        self.tab_menu = self
+            .tabs
+            .iter()
+            .find(|t| t.group == Some(gid))
+            .map(|t| t.id);
         self.tab_scope = TabScope::Group;
         self.tab_pip = TabPip::Fill;
         self.take_tab_drag();
@@ -27790,7 +27923,7 @@ impl Workspace {
 
         // the strip's own rename editor owns this row while it is renaming, so
         // one gesture renames a task wherever it is grabbed from
-        if let Some((_, eb)) = self.renaming.as_ref().filter(|(ri, _)| *ri == i) {
+        if let Some(eb) = self.tab_rename(i) {
             return div()
                 .pl(step * (depth as f32)
                     + px(4. * s)
@@ -27998,7 +28131,9 @@ impl Workspace {
                 // gesture in both geometries — it is double-click now, on the
                 // row and on the tab button alike.
                 cx.stop_propagation();
-                ws.open_bar_menu(BarMenu::Task(i), ev.position, cx);
+                if let Some(id) = ws.tab_id(i) {
+                    ws.open_bar_menu(BarMenu::Task(id), ev.position, cx);
+                }
             }),
         )
         .on_mouse_down(
@@ -30134,7 +30269,7 @@ impl Workspace {
                 .iter()
                 .find(|g| g.id == id)
                 .and_then(|g| g.level),
-            BarMenu::Task(i) => self.tabs.get(i).and_then(|t| t.level),
+            BarMenu::Task(id) => self.tabs.iter().find(|t| t.id == id).and_then(|t| t.level),
             BarMenu::Header | BarMenu::Switch => None,
         }
     }
@@ -30164,8 +30299,8 @@ impl Workspace {
                     g.level = next;
                 }
             }
-            BarMenu::Task(i) => {
-                if let Some(t) = self.tabs.get_mut(i) {
+            BarMenu::Task(id) => {
+                if let Some(t) = self.tabs.iter_mut().find(|t| t.id == id) {
                     t.level = next;
                 }
             }
@@ -31702,7 +31837,7 @@ impl Workspace {
         let ts = if is_active { s * 1.2 } else { s };
         // the inline rename box owns this slot while renaming — full text editor
         // (caret + selection) so arrows / ctrl+arrows / shift navigation all work
-        if let Some((_, eb)) = self.renaming.as_ref().filter(|(ri, _)| *ri == i) {
+        if let Some(eb) = self.tab_rename(i) {
             return div()
                 .px(px(8. * s))
                 .py(px(2. * s))
@@ -32418,7 +32553,9 @@ impl Workspace {
                 MouseButton::Left,
                 cx.listener(move |ws, ev: &MouseDownEvent, _w, cx| {
                     cx.stop_propagation();
-                    let Some(i) = ws.tab_menu else { return };
+                    let Some(i) = ws.tab_menu.and_then(|id| ws.tab_at(id)) else {
+                        return;
+                    };
                     let Some(b) = *ws.tab_wheel_bounds.lock().unwrap() else {
                         return;
                     };
@@ -32511,7 +32648,9 @@ impl Workspace {
                 cx.listener(move |ws, ev: &MouseDownEvent, _w, cx| {
                     cx.stop_propagation();
                     ws.drag = Some(Drag::TabLight);
-                    let Some(i) = ws.tab_menu else { return };
+                    let Some(i) = ws.tab_menu.and_then(|id| ws.tab_at(id)) else {
+                        return;
+                    };
                     let Some(b) = *ws.tab_light_bounds.lock().unwrap() else {
                         return;
                     };
@@ -34641,7 +34780,7 @@ impl Render for Workspace {
         // demo/capture hook (TD_CONFIRM_DEMO): auto-open the close-tab confirmation
         // once, so the serious dialog can be screenshotted without a keystroke.
         if std::env::var("TD_CONFIRM_DEMO").is_ok() && self.confirm_close.is_none() {
-            self.confirm_close = Some(self.active);
+            self.confirm_close = self.tab_id(self.active);
             cx.notify();
         }
         // demo/capture hook (TD_RELATE_DEMO): the relate dialog, once.
@@ -40435,7 +40574,8 @@ impl Render for Workspace {
                 }))
         });
 
-        let confirm_overlay = self.confirm_close.and_then(|i| {
+        let confirm_overlay = self.confirm_close.and_then(|asked| {
+            let i = self.tab_at(asked)?;
             let name = self.tabs.get(i)?.name.clone().unwrap_or_else(|| {
                 lang::fill(
                     self.lang.strings().ui.tab_unnamed,
@@ -40494,7 +40634,7 @@ impl Render for Workspace {
                     MouseButton::Left,
                     cx.listener(move |ws, _: &MouseDownEvent, window, cx| {
                         cx.stop_propagation();
-                        ws.close_tab(i, window, cx);
+                        ws.close_asked_tab(asked, window, cx);
                     }),
                 );
             let cancel_btn = Self::bezel_btn(&sk, ui.dlg_cancel, false).on_mouse_down(
@@ -41527,7 +41667,8 @@ impl Render for Workspace {
         let tab_menu_overlay = self
             .tab_menu
             .filter(|_| self.group_menu.is_none())
-            .and_then(|i| {
+            .and_then(|id| {
+                let i = self.tab_at(id)?;
                 let tab = self.tabs.get(i)?;
                 let label = tab.name.clone().unwrap_or_else(|| {
                     lang::fill(
@@ -41774,11 +41915,11 @@ impl Render for Workspace {
                 // (or the button that takes the next letter as one), why the
                 // last letter was refused, and the window's digit switch.
                 let digits = self.tab_digits_on();
-                let capturing = self.hotkey_capture == Some(i);
+                let capturing = self.hotkey_capture == Some(id);
                 let refused = self
                     .hotkey_refused
                     .as_ref()
-                    .filter(|(t, _)| *t == i)
+                    .filter(|(t, _)| *t == id)
                     .map(|(_, why)| why.clone());
                 let note = |text: String| {
                     div()
@@ -41826,7 +41967,7 @@ impl Render for Workspace {
                             MouseButton::Left,
                             cx.listener(move |ws, _: &MouseDownEvent, _w, cx| {
                                 cx.stop_propagation();
-                                ws.hotkey_capture = Some(i);
+                                ws.hotkey_capture = Some(id);
                                 ws.hotkey_refused = None;
                                 cx.notify();
                             }),
@@ -43652,7 +43793,7 @@ mod tests {
         // hotkeys are offered there: press "pin a hotkey", type a letter, and
         // the tab carries it; a letter the window owns is refused in the menu.
         ws.update(cx, |ws, cx| {
-            ws.bar_menu = Some((BarMenu::Task(0), point(px(60.), px(80.))));
+            ws.bar_menu = Some((BarMenu::Task(ws.tabs[0].id), point(px(60.), px(80.))));
             cx.notify();
         });
         draw(cx);
@@ -43660,11 +43801,12 @@ mod tests {
         let pin = cx.debug_bounds("bar-key-pin").expect("pin row");
         cx.simulate_click(pin.center(), gpui::Modifiers::default());
         draw(cx);
-        assert_eq!(ws.read_with(cx, |ws, _| ws.hotkey_capture), Some(0));
+        let first = ws.read_with(cx, |ws, _| ws.tab_id(0));
+        assert_eq!(ws.read_with(cx, |ws, _| ws.hotkey_capture), first);
         cx.simulate_keystrokes("w");
         draw(cx);
         let refused = ws.read_with(cx, |ws, _| ws.hotkey_refused.clone());
-        assert!(refused.is_some_and(|(t, why)| t == 0 && why.contains("Alt+Shift+W")));
+        assert!(refused.is_some_and(|(t, why)| Some(t) == first && why.contains("Alt+Shift+W")));
         assert_eq!(ws.read_with(cx, |ws, _| ws.tabs[0].hotkey), None);
         let pin = cx.debug_bounds("bar-key-pin").expect("pin row");
         cx.simulate_click(pin.center(), gpui::Modifiers::default());
@@ -44268,6 +44410,262 @@ mod tests {
 
     fn pane_at(place: usize) -> impl Fn(&Workspace, &App) -> Entity<TerminalView> {
         move |ws, _| ws.every_view()[place].clone()
+    }
+
+    /// A window of `n` tabs, each running `cat`. It saves nothing.
+    fn window_of_tabs(
+        n: usize,
+        cx: &mut gpui::TestAppContext,
+    ) -> (Entity<Workspace>, &'static mut gpui::VisualTestContext) {
+        cx.executor().allow_parking();
+        cx.update(|cx| {
+            theme::init_embedded(cx, theme::house_outer());
+            skin::init_embedded(cx);
+        });
+        let cat = || session::PaneRestore {
+            program: Some(("/bin/sh".into(), vec!["-c".into(), "exec /bin/cat".into()])),
+            ..Default::default()
+        };
+        let _fork = crate::testsync::forks_and_locks();
+        let window = cx.open_window(size(px(1200.), px(800.)), |w, cx| {
+            Workspace::build(true, true, Some(cat()), None, w, cx)
+        });
+        let ws = window.root(cx).unwrap();
+        let cx = gpui::VisualTestContext::from_window(window.into(), cx).into_mut();
+        cx.update(|w, cx| {
+            ws.update(cx, |ws, cx| {
+                for _ in 1..n {
+                    ws.open_tab(cat(), Seat::Loose, w, cx);
+                }
+                ws.every_view()[0].update(cx, |v, _| v.name = None);
+                ws.tabs[0].name = None;
+            })
+        });
+        for pane in ws.read_with(cx, |ws, _| ws.every_view()) {
+            let stop = pane.read_with(cx, |v, _| v.fixture_shutdown());
+            cx.on_quit(stop);
+        }
+        settle(cx);
+        (ws, cx)
+    }
+
+    /// The program in tab `i` ends by itself, and the window notices.
+    fn tab_ends(ws: &Entity<Workspace>, i: usize, cx: &mut gpui::VisualTestContext) {
+        let pane = ws.read_with(cx, |ws, _| {
+            let mut leaves = vec![];
+            ws.tabs[i].root.leaves(&mut leaves);
+            leaves[0].clone()
+        });
+        pane.update(cx, |v, cx| v.stream_closed_for_test(cx));
+        settle(cx);
+    }
+
+    /// "Close this tab?" is answered about the tab it was asked about, and a name
+    /// being typed goes to the tab it was typed for, though another tab ends in
+    /// between and every number after it moves down. Asked about a tab that ends,
+    /// the question goes with it and gives the keyboard back.
+    #[gpui::test]
+    fn what_was_asked_about_a_tab_is_done_to_that_tab(cx: &mut gpui::TestAppContext) {
+        let _warp = crate::warp::WARP_SERIAL
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let (ws, cx) = window_of_tabs(5, cx);
+        let ids = ws.read_with(cx, |ws, _| ws.tabs.iter().map(|t| t.id).collect::<Vec<_>>());
+        let here = |cx: &mut gpui::VisualTestContext| {
+            ws.read_with(cx, |ws, _| ws.tabs.iter().map(|t| t.id).collect::<Vec<_>>())
+        };
+
+        // Ctrl+Shift+W on the third tab; the first one's program ends; Enter.
+        cx.update(|w, cx| ws.update(cx, |ws, cx| ws.activate_tab(2, w, cx)));
+        ws.update(cx, |ws, cx| ws.confirm_close_active_tab(cx));
+        settle(cx);
+        tab_ends(&ws, 0, cx);
+        assert_eq!(here(cx), ids[1..], "one tab ended");
+        cx.simulate_keystrokes("enter");
+        settle(cx);
+        assert_eq!(here(cx), [ids[1], ids[3], ids[4]], "the tab asked about");
+
+        // A name typed for the last tab, while the first one ends.
+        cx.update(|w, cx| ws.update(cx, |ws, cx| ws.start_tab_rename(2, w, cx)));
+        settle(cx);
+        cx.simulate_keystrokes("o p s");
+        tab_ends(&ws, 0, cx);
+        assert_eq!(here(cx), [ids[3], ids[4]]);
+        cx.simulate_keystrokes("enter");
+        settle(cx);
+        let names = ws.read_with(cx, |ws, _| {
+            ws.tabs.iter().map(|t| t.name.clone()).collect::<Vec<_>>()
+        });
+        assert_eq!(names, [None, Some("ops".into())], "the name typed for it");
+
+        // Asked about a tab that then ends.
+        ws.update(cx, |ws, cx| {
+            ws.confirm_close = ws.tab_id(0);
+            cx.notify();
+        });
+        settle(cx);
+        assert!(ws.read_with(cx, |ws, _| ws.overlay_owns_keyboard()));
+        tab_ends(&ws, 0, cx);
+        assert_eq!(here(cx), [ids[4]]);
+        assert!(
+            !ws.read_with(cx, |ws, _| ws.overlay_owns_keyboard()),
+            "a question about nothing keeps the keyboard"
+        );
+    }
+
+    /// Closing the only tab of a group and taking it back brings the group and
+    /// its project too, with their names and colours, whether the tab was closed
+    /// or the group deleted.
+    #[gpui::test]
+    fn undo_brings_a_tab_back_to_its_group_and_project(cx: &mut gpui::TestAppContext) {
+        let _warp = crate::warp::WARP_SERIAL
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let (ws, cx) = window_of_tabs(2, cx);
+        let (blue, red) = (hsla(0.6, 0.5, 0.5, 1.), hsla(0., 0.5, 0.5, 1.));
+        ws.update(cx, |ws, _| {
+            ws.projects = vec![Project {
+                id: 7,
+                name: Some("Atlas".into()),
+                color: blue,
+                collapsed: false,
+                level: None,
+            }];
+            ws.groups = vec![TabGroup {
+                id: 3,
+                name: Some("billing".into()),
+                color: red,
+                text_color: None,
+                collapsed: false,
+                project: Some(7),
+                level: None,
+            }];
+            ws.tabs[1].group = Some(3);
+        });
+        let branch = |cx: &mut gpui::VisualTestContext| {
+            ws.read_with(cx, |ws, _| {
+                let group = ws.groups.iter().map(|g| (g.label(), g.color));
+                let project = ws.projects.iter().map(|p| (p.label(), p.color));
+                group.chain(project).collect::<Vec<_>>()
+            })
+        };
+        let was = branch(cx);
+        assert_eq!(was.len(), 2);
+        for how in ["the tab", "its group"] {
+            cx.update(|w, cx| {
+                ws.update(cx, |ws, cx| {
+                    if how == "the tab" {
+                        ws.close_tab(1, w, cx);
+                    } else {
+                        ws.delete_branch(BarBranch::Initiative(3), w, cx);
+                    }
+                })
+            });
+            settle(cx);
+            assert!(branch(cx).is_empty(), "{how}: nothing is left in it");
+            cx.update(|w, cx| ws.update(cx, |ws, cx| ws.reopen_newest(w, cx)));
+            settle(cx);
+            assert_eq!(branch(cx), was, "{how}: back with its names and colours");
+            let place = ws.read_with(cx, |ws, _| ws.place_of(1));
+            assert_eq!((place.initiative, place.project), (Some(3), Some(7)));
+        }
+    }
+
+    /// A pane taken back after its split has changed goes to the tab it left,
+    /// which need not be the first tab without a name; and if that tab has gone,
+    /// to a tab of its own in the same group.
+    #[gpui::test]
+    fn undo_brings_a_pane_back_to_its_own_tab(cx: &mut gpui::TestAppContext) {
+        let _warp = crate::warp::WARP_SERIAL
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let (ws, cx) = window_of_tabs(3, cx);
+        let counts = |cx: &mut gpui::VisualTestContext| {
+            ws.read_with(cx, |ws, _| {
+                (0..ws.tabs.len())
+                    .map(|i| ws.tab_pane_count(i))
+                    .collect::<Vec<_>>()
+            })
+        };
+        // Two panes in the last tab. One is closed, then the one beside it is
+        // replaced, so the seat it left is gone.
+        let lose_the_seat = |cx: &mut gpui::VisualTestContext| {
+            let _fork = crate::testsync::forks_and_locks();
+            cx.update(|w, cx| {
+                ws.update(cx, |ws, cx| {
+                    ws.activate_tab(2, w, cx);
+                    let first = {
+                        let mut leaves = vec![];
+                        ws.tabs[2].root.leaves(&mut leaves);
+                        leaves[0].clone()
+                    };
+                    let cat = || session::PaneRestore {
+                        program: Some((
+                            "/bin/sh".into(),
+                            vec!["-c".into(), "exec /bin/cat".into()],
+                        )),
+                        ..Default::default()
+                    };
+                    let beside = ws.make_pane_in_mode(cat(), w, cx);
+                    let id = first.entity_id();
+                    ws.tabs[2].root.split_leaf(
+                        &|p| p.entity_id() == id,
+                        SplitDir::Row,
+                        beside.clone(),
+                    );
+                    ws.close_pane(beside.entity_id(), w, cx);
+                    let other = ws.make_pane_in_mode(cat(), w, cx);
+                    ws.tabs[2].root = Node::Leaf(other);
+                })
+            });
+            settle(cx);
+        };
+        lose_the_seat(cx);
+        assert_eq!(counts(cx), [1, 1, 1]);
+        cx.update(|w, cx| ws.update(cx, |ws, cx| ws.reopen_newest(w, cx)));
+        assert_eq!(counts(cx), [1, 1, 2], "back in the tab it left");
+
+        cx.update(|w, cx| {
+            ws.update(cx, |ws, cx| {
+                let mut leaves = vec![];
+                ws.tabs[2].root.leaves(&mut leaves);
+                let id = leaves[1].entity_id();
+                ws.close_pane(id, w, cx);
+                ws.groups = vec![TabGroup {
+                    id: 3,
+                    name: Some("billing".into()),
+                    color: hsla(0., 0.5, 0.5, 1.),
+                    text_color: None,
+                    collapsed: false,
+                    project: None,
+                    level: None,
+                }];
+                ws.tabs[2].group = Some(3);
+            })
+        });
+        lose_the_seat(cx);
+        cx.update(|w, cx| ws.update(cx, |ws, cx| ws.close_tab(2, w, cx)));
+        settle(cx);
+        let pane = ws.read_with(cx, |ws, _| {
+            ws.trash
+                .live_items(Instant::now())
+                .find(|h| matches!(h.payload, Retired::Pane(_)))
+                .map(|h| h.id)
+                .expect("the pane is held")
+        });
+        cx.update(|w, cx| ws.update(cx, |ws, cx| ws.recover_holding(pane, w, cx)));
+        settle(cx);
+        assert_eq!(counts(cx), [1, 1, 1], "a tab of its own");
+        ws.read_with(cx, |ws, _| {
+            assert_eq!(ws.place_of(2).initiative, Some(3), "in the group it left");
+        });
+        // And its old tab, taken back too, is another tab.
+        cx.update(|w, cx| ws.update(cx, |ws, cx| ws.reopen_newest(w, cx)));
+        settle(cx);
+        ws.read_with(cx, |ws, _| {
+            assert_eq!(ws.tabs.len(), 4);
+            assert_ne!(ws.tabs[2].id, ws.tabs[3].id);
+        });
     }
 
     /// A document opened beside a pane by the agent in it leaves the keyboard
@@ -45794,7 +46192,7 @@ mod tests {
         // The colour wheel belongs to the group (and to the tab's own ctrl+click
         // tray), not to the tab row. Checked inside the Task arm specifically,
         // because the group arm legitimately has one.
-        let task_at = menus.find("BarMenu::Task(i) => {").expect("the task arm");
+        let task_at = menus.find("BarMenu::Task(id) => {").expect("the task arm");
         let task_arm = &menus[task_at..];
         // The rows are drawn from the language pack, so the arm is read for
         // the field each row draws and the English table for its words.
