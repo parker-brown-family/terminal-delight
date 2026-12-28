@@ -15,12 +15,16 @@
 #   breaks (finding)  a known finding, listed in findings.txt
 #   BREAKS            a new break: a bug in the code, or the model drifted
 #   FIXED?            listed as a finding but now holds: drop it from the list
-# Exit status 1 when anything reads BREAKS or FIXED?, 0 otherwise.
+# Exit status 1 when anything reads BREAKS or FIXED?, 0 otherwise, and 2 when
+# there is nothing to check: no such file, or a config that names no rule.
 set -uo pipefail
 spec=${1:?usage: verify/check.sh SPEC.tla [CONFIG.cfg]}
-dir=$(cd "$(dirname "$spec")" && pwd)
+dir=$(cd "$(dirname "$spec")" && pwd) || exit 2
 name=$(basename "$spec" .tla)
 cfg=${2:-$dir/$name.cfg}
+for file in "$dir/$name.tla" "$cfg"; do
+  [ -f "$file" ] || { echo "verify/check.sh: no such file: $file" >&2; exit 2; }
+done
 jar=${TLA2TOOLS:-}
 if [ -z "$jar" ]; then
   jar="$(mise where http:tla2tools@1.7.4 2>/dev/null)/tla2tools.jar"
@@ -35,7 +39,8 @@ work=$(mktemp -d "${TMPDIR:-/tmp}/verify.XXXXXX")
 trap 'rm -rf "$work"' EXIT
 cp "$dir"/*.tla "$work"/
 base=$(grep -vE '^\s*INVARIANT' "$cfg")
-rules=$(grep -E '^\s*INVARIANT' "$cfg" | awk '{print $2}')
+rules=$(grep -E '^\s*INVARIANT' "$cfg" | awk '{for (i = 2; i <= NF; i++) print $i}')
+[ -n "$rules" ] || { echo "verify/check.sh: $cfg names no INVARIANT, so nothing would be checked" >&2; exit 2; }
 bad=0
 tlc() {
   (cd "$work" && "$java" -XX:+UseParallelGC -cp "$jar" tlc2.TLC -workers 1 -deadlock \

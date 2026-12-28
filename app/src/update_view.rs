@@ -473,16 +473,7 @@ impl Workspace {
                 if let Ok(Check { offer: Some(o), .. }) = &found {
                     let key = format!("{}:{}", o.channel.word(), o.describe());
                     if o.is_update() && rec.last_announced.as_deref() != Some(&key) {
-                        let _ = crate::session::spawn_and_reap(
-                            std::process::Command::new("notify-send")
-                                .args(notify::notify_args(
-                                    &title.replace("{version}", &o.describe()),
-                                    body,
-                                ))
-                                .stdin(std::process::Stdio::null())
-                                .stdout(std::process::Stdio::null())
-                                .stderr(std::process::Stdio::null()),
-                        );
+                        notify::tell(&title.replace("{version}", &o.describe()), body);
                         rec.last_announced = Some(key);
                     }
                 }

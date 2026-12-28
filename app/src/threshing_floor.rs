@@ -325,11 +325,26 @@ pub struct Line {
     /// the file can tell their own lines from an agent's.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub team: bool,
+    /// On a bypass, the rung of the drawn line it was granted over, which
+    /// comes back when the prompts are spent. Three asks granted to an agent
+    /// that could already read used to end with it unable to read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub under: Option<RungWord>,
 }
 
 impl Line {
     pub fn is_bypass(&self) -> bool {
         self.prompts_left.is_some()
+    }
+
+    /// The rung this line has for good: its own when it was drawn, the one
+    /// beneath it when it is a bypass, `None` for a bypass over nothing.
+    pub fn standing(&self) -> Option<&RungWord> {
+        if self.is_bypass() {
+            self.under.as_ref()
+        } else {
+            Some(&self.rung)
+        }
     }
 }
 
@@ -533,8 +548,11 @@ pub struct OrgLine {
 }
 
 /// Every line in one window: the seat-to-seat lines, and the lines a person
-/// drew to or from a whole org. At most one line of each kind runs between a
-/// given pair of endpoints; a new one replaces the old.
+/// drew to or from a whole org. At most one line runs between a given pair of
+/// endpoints; a new one replaces the old. Two seats in different orgs can be
+/// joined from an org's chart or from the System Map, which keep their lines
+/// apart, so each clears the other's: the strongest grant wins, and a weaker
+/// line drawn over a stronger one it could not see changed nothing.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Chart {
     lines: Vec<Line>,
@@ -600,12 +618,14 @@ impl Chart {
 
     /// A person drew (or changed) a line. Callers: the Threshing Floor panel only.
     pub fn draw(&mut self, from: SeatId, to: SeatId, rung: Rung) {
+        self.erase_org(End::Seat(from), End::Seat(to));
         self.put(Line {
             from,
             to,
             rung: RungWord::Known(rung),
             prompts_left: None,
             team: false,
+            under: None,
         });
     }
 
@@ -618,6 +638,7 @@ impl Chart {
             rung: RungWord::Known(rung),
             prompts_left: None,
             team: true,
+            under: None,
         });
     }
 
@@ -654,17 +675,20 @@ impl Chart {
     /// A person pressed Yes on a bypass ask. Callers: the rail only. A bypass
     /// never shortens a drawn line that already reaches as far.
     pub fn grant_bypass(&mut self, from: SeatId, to: SeatId, prompts: u8) {
+        let (mut team, mut under) = (false, None);
         if let Some(l) = self.line(from, to) {
             if !l.is_bypass() && l.rung.known() >= Some(Rung::Ask) {
                 return;
             }
+            (team, under) = (l.team, l.standing().cloned());
         }
         self.put(Line {
             from,
             to,
             rung: RungWord::Known(Rung::Ask),
             prompts_left: Some(prompts),
-            team: false,
+            team,
+            under,
         });
     }
 
@@ -675,6 +699,9 @@ impl Chart {
     /// A person drew (or changed) a map line. Callers: the Threshing Floor
     /// panel and the System Map only.
     pub fn draw_org(&mut self, from: End, to: End, rung: Rung) {
+        if let (End::Seat(from), End::Seat(to)) = (from, to) {
+            self.erase(from, to);
+        }
         self.put_org(OrgLine {
             from,
             to,
@@ -704,13 +731,23 @@ impl Chart {
             .retain(|l| l.from.org() != Some(org) && l.to.org() != Some(org));
     }
 
-    /// How many org lines name `org` at either end — the number a delete confirm
-    /// states before erasing them, so a person deletes a count they can see.
-    pub fn org_lines_touching(&self, org: OrgId) -> usize {
-        self.org_lines
-            .iter()
-            .filter(|l| l.from.org() == Some(org) || l.to.org() == Some(org))
-            .count()
+    /// How many lines go when `seats` are forgotten, and `org` with them: the
+    /// number a move or a delete states before it erases them, so a person
+    /// agrees to a count they can see. It is what [`Self::forget_seat`] and
+    /// [`Self::forget_org`] erase, each line once.
+    pub fn lines_lost_with(
+        &self,
+        seats: &std::collections::HashSet<SeatId>,
+        org: Option<OrgId>,
+    ) -> usize {
+        let seat = |s: &SeatId| seats.contains(s);
+        let end = |e: &End| match e {
+            End::Seat(s) => seat(s),
+            End::Org { org: o } => Some(*o) == org,
+        };
+        let between_seats = self.lines.iter().filter(|l| seat(&l.from) || seat(&l.to));
+        let to_orgs = self.org_lines.iter().filter(|l| end(&l.from) || end(&l.to));
+        between_seats.count() + to_orgs.count()
     }
 
     /// The strongest rung any org line grants from `from` to `to` over the
@@ -725,7 +762,8 @@ impl Chart {
     }
 
     /// Spend one prompt of a bypass. A drawn line spends nothing. At zero the
-    /// bypass disappears. Returns what is left, `None` for a drawn line.
+    /// bypass disappears, and the line it was granted over is there again.
+    /// Returns what is left, `None` for a drawn line.
     pub fn spend(&mut self, from: SeatId, to: SeatId) -> Option<u8> {
         let i = self
             .lines
@@ -734,7 +772,13 @@ impl Chart {
         let left = self.lines[i].prompts_left?;
         let left = left.saturating_sub(1);
         if left == 0 {
-            self.lines.remove(i);
+            let line = &mut self.lines[i];
+            match line.under.take() {
+                Some(rung) => (line.rung, line.prompts_left) = (rung, None),
+                None => {
+                    self.lines.remove(i);
+                }
+            }
         } else {
             self.lines[i].prompts_left = Some(left);
         }
@@ -742,7 +786,7 @@ impl Chart {
     }
 
     fn drawn(&self) -> impl Iterator<Item = &Line> {
-        self.lines.iter().filter(|l| !l.is_bypass())
+        self.lines.iter().filter(|l| l.standing().is_some())
     }
 
     pub fn role_of(&self, seat: SeatId) -> Role {
@@ -1581,6 +1625,7 @@ mod tests {
                     rung: rung.clone(),
                     prompts_left,
                     team: false,
+                    under: None,
                 }],
                 vec![],
             );
@@ -1626,6 +1671,7 @@ mod tests {
                 rung: RungWord::Known(Rung::Prompt),
                 prompts_left: None,
                 team: true,
+                under: None,
             }],
             vec![],
         );
@@ -1648,6 +1694,7 @@ mod tests {
                 rung: RungWord::Known(Rung::Prompt),
                 prompts_left: None,
                 team: true,
+                under: None,
             }],
             vec![],
         );
@@ -2147,9 +2194,9 @@ mod tests {
         chart.draw_org(End::Seat(SeatId(1)), End::Org { org: ids[0] }, Rung::Ask);
         chart.draw_org(End::Org { org: ids[0] }, End::Seat(SeatId(9)), Rung::See);
         chart.draw_org(End::Seat(SeatId(1)), End::Org { org: ids[1] }, Rung::Read);
-        assert_eq!(chart.org_lines_touching(ids[0]), 2);
+        assert_eq!(chart.lines_lost_with(&Default::default(), Some(ids[0])), 2);
         chart.forget_org(ids[0]);
-        assert_eq!(chart.org_lines_touching(ids[0]), 0);
+        assert_eq!(chart.lines_lost_with(&Default::default(), Some(ids[0])), 0);
         assert_eq!(
             chart.org_lines().len(),
             1,
@@ -2687,6 +2734,65 @@ mod tests {
         line(&mut chart, 1, 2, Rung::Ask);
         chart.grant_bypass(SeatId(1), SeatId(2), 3);
         assert!(!chart.line(SeatId(1), SeatId(2)).unwrap().is_bypass());
+    }
+
+    /// A person lets an agent read a pane, and later grants it three asks
+    /// there. When the asks are spent it can read the pane as before, and it
+    /// sat under its manager all along.
+    #[test]
+    fn a_spent_bypass_gives_back_the_line_it_was_granted_over() {
+        let (a, b) = (SeatId(1), SeatId(2));
+        for team in [false, true] {
+            let mut chart = Chart::default();
+            if team {
+                chart.draw_team(a, b, Rung::Read);
+            } else {
+                chart.draw(a, b, Rung::Read);
+            }
+            let drawn = chart.clone();
+            chart.grant_bypass(a, b, 1);
+            chart.grant_bypass(a, b, 2);
+            assert_eq!(chart.line(a, b).unwrap().rung.known(), Some(Rung::Ask));
+            assert_eq!(chart.manager_of(b), Some(a), "it kept its place");
+            // It is all in the saved file: a window can close in between.
+            #[derive(Serialize, Deserialize)]
+            struct Saved {
+                lines: Vec<Line>,
+            }
+            let text = toml::to_string(&Saved {
+                lines: chart.saved().to_vec(),
+            })
+            .unwrap();
+            let back: Saved = toml::from_str(&text).unwrap();
+            let mut chart = Chart::from_saved(back.lines, vec![]);
+            assert_eq!(chart.spend(a, b), Some(1));
+            assert_eq!(chart.spend(a, b), Some(0));
+            assert_eq!(chart, drawn, "as the person left it");
+            assert_eq!(chart.spend(a, b), None);
+        }
+    }
+
+    /// Two seats in different orgs, joined from both screens. The line drawn
+    /// last is the only one, so a person who lowers what an agent may do has
+    /// lowered it.
+    #[test]
+    fn two_seats_have_one_line_wherever_it_was_drawn() {
+        let (a, b) = (SeatId(1), SeatId(2));
+        let ends = (End::Seat(a), End::Seat(b));
+        let mut chart = Chart::default();
+        chart.draw(b, a, Rung::Ask);
+        chart.draw(a, b, Rung::Prompt);
+        chart.draw_org(ends.0, ends.1, Rung::See);
+        assert!(chart.line(a, b).is_none());
+        assert_eq!(chart.org_lines().len(), 1);
+        chart.draw(a, b, Rung::Read);
+        assert!(chart.org_lines().is_empty());
+        assert_eq!(chart.line(a, b).unwrap().rung.known(), Some(Rung::Read));
+        assert_eq!(
+            chart.line(b, a).unwrap().rung.known(),
+            Some(Rung::Ask),
+            "the line the other way is another line"
+        );
     }
 
     #[test]

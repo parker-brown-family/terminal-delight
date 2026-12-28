@@ -2179,7 +2179,7 @@ fn claim_host(config: &Path, key: &str) -> Result<File, Option<u32>> {
         // two of those is the bug.
         return Err(None);
     }
-    let lock = sessions.join(format!("{key}.host.lock"));
+    let lock = host_lock_path(config, key);
     let Ok(mut file) = std::fs::OpenOptions::new()
         .write(true)
         .create(true)
@@ -2202,6 +2202,24 @@ fn claim_host(config: &Path, key: &str) -> Result<File, Option<u32>> {
     Ok(file)
 }
 
+/// Whether a living host holds this session, whatever its socket answers.
+///
+/// Asked by trying for the lock [`claim_host`] keeps, shared and let go at
+/// once. Only a lock that is held says yes: where locks do not work no host
+/// can be running either, because a host refuses to start without one.
+pub fn session_is_held(config: &Path, key: &str) -> bool {
+    use std::os::fd::AsRawFd;
+    let Ok(file) = File::open(host_lock_path(config, key)) else {
+        return false;
+    };
+    let locked = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_SH | libc::LOCK_NB) };
+    locked != 0 && std::io::Error::last_os_error().kind() == std::io::ErrorKind::WouldBlock
+}
+
+fn host_lock_path(config: &Path, key: &str) -> std::path::PathBuf {
+    config.join("sessions").join(format!("{key}.host.lock"))
+}
+
 /// Whether something is listening on `socket` within `budget`.
 ///
 /// A connection that is accepted is proof of a live listener, which a file at
@@ -2222,6 +2240,29 @@ fn socket_answers_within(socket: &Path, budget: Duration) -> bool {
 /// A host with real pseudoterminals and real children, driven the way a client
 /// will drive it — but with both ends in one process, so the tests are fast
 /// and nothing has to be cleaned up off-disk.
+/// A host for a window's own tests: `panes` panes running `cat`, served on
+/// `socket` for as long as the test process lives.
+#[cfg(test)]
+pub(crate) fn cat_host(socket: &Path, panes: usize) -> Arc<Host> {
+    let host = Host::with_shell("test", Some("/bin/cat".into()));
+    {
+        let _guard = crate::testsync::forks_and_locks();
+        for _ in 0..panes {
+            host.spawn_pane(None, None, PaneGeom::default())
+                .expect("start a pane");
+        }
+    }
+    let listener = UnixListener::bind(socket).expect("bind");
+    let serving = host.clone();
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let host = serving.clone();
+            std::thread::spawn(move || serve_connection(&host, stream));
+        }
+    });
+    host
+}
+
 #[cfg(test)]
 mod owning {
     use std::io::Read;
@@ -4132,7 +4173,11 @@ mod owning {
             socket.exists(),
             "the second host removed a file that was not its to remove"
         );
+        // A window asks the same thing before it brings a session back alone.
+        assert!(session_is_held(&config, "silent"));
         drop(held);
+        assert!(!session_is_held(&config, "silent"));
+        assert!(!session_is_held(&config, "never-started"));
     }
 
     /// Read one line from a client, or say what arrived instead.

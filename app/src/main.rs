@@ -1985,6 +1985,15 @@ fn left_bar_visible(saved: Option<bool>, scratch: bool, demo: bool) -> bool {
 /// it.
 const RAIL_PIN_MIN_W: f32 = 1280.0;
 
+/// One row of the queue: its pane and, for an ask, when the ask was made, so
+/// a second ask from the same pane is another row.
+type RailRow = (u64, Option<Instant>);
+
+/// How long a row that slid under the cursor by itself is on screen before `y`
+/// or `n` answers it. A person's press takes about a quarter of a second to
+/// follow what they saw, so an earlier one was meant for the row that left.
+const RAIL_SETTLES: Duration = Duration::from_millis(500);
+
 /// Is this window wide enough to dock the queue?
 ///
 /// Pure, and tested at the two widths that matter: a tiled pane, and a full
@@ -2036,7 +2045,25 @@ fn project_name_for(dir: &str) -> Option<String> {
     start.file_name().map(|n| n.to_string_lossy().to_string())
 }
 
+/// Which tab, whatever its number is by now.
+///
+/// A tab's number is its place in the strip, and places change behind a person:
+/// a shell ends, an agent starts a team, `ctl` reorders. Anything that is asked
+/// now and acted on later (a close question, a name being typed, a menu) holds
+/// one of these. A tab keeps it while it is reshaped and while it is held closed.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+struct TabId(u64);
+
+/// A new tab's: nothing else has had it.
+impl Default for TabId {
+    fn default() -> Self {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        TabId(NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
+    }
+}
+
 struct Tab {
+    id: TabId,
     root: Node,
     name: Option<String>,
     /// The pane that last held focus in this tab — so revisiting the tab (a
@@ -2084,6 +2111,7 @@ struct Tab {
 impl Tab {
     fn new(root: Node, name: Option<String>) -> Self {
         Self {
+            id: TabId::default(),
             level: None,
             hotkey: None,
             side: flyout::Side::default(),
@@ -2109,6 +2137,7 @@ impl Tab {
     /// come and go.
     fn identity(&self) -> TabIdentity {
         TabIdentity {
+            id: self.id,
             side: self.side.clone(),
             name: self.name.clone(),
             color: self.color,
@@ -2128,6 +2157,7 @@ impl Tab {
 /// missing from the next close.
 #[derive(Clone, Default)]
 struct TabIdentity {
+    id: TabId,
     name: Option<String>,
     color: Option<Hsla>,
     text_color: Option<Hsla>,
@@ -2147,6 +2177,7 @@ impl TabIdentity {
     /// whatever is left of its panes.
     fn onto(self, root: Node) -> Tab {
         Tab {
+            id: self.id,
             level: self.level,
             hotkey: self.hotkey,
             side: self.side,
@@ -2559,10 +2590,11 @@ fn unnamed_group(id: u32) -> String {
 struct Deleted {
     /// Each tab with the index it sat at, ascending.
     tabs: Vec<(usize, Tab)>,
-    /// The groups that went with it. A deleted project takes its groups;
-    /// a deleted group is one entry; a deleted tab is none.
+    /// The groups its tabs were in. A deleted project takes all of its groups;
+    /// a deleted group is one entry, and so is a closed tab that was in one: a
+    /// group goes when its last tab does, so the tab has to bring it back.
     groups: Vec<TabGroup>,
-    /// Present only when a whole project was deleted.
+    /// The project they hung from, for the same reason.
     project: Option<Project>,
     /// Whether the active tab was inside. A recover that puts back the branch
     /// you were working in should land you back in it.
@@ -2582,7 +2614,7 @@ enum Retired {
     /// A project, a group, or a whole tab: [`Deleted`] already carries all three.
     Branch(Deleted),
     /// One pane out of a split.
-    Pane(HeldPane),
+    Pane(Box<HeldPane>),
 }
 
 /// What a returning pane aims at: the subtree it used to share a split with.
@@ -2630,6 +2662,9 @@ struct HeldPane {
     /// Where its tab sat, and what that tab was — the second and third homes.
     tab_at: usize,
     ident: TabIdentity,
+    /// The branch that tab was in, for the third.
+    group: Option<TabGroup>,
+    project: Option<Project>,
 }
 
 /// Which home a returning pane actually got.
@@ -3906,7 +3941,7 @@ enum BarMenu {
     Header,
     Project(u32),
     Initiative(u32),
-    Task(usize),
+    Task(TabId),
     /// The strip's project chip, with the tree shut: every top branch, so
     /// moving to another project does not mean opening the spine first.
     Switch,
@@ -4096,11 +4131,11 @@ enum FindScope {
 
 /// One row in the find panel: a matched line in a pane, carrying everything to
 /// render it (mode label, title, snippet + match highlight) and to jump to it
-/// (the pane handle + its tab, the grid line, and the matched column span).
+/// (the pane, the grid line, and the matched column span). The pane's tab is
+/// looked up at the jump, since tabs move while the panel is open.
 struct FindHit {
     pane: gpui::WeakEntity<TerminalView>,
     pane_id: EntityId,
-    tab: usize,
     mode: String,
     is_agent: bool,
     title: String,
@@ -4166,7 +4201,9 @@ struct LogoPicker {
     loc: EditBuffer,
     /// Which field typing edits (Tab toggles).
     field: LogoField,
+    /// Always a row that is drawn, and kept in sight by `scroll`.
     selected: usize,
+    scroll: gpui::ScrollHandle,
     /// CACHED filtered + ranked indices into `candidates`, recomputed only when
     /// a field edits (NOT per render — that was the old slowness).
     order: Vec<usize>,
@@ -4191,7 +4228,10 @@ struct AgentLauncher {
     /// Cached ranked indices into `projects`, recomputed only when the query
     /// edits — the logo picker's lesson about per-render ranking.
     order: Vec<usize>,
+    /// Always a row that is drawn, and kept in sight by `scroll`: Enter starts
+    /// an agent in it.
     selected: usize,
+    scroll: gpui::ScrollHandle,
     harness: launcher::Harness,
     model_id: Option<String>,
     effort: Option<String>,
@@ -4217,7 +4257,13 @@ struct SkillsForm {
 impl AgentLauncher {
     fn recompute(&mut self) {
         self.order = launcher::filter(&self.projects, &self.query.text());
-        self.selected = self.selected.min(self.order.len().saturating_sub(1));
+        self.select(self.selected);
+    }
+
+    fn select(&mut self, row: usize) {
+        let drawn = self.order.len().min(launcher::MAX_ROWS);
+        self.selected = row.min(drawn.saturating_sub(1));
+        self.scroll.scroll_to_item(self.selected);
     }
 
     fn catalog(&self) -> model_catalog::Snapshot {
@@ -4263,15 +4309,24 @@ impl LogoPicker {
         logo_dedupe_by_best_tier(&mut self.candidates);
         logo_sort_by_rank(&mut self.candidates);
         self.recompute();
-        self.selected = sel_path
-            .and_then(|p| {
-                self.order
-                    .iter()
-                    .position(|&i| self.candidates[i].path == p)
-            })
-            .unwrap_or(0);
+        let kept = sel_path.and_then(|p| {
+            self.order
+                .iter()
+                .position(|&i| self.candidates[i].path == p)
+        });
+        self.select(kept.unwrap_or(0));
+    }
+
+    fn select(&mut self, row: usize) {
+        let drawn = self.order.len().min(LOGO_ROWS);
+        self.selected = row.min(drawn.saturating_sub(1));
+        // The header is the list's first child: see `render_logo_picker`.
+        self.scroll.scroll_to_item(self.selected + 1);
     }
 }
+
+/// Images listed at most; the filter is how a person reaches the rest.
+const LOGO_ROWS: usize = 200;
 
 #[derive(Clone)]
 struct LogoCandidate {
@@ -5010,9 +5065,9 @@ struct Workspace {
     /// an unchanged transcript costs one `stat` instead of a 256KB read —
     /// which is most panes most of the time, since only a working agent writes.
     tool_probe: std::collections::HashMap<EntityId, toolprop::ToolProbe>,
-    renaming: Option<(usize, EditBuffer)>,
-    /// Tab index awaiting a "close all its panes?" confirmation, if any.
-    confirm_close: Option<usize>,
+    renaming: Option<(TabId, EditBuffer)>,
+    /// The tab awaiting a "close all its panes?" confirmation, if any.
+    confirm_close: Option<TabId>,
     /// The ? help modal is open (keys/commands reference), themed by the outer.
     help_open: bool,
     /// Help modal view: false = keyboard shortcuts, true = the full feature list.
@@ -5230,6 +5285,11 @@ struct Workspace {
     /// Why the savings fetch couldn't run (plugin missing / error), shown in the
     /// overlay instead of the card.
     savings_status: Option<String>,
+    /// The plugin has been asked and has not answered yet.
+    savings_reading: bool,
+    /// How many times it has been asked, so a slow answer to an earlier question
+    /// does not replace the answer to a later one.
+    savings_asked: u64,
     /// Which face of the </> card is showing. One card, two ledgers: what
     /// lean-ctx saved on the way in, and what the subscriptions spent on the way
     /// out. They answer the same question from opposite ends, so they share a
@@ -5503,14 +5563,14 @@ struct Workspace {
     /// reachable by the code that walks rows looking for a place to file into.
     bay_bounds: Arc<Mutex<Option<Bounds<Pixels>>>>,
     /// Which tab's config pane is open, if any (right-click / ctrl+click a tab).
-    tab_menu: Option<usize>,
+    tab_menu: Option<TabId>,
     /// See [`StateFile::tab_digits`].
     tab_digits: Option<bool>,
     /// A tab's menu is waiting for the letter to pin it to.
-    hotkey_capture: Option<usize>,
+    hotkey_capture: Option<TabId>,
     /// Why the last letter offered could not be pinned, for the tab it was
     /// offered to. Cleared by the next press.
-    hotkey_refused: Option<(usize, String)>,
+    hotkey_refused: Option<(TabId, String)>,
     /// Window-space anchor for the open tab config pane.
     tab_menu_at: Option<Point<Pixels>>,
     /// Which group's own config menu is open (right-click its handle/pill), if
@@ -5597,9 +5657,23 @@ struct Workspace {
     /// Which rows have already been looked at. Survives the queue closing, and
     /// is the queue's half of the bell's own acknowledgement contract.
     rail_seen: attention::Seen,
-    /// The keyboard cursor over the waiting rows, clamped against the live
-    /// length every frame because a row can leave between two keystrokes.
+    /// The keyboard cursor over the waiting rows. It stands on a pane's row
+    /// (`rail_at`) and this is where that row is drawn now: rows leave while a
+    /// person reads, and a cursor kept as a number alone was on the next
+    /// agent's ask when they pressed `y`. Settled once a frame by
+    /// [`Workspace::rail_settle`].
     rail_cursor: usize,
+    /// The row the cursor stands on: its pane and, for an ask, when it was made.
+    rail_at: Option<RailRow>,
+    /// When the cursor came to stand on another row with nobody moving it.
+    /// `y` and `n` answer nothing until [`RAIL_SETTLES`] has passed.
+    rail_slid: Option<Instant>,
+    /// A docked queue has the keyboard. It takes it when it is opened, or asked
+    /// for again with its key, and gives it back to the terminals when a person
+    /// clicks one, goes to one or types. A floating queue always has it.
+    rail_keys: bool,
+    /// The pane a person was in when a docked queue took the keyboard.
+    rail_over: Option<EntityId>,
     /// The queue's painted rect, captured each frame. This is the SAME rect
     /// registered as its warp tube, so a click normalises into it and applies
     /// the identical barrel map the shader gathers with — the curve-aware
@@ -6074,7 +6148,9 @@ fn wire_pane(pane: &Entity<TerminalView>, window: &mut Window, cx: &mut Context<
         ws.save(cx);
     })
     .detach();
-    window.focus(&pane.focus_handle(cx), cx);
+    // A new pane does not take the keyboard. Most of them are asked for by a
+    // person, and that caller gives it to them once they are in the tree; the
+    // rest are made behind somebody typing somewhere else.
 }
 
 /// The pid a host reported for a pane's shell, as far as this window may use
@@ -6289,6 +6365,17 @@ fn duplicate_leaf_note_in(l: lang::Lang) -> sticky::Saved {
         pinned: false,
         // Terminal Delight wrote it, not the person: it wears the stamp.
         by: Some(sticky::Author::Agent),
+    }
+}
+
+/// What the one pane of a window says when its session is still running and the
+/// host holding it would not answer.
+fn silent_host_note_in(l: lang::Lang) -> sticky::Saved {
+    let ui = l.strings().ui;
+    sticky::Saved {
+        title: Some(ui.silent_host_title.into()),
+        text: ui.silent_host_text.into(),
+        ..duplicate_leaf_note_in(l)
     }
 }
 
@@ -7130,8 +7217,8 @@ impl Workspace {
 
     /// The window that shows a session host's terminals: same restore, one
     /// process removed. Its panes outlive it, which is the entire point.
-    fn new_attached(ctx: AttachCtx, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        Self::build(false, false, None, Some(ctx), window, cx)
+    fn new_attached(host: hostctl::Reached, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        Self::build(false, false, None, Some(host), window, cx)
     }
 
     /// A demo window: restores the cloned layout from `TD_DEMO_STATE` but never
@@ -7157,10 +7244,14 @@ impl Workspace {
         scratch: bool,
         demo: bool,
         seed: Option<session::PaneRestore>,
-        attach: Option<AttachCtx>,
+        host: Option<hostctl::Reached>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let (attach, live) = match host {
+            Some(hostctl::Reached { link, panes }) => (Some(AttachCtx { link }), panes),
+            None => (None, vec![]),
+        };
         // A demo window restores its cloned layout from the throwaway demo state,
         // never the real session — and never writes back (scratch for saving).
         let mut saved = if demo {
@@ -7168,6 +7259,9 @@ impl Workspace {
         } else {
             load_state()
         };
+        // Said now, and again with every frame: a note a restore puts on a pane
+        // is worded before the first of them.
+        lang::set_current(saved.lang);
         // scale + theme are read even in scratch mode so a quick window still
         // looks like the rest of the session; only the *layout* is skipped.
         let outer = settled_outer(&saved);
@@ -7316,6 +7410,8 @@ impl Workspace {
             savings_menu: false,
             savings_view: None,
             savings_status: None,
+            savings_reading: false,
+            savings_asked: 0,
             savings_tab: OverlayTab::Savings,
             // Filled immediately below by `adopt_usage_records`, which cannot
             // run until `ws` exists. Read at construction rather than on the
@@ -7483,6 +7579,10 @@ impl Workspace {
             rail_order: Vec::new(),
             rail_seen: attention::Seen::default(),
             rail_cursor: 0,
+            rail_at: None,
+            rail_slid: None,
+            rail_keys: false,
+            rail_over: None,
             rail_bounds: Arc::new(Mutex::new(None)),
             rail_hits: Arc::new(Mutex::new(Vec::new())),
             rail_frame: 0,
@@ -7546,7 +7646,7 @@ impl Workspace {
             // that — the theme, the groups, the window bounds are all still
             // read from the file, because the host has never had an opinion
             // about any of them.
-            ws.build_attached(&saved, &ctx, window, cx);
+            ws.build_attached(&saved, &ctx, live, window, cx);
         } else if scratch {
             // one terminal, seeded if this is a torn-off pane
             let pane = match seed {
@@ -8114,23 +8214,10 @@ impl Workspace {
         &mut self,
         saved: &StateFile,
         ctx: &AttachCtx,
+        live: Vec<hostproto::PaneInfo>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let live = match ctx.link.list_panes() {
-            Ok(panes) => panes,
-            Err(err) => {
-                // The host answered the greeting and then would not say what it
-                // is running. Restoring from the file alone would start a
-                // second set of shells beside the ones it holds, so this window
-                // restores nothing and says why.
-                eprintln!(
-                    "terminal-delight: the session host would not list its panes ({err}); \
-                     opening without restoring, rather than starting a second copy of your work"
-                );
-                vec![]
-            }
-        };
         // Which agents were asleep. With rest switched off nothing could wake
         // them, and a far session's sleeps are not in this machine's file.
         let session = instance::key();
@@ -8361,11 +8448,7 @@ impl Workspace {
                     let body = format!(
                         "{reason}. Closing this window now would lose where those tabs are filed."
                     );
-                    std::thread::spawn(move || {
-                        let _ = std::process::Command::new("notify-send")
-                            .args(notify::notify_args(&title, &body))
-                            .output();
-                    });
+                    notify::tell(&title, &body);
                 }
             }
             SaveWatch::Recovered => {
@@ -8884,14 +8967,7 @@ impl Workspace {
             v.rest.keep_awake = keep_awake;
         });
         let old_id = old.entity_id();
-        for tab in &mut self.tabs {
-            if tab.root.replace_leaf(
-                &|e: &Entity<TerminalView>| e.entity_id() == old_id,
-                fresh.clone(),
-            ) {
-                break;
-            }
-        }
+        self.swap_leaf(old, &fresh, window, cx);
         // Remember the move, so a caller holding the old pid is told where
         // the agent went instead of "no pane with pid".
         if let Some(from_pid) = old.read(cx).shell_pid() {
@@ -9006,6 +9082,41 @@ impl Workspace {
         out
     }
 
+    /// Put `fresh` where `old` is: one pane, rebuilt. What was on the old one
+    /// goes to the new one (the keyboard, its tab's own choice of pane, the
+    /// reader), and what was somewhere else stays there. A repair or a wake that
+    /// took the keyboard would send the rest of somebody's sentence to it.
+    fn swap_leaf(
+        &mut self,
+        old: &Entity<TerminalView>,
+        fresh: &Entity<TerminalView>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (was, now) = (old.entity_id(), fresh.entity_id());
+        for tab in &mut self.tabs {
+            if tab.root.replace_leaf(
+                &|e: &Entity<TerminalView>| e.entity_id() == was,
+                fresh.clone(),
+            ) {
+                if tab.focused == Some(was) {
+                    tab.focused = Some(now);
+                }
+                break;
+            }
+        }
+        if self
+            .focus_read
+            .as_ref()
+            .is_some_and(|p| p.entity_id() == was)
+        {
+            self.focus_read = Some(fresh.downgrade());
+        }
+        if old.focus_handle(cx).is_focused(window) {
+            window.focus(&fresh.focus_handle(cx), cx);
+        }
+    }
+
     /// Take a pane again, from scratch, because what this window is drawing has
     /// stopped matching what the host holds.
     ///
@@ -9058,15 +9169,7 @@ impl Workspace {
             }
         };
         fresh.update(cx, |view, cx| view.adopt_presentation(carried, cx));
-        let old_id = old.entity_id();
-        for tab in &mut self.tabs {
-            if tab.root.replace_leaf(
-                &|e: &Entity<TerminalView>| e.entity_id() == old_id,
-                fresh.clone(),
-            ) {
-                break;
-            }
-        }
+        self.swap_leaf(old, &fresh, window, cx);
         cx.notify();
     }
 
@@ -11035,15 +11138,16 @@ impl Workspace {
     /// `.cdx` via the context-delight plugin, over MCP. Sets [`Self::harvest_status`]
     /// with the result (or the reason it couldn't run) for the panel to show.
     ///
-    /// The whole thing is bounded by the plugin client's per-request deadline, so
-    /// a wedged plugin can never freeze the UI — it just reports a timeout.
+    /// The plugin runs off the window's thread. Its client waits up to ten seconds
+    /// for each reply, and a window frozen for that long is a window that looks
+    /// crashed; a wedged plugin ends as a timeout in the same line.
     fn harvest_agent(&mut self, session_id: String, cx: &mut Context<Self>) {
         let home = session::home_dir();
         let plugins = plugins::discover(&home);
         // The status is stored finished, in the language of the moment it was
         // set; a language switch shows the next result in the new one.
         let ui = self.lang.strings().ui;
-        let Some(cdx) = plugins.iter().find(|m| m.name == "context-delight") else {
+        let Some(cdx) = plugins.into_iter().find(|m| m.name == "context-delight") else {
             self.harvest_status = Some(ui.plg_cdx_missing.into());
             cx.notify();
             return;
@@ -11061,21 +11165,29 @@ impl Workspace {
             return;
         }
         let out = dir.join(format!("{session_id}.cdx"));
-        self.harvest_status = match plugins::harvest(cdx, &session_id, &out) {
-            Ok(msg) => Some(msg),
-            Err(e) => Some(lang::fill(
-                ui.plg_harvest_failed,
-                &[("error", &e.to_string())],
-            )),
-        };
+        self.harvest_status = Some(ui.use_collecting.into());
         cx.notify();
+        cx.spawn(async move |this, cx| {
+            let got = cx
+                .background_executor()
+                .spawn(async move { plugins::harvest(&cdx, &session_id, &out) })
+                .await;
+            let _ = this.update(cx, |ws, cx| {
+                ws.harvest_status = Some(got.unwrap_or_else(|e| {
+                    lang::fill(ui.plg_harvest_failed, &[("error", &e.to_string())])
+                }));
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     /// Fetch lean-ctx's token-savings rollup via the leanctx-savings plugin and
     /// open the </> overlay with it. `agent_id` focuses one agent (the per-agent
-    /// button); `None` is the whole-fleet total. Synchronous but bounded by the
-    /// plugin client's deadline — lean-ctx's `gain` returns in ~180ms — and the
-    /// numbers are precomputed, so this never tokenizes anything itself.
+    /// button); `None` is the whole-fleet total. The numbers are precomputed, so
+    /// this never tokenizes anything itself; the plugin still runs off the
+    /// window's thread, for [`Self::harvest_agent`]'s reason. The last reading
+    /// stays up until the new one is in, and of two asked for the later wins.
     fn fetch_savings(&mut self, agent_id: Option<String>, cx: &mut Context<Self>) {
         // Owns the face it fills, the way `open_usage` owns the other one.
         // Every caller used to set the tab itself, and the one that forgot is
@@ -11084,34 +11196,49 @@ impl Workspace {
         let home = session::home_dir();
         let plugins = plugins::discover(&home);
         let ui = self.lang.strings().ui;
-        let Some(lc) = plugins.iter().find(|m| m.name == "leanctx-savings") else {
+        self.savings_menu = true;
+        self.savings_asked += 1;
+        self.savings_reading = false;
+        let Some(lc) = plugins.into_iter().find(|m| m.name == "leanctx-savings") else {
             self.savings_status = Some(ui.plg_leanctx_missing.into());
             self.savings_view = None;
-            self.savings_menu = true;
             cx.notify();
             return;
         };
-        match plugins::savings(lc, agent_id.as_deref()) {
+        self.savings_reading = true;
+        cx.notify();
+        let asked = self.savings_asked;
+        cx.spawn(async move |this, cx| {
+            let got = cx
+                .background_executor()
+                .spawn(async move { plugins::savings(&lc, agent_id.as_deref()) })
+                .await;
+            let _ = this.update(cx, |ws, cx| {
+                if ws.savings_asked == asked {
+                    ws.take_savings(got);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// What the savings plugin answered, for the card to draw.
+    fn take_savings(&mut self, got: Result<String, String>) {
+        self.savings_reading = false;
+        let (view, status) = match got {
             Ok(text) => match SavingsView::from_json(&text) {
-                Some(v) => {
-                    self.savings_view = Some(v);
-                    self.savings_status = None;
-                }
-                None => {
-                    self.savings_view = None;
-                    self.savings_status = Some(text);
-                }
+                Some(v) => (Some(v), None),
+                None => (None, Some(text)),
             },
             Err(e) => {
-                self.savings_view = None;
-                self.savings_status = Some(lang::fill(
-                    ui.plg_savings_failed,
-                    &[("error", &e.to_string())],
-                ));
+                let ui = self.lang.strings().ui;
+                let why = lang::fill(ui.plg_savings_failed, &[("error", &e)]);
+                (None, Some(why))
             }
-        }
-        self.savings_menu = true;
-        cx.notify();
+        };
+        self.savings_view = view;
+        self.savings_status = status;
     }
 
     /// Open the </> card on its usage face: every AI coding subscription on this
@@ -13385,6 +13512,13 @@ impl Workspace {
                     .text_color(th.text.alpha(0.45))
                     .child(v.note.clone()),
             );
+        } else if self.savings_reading {
+            body = body.child(
+                div()
+                    .text_size(sk.text_px(10.5))
+                    .text_color(th.text.alpha(0.6))
+                    .child(ui.use_collecting),
+            );
         } else if let Some(err) = &self.savings_status {
             body = body.child(
                 div()
@@ -13540,8 +13674,7 @@ impl Workspace {
             window,
             cx,
         );
-        // Keep a handle so we can focus it AFTER it's mounted in the tree —
-        // make_pane's focus-at-creation doesn't stick before the split inserts it.
+        // Keep a handle so we can focus it AFTER it's mounted in the tree.
         let fresh = new_pane.clone();
         self.tabs[self.active]
             .root
@@ -13612,25 +13745,26 @@ impl Workspace {
                 // reason, so the click still being dispatched cannot take the
                 // focus back.
                 shown.update(cx, |v, cx| v.set_face(workbench::Face::Document, cx));
-                let focus = shown.clone();
-                cx.defer_in(window, move |_ws, window, cx| {
-                    window.focus(&focus.focus_handle(cx), cx);
-                    cx.notify();
-                });
+                // An agent's own document moves nobody's keyboard.
+                let focus = (ev.by != Asker::Mcp).then(|| shown.clone());
+                let done = if focus.is_some() {
+                    "focused"
+                } else {
+                    "shown in"
+                };
+                if let Some(focus) = focus {
+                    cx.defer_in(window, move |_ws, window, cx| {
+                        window.focus(&focus.focus_handle(cx), cx);
+                        cx.notify();
+                    });
+                }
                 answer(format!(
-                    "ok focused pane {} — it already shows this file",
+                    "ok {done} pane {} — it already shows this file",
                     pane_name(shown.read(cx).pane_id())
                 ));
             }
             Beside::Split => {
-                let made = self.split_with_document(
-                    tab,
-                    &from,
-                    ev.target.clone(),
-                    ev.carry.clone(),
-                    window,
-                    cx,
-                );
+                let made = self.split_with_document(tab, &from, ev, window, cx);
                 answer(format!(
                     "ok beside pane {} — opened in pane {}",
                     pane_name(from.read(cx).pane_id()),
@@ -13661,7 +13795,7 @@ impl Workspace {
     /// Open `target` in a new pane to the RIGHT of `from` — a side-by-side
     /// row with a vertical divider, for reading beside the prompt — and give
     /// focus back to `from`, so the next keystroke still lands where the
-    /// person was typing.
+    /// person was typing. When an agent asked, focus is not touched at all.
     ///
     /// `carry` is a floating square's view being promoted. The square comes
     /// down and its view moves into the new pane, re-seated; the file is not
@@ -13674,11 +13808,11 @@ impl Workspace {
         &mut self,
         tab: usize,
         from: &Entity<TerminalView>,
-        target: docopen::DocTarget,
-        carry: Option<Entity<docview::DocumentView>>,
+        ev: &pane::OpenDoc,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Entity<TerminalView> {
+        let (target, carry) = (ev.target.clone(), ev.carry.clone());
         let cwd = from.read(cx).runtime().cwd;
         let new_pane = self.make_pane_in_mode(
             session::PaneRestore {
@@ -13710,13 +13844,16 @@ impl Workspace {
             SplitDir::Row,
             new_pane.clone(),
         );
-        // Deferred, for `split`'s reason: making the pane focused it, and the
-        // click that asked is still being dispatched.
-        let from = from.clone();
-        cx.defer_in(window, move |_ws, window, cx| {
-            window.focus(&from.focus_handle(cx), cx);
-            cx.notify();
-        });
+        // Deferred, for `split`'s reason: the click that asked is still being
+        // dispatched. An agent asks from its own pane, and the person may be
+        // typing in another.
+        if ev.by != docopen::Asker::Mcp {
+            let from = from.clone();
+            cx.defer_in(window, move |_ws, window, cx| {
+                window.focus(&from.focus_handle(cx), cx);
+                cx.notify();
+            });
+        }
         self.save(cx);
         cx.notify();
         new_pane
@@ -14198,7 +14335,9 @@ impl Workspace {
     /// group). `None` clears a tab override / a group's text lead; a group's fill
     /// is never cleared (a group always has a colour).
     fn tab_set_pip(&mut self, pip: TabPip, hex: Option<String>, cx: &mut Context<Self>) {
-        let Some(i) = self.tab_menu else { return };
+        let Some(i) = self.tab_menu.and_then(|id| self.tab_at(id)) else {
+            return;
+        };
         let col = hex.as_deref().and_then(theme::parse_hex);
         match (self.tab_scope, pip) {
             (TabScope::ThisTab, TabPip::Fill) => {
@@ -14359,7 +14498,11 @@ impl Workspace {
                 self.projects.retain(|q| q.id != id);
                 p
             }
-            _ => None,
+            // Its project may be empty without it, and go in `prune_projects`.
+            _ => groups
+                .first()
+                .and_then(|g| self.project_at(g.project?))
+                .cloned(),
         };
 
         let (_, evicted) = self.trash.take(
@@ -14432,6 +14575,7 @@ impl Workspace {
                 self.ghosts.extend(g);
             }
         }
+        let (group, project) = self.branch_of_tab(i);
         let tab = self.tabs.remove(i);
 
         let (_, evicted) = self.trash.take(
@@ -14441,8 +14585,8 @@ impl Workspace {
             panes,
             Retired::Branch(Deleted {
                 tabs: vec![(i, tab)],
-                groups: vec![],
-                project: None,
+                groups: group.into_iter().collect(),
+                project,
                 held_active: was_active.then_some(0),
             }),
             Instant::now(),
@@ -14509,21 +14653,10 @@ impl Workspace {
         } = match h.payload {
             Retired::Branch(d) => d,
             // A pane knows where it goes and nothing above it does.
-            Retired::Pane(p) => return self.reopen_pane(p, window, cx),
+            Retired::Pane(p) => return self.reopen_pane(*p, window, cx),
         };
 
-        if let Some(p) = project {
-            if !self.projects.iter().any(|q| q.id == p.id) {
-                self.next_project_id = self.next_project_id.max(p.id + 1);
-                self.projects.push(p);
-            }
-        }
-        for g in groups {
-            if !self.groups.iter().any(|x| x.id == g.id) {
-                self.next_group_id = self.next_group_id.max(g.id + 1);
-                self.groups.push(g);
-            }
-        }
+        self.put_branch_back(groups, project);
 
         // Seat them at their old indices where those still exist, clamped, and
         // keep the run contiguous: each tab after the first goes immediately
@@ -14538,6 +14671,14 @@ impl Workspace {
             at += 1;
         }
 
+        let back: Vec<TabId> = landed.iter().filter_map(|&i| self.tab_id(i)).collect();
+        let mut panes = vec![];
+        for &i in &landed {
+            self.tabs[i].root.leaves(&mut panes);
+        }
+        let panes: Vec<_> = panes.into_iter().cloned().collect();
+        self.give_up_taken_keys(&back, &panes, cx);
+
         if let Some(k) = held_active.and_then(|k| landed.get(k).copied()) {
             self.activate_tab(k, window, cx);
         } else if let Some(&first) = landed.first() {
@@ -14547,6 +14688,64 @@ impl Workspace {
         self.save(cx);
         cx.notify();
         true
+    }
+
+    /// A letter belongs to one tab and a number to one pane. What came back from
+    /// being closed gives up any that was given to another in the meantime.
+    fn give_up_taken_keys(
+        &mut self,
+        tabs: &[TabId],
+        panes: &[Entity<TerminalView>],
+        cx: &mut Context<Self>,
+    ) {
+        let taken: Vec<char> = self
+            .tabs
+            .iter()
+            .filter(|t| !tabs.contains(&t.id))
+            .filter_map(|t| t.hotkey)
+            .collect();
+        for t in self.tabs.iter_mut().filter(|t| tabs.contains(&t.id)) {
+            t.hotkey.take_if(|c| taken.contains(c));
+        }
+        let taken: Vec<u8> = self
+            .all_leaves()
+            .iter()
+            .filter(|p| !panes.contains(p))
+            .filter_map(|p| p.read(cx).mark)
+            .collect();
+        for p in panes {
+            p.update(cx, |v, _| v.mark.take_if(|m| taken.contains(m)));
+        }
+    }
+
+    /// The group tab `i` is in and the project it hangs from, to be held with it.
+    fn branch_of_tab(&self, i: usize) -> (Option<TabGroup>, Option<Project>) {
+        let project = self.place_of(i).project;
+        (
+            self.group_of(i).cloned(),
+            project.and_then(|id| self.project_at(id)).cloned(),
+        )
+    }
+
+    /// Whatever of a held branch is no longer in the window, back in it. What is
+    /// still here is left as it is now.
+    fn put_branch_back(
+        &mut self,
+        groups: impl IntoIterator<Item = TabGroup>,
+        project: Option<Project>,
+    ) {
+        if let Some(p) = project {
+            if !self.projects.iter().any(|q| q.id == p.id) {
+                self.next_project_id = self.next_project_id.max(p.id + 1);
+                self.projects.push(p);
+            }
+        }
+        for g in groups {
+            if !self.groups.iter().any(|x| x.id == g.id) {
+                self.next_group_id = self.next_group_id.max(g.id + 1);
+                self.groups.push(g);
+            }
+        }
     }
 
     /// Let go of held tabs, which ends their shells.
@@ -14589,8 +14788,11 @@ impl Workspace {
             ratio,
             tab_at,
             ident,
+            group,
+            project,
         } = p;
 
+        let pane = leaf.clone();
         // 1 — the seat. The anchor is the sibling it shared a split with, so
         // finding it means the split can be rebuilt exactly as it was.
         let is_anchor = |n: &Node| anchor.matches(n);
@@ -14610,11 +14812,13 @@ impl Workspace {
         // 2 — the tab, by identity. Its shape has changed underneath the pane,
         // so it goes in as a fresh split against whatever is there now.
         if let Some(l) = leaf.take() {
-            let home = self
-                .tabs
-                .iter()
-                .position(|t| t.name == ident.name && t.group == ident.group)
-                .or_else(|| (tab_at < self.tabs.len()).then_some(tab_at));
+            // Failing the tab itself, one a person would call the same: another
+            // pane of that tab may have come back first, to a tab of its own.
+            let home = self.tab_at(ident.id).or_else(|| {
+                self.tabs.iter().position(|t| {
+                    t.name.is_some() && t.name == ident.name && t.group == ident.group
+                })
+            });
             match home {
                 Some(i) => {
                     let tab = &mut self.tabs[i];
@@ -14630,7 +14834,13 @@ impl Workspace {
                 }
                 // 3 — a tab of its own, wearing what the old tab was called.
                 None => {
+                    self.put_branch_back(group, project);
                     let i = tab_at.min(self.tabs.len());
+                    // Another tab all the same: the old one may be held too.
+                    let ident = TabIdentity {
+                        id: TabId::default(),
+                        ..ident
+                    };
                     self.tabs.insert(i, ident.onto(Tree::Leaf(l)));
                     at = Some((i, Landed::NewTab));
                 }
@@ -14638,6 +14848,8 @@ impl Workspace {
         }
 
         if let Some((i, landed)) = at {
+            let own = self.tab_id(i).filter(|_| landed == Landed::NewTab);
+            self.give_up_taken_keys(own.as_slice(), &[pane], cx);
             self.bay_says = Some((BaySays::Reopened(landed), Instant::now()));
             self.activate_tab(i, window, cx);
         }
@@ -14805,7 +15017,8 @@ impl Workspace {
     ) -> Vec<gpui::AnyElement> {
         let ui = self.lang.strings().ui;
         let pin = self.tab_hotkey_line(i);
-        let capturing = self.hotkey_capture == Some(i);
+        let id = self.tab_id(i);
+        let capturing = id.is_some() && self.hotkey_capture == id;
         let digits = self.tab_digits_on();
         let mut rows = vec![Self::bar_menu_rule(th, s).into_any_element()];
         match pin {
@@ -14847,7 +15060,7 @@ impl Workspace {
                     MouseButton::Left,
                     cx.listener(move |ws, _: &MouseDownEvent, _w, cx| {
                         cx.stop_propagation();
-                        ws.hotkey_capture = Some(i);
+                        ws.hotkey_capture = id;
                         ws.hotkey_refused = None;
                         cx.notify();
                     }),
@@ -14855,7 +15068,7 @@ impl Workspace {
                 .into_any_element(),
             ),
         }
-        if let Some((_, why)) = self.hotkey_refused.as_ref().filter(|(t, _)| *t == i) {
+        if let Some((_, why)) = self.hotkey_refused.as_ref().filter(|(t, _)| Some(*t) == id) {
             rows.push(
                 Self::bar_menu_row(sk, s, format!("\u{26a0} {why}"), MenuTone::Quiet)
                     .into_any_element(),
@@ -15291,7 +15504,8 @@ impl Workspace {
                     );
             }
 
-            BarMenu::Task(i) => {
+            BarMenu::Task(id) => {
+                let i = self.tab_at(id)?;
                 let panes = self.tab_pane_count(i);
                 let grouped = self.tabs.get(i).is_some_and(|t| t.group.is_some());
                 items = items
@@ -15459,7 +15673,7 @@ impl Workspace {
         if self.tab_pane_count(i) <= 1 {
             self.close_tab(i, window, cx);
         } else {
-            self.confirm_close = Some(i);
+            self.confirm_close = self.tab_id(i);
             cx.notify();
         }
     }
@@ -15728,20 +15942,29 @@ impl Workspace {
             .max();
         if let Some(last) = last {
             let slot = last + 1;
-            let (dest, _) = reorder_indices(i, slot, self.tabs.len(), self.active);
+            let id = self.tab_id(i);
             self.move_tab(i, slot, cx);
-            self.tab_menu = Some(dest);
+            self.tab_menu = id;
         } else {
             self.save(cx);
         }
         cx.notify();
     }
 
-    /// Remove tab `i` from its group and drop the group if it's now empty.
-    fn remove_from_group(&mut self, i: usize, cx: &mut Context<Self>) {
+    /// Take tab `i` out of its group and leave it in the group's project. A
+    /// grouped tab's project is its group's to say, so without this it would
+    /// leave both.
+    fn leave_group(&mut self, i: usize) {
+        let project = self.group_of(i).and_then(|g| g.project);
         if let Some(t) = self.tabs.get_mut(i) {
             t.group = None;
+            t.project = project.or(t.project);
         }
+    }
+
+    /// Remove tab `i` from its group and drop the group if it's now empty.
+    fn remove_from_group(&mut self, i: usize, cx: &mut Context<Self>) {
+        self.leave_group(i);
         self.prune_groups();
         self.tab_scope = TabScope::ThisTab;
         self.save(cx);
@@ -16411,16 +16634,18 @@ impl Workspace {
     /// the active one (the bar cursor's, say) without disturbing which tab
     /// is open. Same clamp: a grouped task can't be shoved past its group's
     /// edge, nor an ungrouped one pulled into a neighbour's.
+    ///
+    /// The neighbour is the next task of its own branch, which is what the strip
+    /// and the tree draw it among. The list may hold another branch's between
+    /// them, and trading places with one of those moves nothing anybody can see.
     fn nudge_tab_at(&mut self, task: usize, dir: i32, cx: &mut Context<Self>) -> Option<usize> {
-        let n = self.tabs.len();
-        let nb = match dir {
-            d if d < 0 && task > 0 => task - 1,
-            d if d > 0 && task + 1 < n => task + 1,
-            _ => return None,
-        };
-        if self.tabs[task].group != self.tabs[nb].group {
-            return None;
-        }
+        let place = self.place_of(task);
+        let sibling = |i: &usize| tree::same_branch(&self.place_of(*i), &place);
+        let nb = if dir < 0 {
+            (0..task).rev().find(sibling)
+        } else {
+            (task + 1..self.tabs.len()).find(sibling)
+        }?;
         self.tabs.swap(task, nb);
         if self.active == task {
             self.active = nb;
@@ -17589,12 +17814,11 @@ impl Workspace {
         }
         let pane_id = pane.entity_id();
         cx.spawn(async move |this, cx| {
-            // One background task end-to-end: resolve the transcript, build the
-            // body, post the notification, and WAIT on notify-send — it exits
-            // when the toast is clicked (printing `default`), dismissed, or
-            // expires. Blocking one pool thread for its 12s lifetime is the
-            // same trade the old zenity import made.
-            let clicked = cx
+            // Resolve the transcript, build the body and post the notification on
+            // the pool; wait for the click off it. notify-send exits when the
+            // toast is clicked (printing `default`), dismissed or expired, which
+            // on some desktops is never, and the pool has one thread a processor.
+            let asked = cx
                 .background_executor()
                 .spawn(async move {
                     let home = std::path::PathBuf::from(std::env::var("HOME").unwrap_or_default());
@@ -17604,20 +17828,18 @@ impl Workspace {
                         .as_deref()
                         .and_then(notify::recap_from_transcript)
                         .unwrap_or(fallback);
-                    let out = std::process::Command::new("notify-send")
-                        .args(notify::notify_args(&title, &body))
-                        .output();
-                    let clicked = matches!(
-                        out,
-                        Ok(ref o) if String::from_utf8_lossy(&o.stdout).contains("default")
-                    );
-                    if clicked {
-                        // compositor-side: raise + focus THIS TD window first
-                        crate::ctl::focus_this_window();
-                    }
-                    clicked
+                    let args = notify::notify_args(&title, &body, notify::Click::Jumps);
+                    notify::WAITING.ask(std::process::Command::new("notify-send").args(args))
                 })
                 .await;
+            let Some(asked) = asked else { return };
+            let clicked = asked.await.unwrap_or(false);
+            if clicked {
+                // our own window, by our own pid — works from any workspace
+                cx.background_executor()
+                    .spawn(async { crate::ctl::focus_this_window() })
+                    .await;
+            }
             if clicked {
                 let _ = this.update(cx, |ws, cx| {
                     ws.pending_jump = Some(pane_id);
@@ -17937,6 +18159,7 @@ impl Workspace {
             projects,
             order: Vec::new(),
             selected: 0,
+            scroll: gpui::ScrollHandle::new(),
             harness,
             model_id: pref.model.clone().filter(|id| id != "configured"),
             effort: pref.effort.clone(),
@@ -18177,6 +18400,7 @@ impl Workspace {
             loc: EditBuffer::seeded(""),
             field: LogoField::Name,
             selected: 0,
+            scroll: gpui::ScrollHandle::new(),
             order,
             candidates,
             scanning: true,
@@ -18242,7 +18466,7 @@ impl Workspace {
         // a global search sweeps many deep-scrollback panes at once.
         const CAP: usize = 2500;
         let mut hits: Vec<FindHit> = Vec::new();
-        for (ti, tab) in self.tabs.iter().enumerate() {
+        for tab in &self.tabs {
             let mut leaves = vec![];
             tab.root.leaves(&mut leaves);
             for leaf in leaves {
@@ -18271,7 +18495,6 @@ impl Workspace {
                             hits.push(FindHit {
                                 pane: leaf.downgrade(),
                                 pane_id: id,
-                                tab: ti,
                                 mode: mode.clone(),
                                 is_agent,
                                 title: title.clone(),
@@ -18290,7 +18513,6 @@ impl Workspace {
                         hits.push(FindHit {
                             pane: leaf.downgrade(),
                             pane_id: id,
-                            tab: ti,
                             mode,
                             is_agent,
                             title,
@@ -18323,15 +18545,17 @@ impl Workspace {
             cx.notify();
             return;
         };
-        let (tab, line, pane_id) = (hit.tab, hit.line, hit.pane_id);
-        let columns = hit.columns;
+        let (line, columns, pane_id) = (hit.line, hit.columns, hit.pane_id);
         if let Some(p) = hit.pane.upgrade() {
             p.update(cx, |v, cx| v.scroll_to_line(line, Some(columns), cx));
         }
-        if let Some(t) = self.tabs.get_mut(tab) {
-            t.focused = Some(pane_id);
+        match self.tab_with_leaf(pane_id) {
+            Some(tab) => {
+                self.tabs[tab].focused = Some(pane_id);
+                self.activate_tab(tab, window, cx);
+            }
+            None => self.focus_active(window, cx),
         }
-        self.activate_tab(tab, window, cx);
         cx.notify();
     }
 
@@ -18744,7 +18968,7 @@ impl Workspace {
                             &[&proj, &grp],
                             &format!("{} · {}", count(leaves.len(), Noun::Pane), age(tab_touch)),
                         ),
-                        target: Target::Tab(index),
+                        target: Target::Tab(tab.id.0),
                     });
                     for leaf in leaves {
                         let pane_age = age(touch(leaf));
@@ -18808,8 +19032,11 @@ impl Workspace {
         let branch = match target {
             Some(lookup::Target::Project(id)) => Some(BarBranch::Project(id)),
             Some(lookup::Target::Group(id)) => Some(BarBranch::Initiative(id)),
-            Some(lookup::Target::Tab(i)) if i < self.tabs.len() => {
-                self.activate_tab(i, window, cx);
+            Some(lookup::Target::Tab(id)) => {
+                match self.tab_at(TabId(id)) {
+                    Some(tab) => self.activate_tab(tab, window, cx),
+                    None => self.focus_active(window, cx),
+                }
                 None
             }
             Some(lookup::Target::Pane(id)) => {
@@ -18987,7 +19214,7 @@ impl Workspace {
                 _ => None,
             };
             let here = match e.target {
-                Target::Tab(t) => t == self.active,
+                Target::Tab(id) => self.tab_id(self.active) == Some(TabId(id)),
                 Target::Pane(id) => here_pane == Some(id),
                 _ => false,
             };
@@ -19930,20 +20157,7 @@ impl Workspace {
     fn change_skill(&mut self, which: usize, remove: bool, cx: &mut Context<Self>) {
         let result = (|| -> Result<skills::Prefs, String> {
             let mut prefs = skills::load()?;
-            match which {
-                0 => prefs.active = Some(!prefs.active()),
-                1 => prefs.briefing = Some(!prefs.briefing()),
-                2 => prefs.factory = Some(!prefs.factory()),
-                n => {
-                    if remove {
-                        if n - 3 < prefs.sources.len() {
-                            prefs.sources.remove(n - 3);
-                        }
-                    } else if let Some(source) = prefs.sources.get_mut(n - 3) {
-                        source.enabled = Some(source.enabled == Some(false));
-                    }
-                }
-            }
+            prefs.press(&self.skills_prefs, which, remove);
             skills::save(&prefs)?;
             Ok(prefs)
         })();
@@ -20916,7 +21130,9 @@ impl Workspace {
                 .map(|p| format!("~/{}", p.display()))
                 .unwrap_or_else(|_| project.path.display().to_string());
             div()
+                .debug_selector(move || format!("launcher-project-{i}"))
                 .h(px(ROW_H))
+                .flex_none()
                 .px_2()
                 .flex()
                 .flex_row()
@@ -21221,11 +21437,14 @@ impl Workspace {
             // scroll's worth hidden rather than as no list at all.
             .child(
                 div()
+                    .id("agent-launcher-projects")
+                    .debug_selector(|| "launcher-projects".into())
+                    .track_scroll(&lp.scroll)
                     .flex()
                     .flex_col()
                     .flex_shrink(1.)
                     .min_h(px(ROW_H))
-                    .overflow_hidden()
+                    .overflow_y_scroll()
                     .children(rows),
             )
             .when(lp.order.is_empty(), |d| {
@@ -21332,11 +21551,10 @@ impl Workspace {
         let gated =
             !loc_set && name_q.trim().chars().count() > 0 && name_q.trim().chars().count() < 3;
         // Cap rendered rows so a 4000-file scan never builds a giant element tree.
-        const MAX_ROWS: usize = 200;
         const ROW_H: f32 = 36.;
         let panel_w = 460.;
         let total = lp.candidates.len();
-        let shown_n = order.len().clamp(1, MAX_ROWS);
+        let shown_n = order.len().clamp(1, LOGO_ROWS);
         let panel_h = (124. + shown_n as f32 * ROW_H + 28.).min(wh - 32.);
         let left = (ww * 0.5 - panel_w * 0.5).clamp(8., (ww - panel_w - 8.).max(8.));
         let top = (wh * 0.22).clamp(8., (wh - panel_h - 8.).max(8.));
@@ -21520,11 +21738,28 @@ impl Workspace {
                     }),
             );
 
-        let mut list = div().flex().flex_col().gap_0p5().px_1();
-        if has_logo {
+        // The rows are the scrolled element's own children, so the picker can
+        // scroll to one. The first child is always there and may be empty: which
+        // child a row is must not depend on whether there is a logo to remove.
+        let mut list = div()
+            .id("logo-list-scroll")
+            .debug_selector(|| "logo-list".into())
+            .track_scroll(&lp.scroll)
+            .flex_1()
+            .min_h(px(0.))
+            .overflow_y_scroll()
+            .pb_1()
+            .flex()
+            .flex_col()
+            .gap_0p5()
+            .px_1();
+        if !has_logo {
+            list = list.child(div().flex_none());
+        } else {
             list = list.child(
                 div()
                     .id("logo-remove")
+                    .flex_none()
                     .flex()
                     .flex_row()
                     .items_center()
@@ -21557,7 +21792,7 @@ impl Workspace {
                     ),
             );
         }
-        for (vis, &ci) in order.iter().take(MAX_ROWS).enumerate() {
+        for (vis, &ci) in order.iter().take(LOGO_ROWS).enumerate() {
             let Some(c) = lp.candidates.get(ci) else {
                 continue;
             };
@@ -21565,6 +21800,8 @@ impl Workspace {
             let path = c.path.clone();
             let row = div()
                 .id(("logo-row", vis))
+                .debug_selector(move || format!("logo-row-{vis}"))
+                .flex_none()
                 .flex()
                 .flex_row()
                 .items_center()
@@ -21661,15 +21898,7 @@ impl Workspace {
             }])
             .map(|d| sk.chrome(sk.popup(sk.finish(d))))
             .child(header)
-            .child(
-                div()
-                    .id("logo-list-scroll")
-                    .flex_1()
-                    .min_h(px(0.))
-                    .overflow_y_scroll()
-                    .pb_1()
-                    .child(list),
-            )
+            .child(list)
             .child(
                 div()
                     .px_2()
@@ -23045,7 +23274,10 @@ impl Workspace {
 
     /// Whether a menu for tab `i` is open to take the letter it is waiting for.
     fn tab_menu_open_for(&self, i: usize) -> bool {
-        self.tab_menu == Some(i) || matches!(self.bar_menu, Some((BarMenu::Task(t), _)) if t == i)
+        self.tab_id(i).is_some_and(|id| {
+            self.tab_menu == Some(id)
+                || matches!(self.bar_menu, Some((BarMenu::Task(t), _)) if t == id)
+        })
     }
 
     /// Pin tab `i` to `alt+shift+<c>`, or say why not. A letter Terminal
@@ -23083,13 +23315,14 @@ impl Workspace {
     /// The tab menu is waiting for a letter: take the next key, whatever has
     /// the focus, so the letter never reaches a terminal. Escape gives up.
     fn hotkey_capture_key(&mut self, ks: &gpui::Keystroke, cx: &mut Context<Self>) -> bool {
-        let Some(i) = self.hotkey_capture else {
+        let Some(id) = self.hotkey_capture else {
             return false;
         };
-        if !self.tab_menu_open_for(i) {
+        let open = self.tab_at(id).filter(|i| self.tab_menu_open_for(*i));
+        let Some(i) = open else {
             self.hotkey_capture = None;
             return false;
-        }
+        };
         let key = ks.key.as_str();
         if key == "escape" {
             self.hotkey_capture = None;
@@ -23108,7 +23341,7 @@ impl Workspace {
                 self.save(cx);
                 None
             }
-            Err(why) => Some((i, why)),
+            Err(why) => Some((id, why)),
         };
         cx.notify();
         true
@@ -23231,6 +23464,52 @@ impl Workspace {
         leaves.iter().filter(|p| p.read(cx).note_pinned()).count()
     }
 
+    fn tab_id(&self, i: usize) -> Option<TabId> {
+        self.tabs.get(i).map(|t| t.id)
+    }
+
+    /// Where that tab is now, if it is still in the window.
+    fn tab_at(&self, id: TabId) -> Option<usize> {
+        self.tabs.iter().position(|t| t.id == id)
+    }
+
+    /// The name being typed for tab `i`, while it is.
+    fn tab_rename(&self, i: usize) -> Option<&EditBuffer> {
+        let (id, typed) = self.renaming.as_ref()?;
+        (self.tab_at(*id) == Some(i)).then_some(typed)
+    }
+
+    /// Close whatever is open about a tab that has gone, so nothing keeps the
+    /// keyboard for a tab nobody can see.
+    fn forget_gone_tabs(&mut self) {
+        let here: Vec<TabId> = self.tabs.iter().map(|t| t.id).collect();
+        let gone = |id: &TabId| !here.contains(id);
+        self.renaming.take_if(|(id, _)| gone(id));
+        self.confirm_close.take_if(|id| gone(id));
+        self.tab_menu.take_if(|id| gone(id));
+        self.hotkey_capture.take_if(|id| gone(id));
+        self.hotkey_refused.take_if(|(id, _)| gone(id));
+        self.bar_menu
+            .take_if(|(menu, _)| matches!(menu, BarMenu::Task(id) if gone(id)));
+        // A group's menu acts through one of its tabs, and any of them will do.
+        if let Some(gid) = self.group_menu.filter(|_| self.tab_menu.is_none()) {
+            self.tab_menu = self
+                .tabs
+                .iter()
+                .find(|t| t.group == Some(gid))
+                .map(|t| t.id);
+            self.group_menu = self.group_menu.filter(|_| self.tab_menu.is_some());
+        }
+    }
+
+    /// Tabs were added or taken away behind the person: a tab being carried or
+    /// dragged is held by its number, which may be another tab's now. Put down.
+    pub(crate) fn drop_carried_tabs(&mut self) {
+        self.bar_carry = None;
+        self.take_tab_drag();
+        self.take_bar_drag();
+    }
+
     /// How many panes a tab holds — drives the "close more than one?" gate.
     fn tab_pane_count(&self, i: usize) -> usize {
         self.tabs
@@ -23250,7 +23529,7 @@ impl Workspace {
             return;
         }
         if self.tab_pane_count(i) > 1 {
-            self.confirm_close = Some(i);
+            self.confirm_close = self.tab_id(i);
             cx.notify();
         } else {
             self.close_tab(i, window, cx);
@@ -23261,8 +23540,20 @@ impl Workspace {
     /// single-pane tab. Closing a tab ends live shells, so it's never silent.
     fn confirm_close_active_tab(&mut self, cx: &mut Context<Self>) {
         if self.active < self.tabs.len() {
-            self.confirm_close = Some(self.active);
+            self.confirm_close = self.tab_id(self.active);
             cx.notify();
+        }
+    }
+
+    /// The close question was answered yes: close the tab it was about, whatever
+    /// its number is by now. If that tab has gone, nothing closes in its place.
+    fn close_asked_tab(&mut self, asked: TabId, window: &mut Window, cx: &mut Context<Self>) {
+        match self.tab_at(asked) {
+            Some(i) => self.close_tab(i, window, cx),
+            None => {
+                self.confirm_close = None;
+                cx.notify();
+            }
         }
     }
 
@@ -23406,11 +23697,11 @@ impl Workspace {
     /// "click off saves" behaviour. Returns true if a rename was open. An empty
     /// name clears back to the auto-numbered label, matching the Enter path.
     fn commit_rename(&mut self, cx: &mut Context<Self>) -> bool {
-        let Some((tab_i, eb)) = self.renaming.take() else {
+        let Some((id, eb)) = self.renaming.take() else {
             return false;
         };
         let name = eb.text();
-        if let Some(tab) = self.tabs.get_mut(tab_i) {
+        if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) {
             tab.name = (!name.trim().is_empty()).then(|| name.trim().to_string());
         }
         self.save(cx);
@@ -23422,10 +23713,11 @@ impl Workspace {
     /// from a double-click. One door, so the seeding can never drift apart.
     fn start_tab_rename(&mut self, i: usize, window: &mut Window, cx: &mut Context<Self>) {
         let Some(tab) = self.tabs.get(i) else { return };
+        let id = tab.id;
         let seed = tab.name.clone().unwrap_or_default();
         self.commit_all_renames(cx);
         self.tab_menu = None;
-        self.renaming = Some((i, EditBuffer::seeded(&seed)));
+        self.renaming = Some((id, EditBuffer::seeded(&seed)));
         window.focus(&self.focus_handle, cx);
         cx.notify();
     }
@@ -23489,7 +23781,7 @@ impl Workspace {
         // The attention queue draws over everything and is the cheapest thing to
         // dismiss, so it goes first: Esc with the queue open should fold the
         // queue, never the wall underneath it.
-        if self.rail_open {
+        if self.rail_has_keys() {
             self.rail_close();
             return true;
         }
@@ -23548,6 +23840,11 @@ impl Workspace {
             return true;
         }
         // Standalone modals (only one is ever open at a time; order is moot).
+        // A group's menu holds a tab to act through, and they close as one.
+        if self.group_menu.take().is_some() {
+            self.tab_menu = None;
+            return true;
+        }
         if self.confirm_close.take().is_some()
             || self.confirm_delete.take().is_some()
             || self.bar_menu.take().is_some()
@@ -23559,7 +23856,6 @@ impl Workspace {
             || self.theme_menu.take().is_some()
             || self.osd_menu.take().is_some()
             || self.tab_menu.take().is_some()
-            || self.group_menu.take().is_some()
         {
             return true;
         }
@@ -23658,7 +23954,7 @@ impl Workspace {
                     cx.notify();
                     return true;
                 }
-                "down" | "tab" => {
+                "down" | "tab" if ks.key == "down" || !m.shift => {
                     let n = Self::filtered_langs(&lp.query.text()).len();
                     if n > 0 {
                         lp.selected = (lp.selected + 1).min(n - 1);
@@ -23667,7 +23963,7 @@ impl Workspace {
                     cx.notify();
                     return true;
                 }
-                "up" => {
+                "up" | "tab" => {
                     lp.selected = lp.selected.saturating_sub(1);
                     self.lang_picker = Some(lp);
                     cx.notify();
@@ -23943,15 +24239,13 @@ impl Workspace {
                     return;
                 }
                 "down" => {
-                    if !lp.order.is_empty() {
-                        lp.selected = (lp.selected + 1).min(lp.order.len() - 1);
-                    }
+                    lp.select(lp.selected + 1);
                     self.agent_launcher = Some(lp);
                     cx.notify();
                     return;
                 }
                 "up" => {
-                    lp.selected = lp.selected.saturating_sub(1);
+                    lp.select(lp.selected.saturating_sub(1));
                     self.agent_launcher = Some(lp);
                     cx.notify();
                     return;
@@ -24018,7 +24312,7 @@ impl Workspace {
                         .apply(ks.key.as_str(), m, ks.key_char.as_deref(), 64);
                     if lp.query.text() != before {
                         lp.recompute();
-                        lp.selected = 0;
+                        lp.select(0);
                     }
                     self.agent_launcher = Some(lp);
                     cx.notify();
@@ -24066,16 +24360,13 @@ impl Workspace {
                     return;
                 }
                 "down" => {
-                    let n = lp.order.len();
-                    if n > 0 {
-                        lp.selected = (lp.selected + 1).min(n - 1);
-                    }
+                    lp.select(lp.selected + 1);
                     self.logo_picker = Some(lp);
                     cx.notify();
                     return;
                 }
                 "up" => {
-                    lp.selected = lp.selected.saturating_sub(1);
+                    lp.select(lp.selected.saturating_sub(1));
                     self.logo_picker = Some(lp);
                     cx.notify();
                     return;
@@ -24089,7 +24380,7 @@ impl Workspace {
                     eb.apply(ks.key.as_str(), m, ks.key_char.as_deref(), 64);
                     if eb.text() != before {
                         lp.recompute();
-                        lp.selected = 0;
+                        lp.select(0);
                     }
                     self.logo_picker = Some(lp);
                     cx.notify();
@@ -24158,7 +24449,7 @@ impl Workspace {
                     self.jump_to_find(window, cx);
                     return;
                 }
-                "down" | "tab" => {
+                "down" | "tab" if ks.key == "down" || !m.shift => {
                     if !find.results.is_empty() {
                         find.selected = (find.selected + 1).min(find.results.len() - 1);
                     }
@@ -24166,7 +24457,7 @@ impl Workspace {
                     cx.notify();
                     return;
                 }
-                "up" => {
+                "up" | "tab" => {
                     find.selected = find.selected.saturating_sub(1);
                     self.find = Some(find);
                     cx.notify();
@@ -24218,13 +24509,13 @@ impl Workspace {
         }
         // The close-tab confirmation owns the keyboard while up: Esc cancels,
         // Enter confirms (so the serious dialog is fully keyboard-drivable).
-        if let Some(i) = self.confirm_close {
+        if let Some(asked) = self.confirm_close {
             match ks.key.as_str() {
                 "escape" => {
                     self.confirm_close = None;
                     cx.notify();
                 }
-                "enter" => self.close_tab(i, window, cx),
+                "enter" => self.close_asked_tab(asked, window, cx),
                 _ => {}
             }
             return;
@@ -24249,11 +24540,11 @@ impl Workspace {
             return;
         }
         // the inline rename box owns the keyboard while open
-        if let Some((tab_i, mut eb)) = self.renaming.take() {
+        if let Some((id, mut eb)) = self.renaming.take() {
             match ks.key.as_str() {
                 "enter" => {
                     let name = eb.text();
-                    if let Some(tab) = self.tabs.get_mut(tab_i) {
+                    if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) {
                         tab.name = (!name.trim().is_empty()).then(|| name.trim().to_string());
                     }
                     self.save(cx);
@@ -24262,7 +24553,7 @@ impl Workspace {
                 "escape" => self.focus_active(window, cx),
                 _ => {
                     eb.apply(ks.key.as_str(), m, ks.key_char.as_deref(), 18);
-                    self.renaming = Some((tab_i, eb));
+                    self.renaming = Some((id, eb));
                 }
             }
             cx.notify();
@@ -24493,15 +24784,6 @@ impl Workspace {
                 }
                 _ => {}
             }
-            let Some(tab) = self.tabs.get(self.active) else {
-                return;
-            };
-            let mut leaves = vec![];
-            tab.root.leaves(&mut leaves);
-            let cur = leaves
-                .iter()
-                .position(|p| p.focus_handle(cx).is_focused(window))
-                .unwrap_or(0);
             // Alt+W closes the FOCUSED PANE — the rung that was missing from
             // the middle of the close ladder. Ctrl+Shift+W closes the whole
             // tab and Super+W closes the tile in Omarchy, but the one unit
@@ -24509,15 +24791,15 @@ impl Workspace {
             // header ×. Same path as that ×: one shell ends, the split collapses
             // onto its sibling, and the last pane of the last tab quits.
             if ks.key.as_str() == "w" {
-                if let Some(id) = leaves.get(cur).map(|p| p.entity_id()) {
-                    self.close_pane(id, window, cx);
+                if let Some(p) = self.focused_leaf(window, cx) {
+                    self.close_pane(p.entity_id(), window, cx);
                 }
                 return;
             }
             // Alt+R opens the FOCUS reader on the focused pane — it replaces the
             // 👓 header glyph, which is retired (see SHOW_FOCUS_GLYPH in pane.rs).
             if ks.key.as_str() == "r" {
-                if let Some(p) = leaves.get(cur).map(|p| (*p).clone()) {
+                if let Some(p) = self.focused_leaf(window, cx) {
                     self.open_focus_read(p, window, cx);
                 }
                 return;
@@ -24788,7 +25070,9 @@ impl Workspace {
             self.take_focus_zoom_drag();
             self.take_card_scale_drag();
             self.take_focus_sel_drag();
-            self.take_drag_split();
+            if self.take_drag_split().is_some() {
+                self.save(cx);
+            }
             cx.notify();
             return;
         }
@@ -24882,7 +25166,10 @@ impl Workspace {
             }
         }
         // tab-config wheel pip drag: hue + saturation follow the cursor, keep `l`
-        if let (Some(pip), Some(i)) = (self.tab_wheel_drag().copied(), self.tab_menu) {
+        if let (Some(pip), Some(i)) = (
+            self.tab_wheel_drag().copied(),
+            self.tab_menu.and_then(|id| self.tab_at(id)),
+        ) {
             if ev.pressed_button == Some(MouseButton::Left) {
                 let b = *self.tab_wheel_bounds.lock().unwrap();
                 if let Some(b) = b {
@@ -24895,7 +25182,7 @@ impl Workspace {
         }
         // tab-config lightness drag for the active pip
         if self.tab_light_drag() && ev.pressed_button == Some(MouseButton::Left) {
-            if let Some(i) = self.tab_menu {
+            if let Some(i) = self.tab_menu.and_then(|id| self.tab_at(id)) {
                 let b = *self.tab_light_bounds.lock().unwrap();
                 if let Some(b) = b {
                     let frac = ((f32::from(ev.position.x) - f32::from(b.origin.x))
@@ -25188,6 +25475,7 @@ impl Workspace {
             }
         }
         let pred = |e: &Entity<TerminalView>| e.entity_id() == id;
+        let (group, project) = self.branch_of_tab(from);
         let tab = self.tabs.remove(from);
         // The tab survives this; only one of its panes is leaving. It goes back
         // as the same task — same name, same colours, same branch.
@@ -25211,7 +25499,7 @@ impl Workspace {
                 label,
                 0,
                 1,
-                Retired::Pane(HeldPane {
+                Retired::Pane(Box::new(HeldPane {
                     leaf,
                     anchor,
                     side,
@@ -25219,7 +25507,9 @@ impl Workspace {
                     ratio,
                     tab_at: from,
                     ident: was,
-                }),
+                    group,
+                    project,
+                })),
                 Instant::now(),
             );
             self.end_held(evicted, cx);
@@ -25521,6 +25811,10 @@ impl Workspace {
         });
 
         self.active = landed.min(self.tabs.len().saturating_sub(1));
+        // The pane may have been the last of its group, and may have been let go
+        // on a branch that is folded shut.
+        self.prune_groups();
+        self.reveal_active_branch();
         window.focus(&pane.focus_handle(cx), cx);
         self.save(cx);
         cx.notify();
@@ -25562,10 +25856,8 @@ impl Workspace {
         // the host on the frames where a pane has actually stopped.
         self.explain_endings(cx);
         // drop a menu whose pane is gone
-        if let Some(MenuScope::Pane(p)) = &self.theme_menu {
-            if p.read(cx).exited {
-                self.theme_menu = None;
-            }
+        for menu in [&mut self.theme_menu, &mut self.osd_menu] {
+            menu.take_if(|m| matches!(m, MenuScope::Pane(p) if p.read(cx).exited));
         }
         let had = self.pane_count();
         // Read before anything goes: the pane holding the keyboard, and which
@@ -25589,6 +25881,7 @@ impl Workspace {
                     // must carry every part of its identity across, this
                     // included: a task that loses a pane has not stopped being
                     // the thing the person promoted this morning.
+                    id: t.id,
                     level: t.level,
                     hotkey: t.hotkey,
                     side: t.side,
@@ -25613,6 +25906,9 @@ impl Workspace {
             // when an agent ended it: the tab on screen stays the tab on screen,
             // wherever it now sits in the list.
             self.active = tree::active_after_removal(self.active, &emptied, self.tabs.len());
+            if !emptied.is_empty() {
+                self.drop_carried_tabs();
+            }
             // And the keyboard moves only off a pane that is gone. Where nothing
             // in a pane held it, a rename or a search did, and that is still
             // being typed into; `plan_focus` covers the rest of this frame.
@@ -25627,6 +25923,7 @@ impl Workspace {
             // mass die-off is also caught by the richness guard in `save`.
             self.degraded.set(true);
         }
+        self.forget_gone_tabs();
     }
 
     /// The *effective* choice for a scope: a pane resolves each group to its own
@@ -26820,7 +27117,7 @@ impl Workspace {
     /// Open the tab config pane for tab `i`, anchored at `at`. Defaults the wheel
     /// scope to THIS tab and the active pip to Fill.
     fn open_tab_menu(&mut self, i: usize, at: Point<Pixels>, cx: &mut Context<Self>) {
-        self.tab_menu = Some(i);
+        self.tab_menu = self.tab_id(i);
         self.tab_menu_at = Some(at);
         self.group_menu = None;
         self.take_tab_drag();
@@ -26837,7 +27134,11 @@ impl Workspace {
     fn open_group_menu(&mut self, gid: u32, at: Point<Pixels>, cx: &mut Context<Self>) {
         self.group_menu = Some(gid);
         self.group_menu_at = Some(at);
-        self.tab_menu = self.tabs.iter().position(|t| t.group == Some(gid));
+        self.tab_menu = self
+            .tabs
+            .iter()
+            .find(|t| t.group == Some(gid))
+            .map(|t| t.id);
         self.tab_scope = TabScope::Group;
         self.tab_pip = TabPip::Fill;
         self.take_tab_drag();
@@ -26847,9 +27148,9 @@ impl Workspace {
     /// Disband a group: clear every member's membership, prune the now-empty
     /// group, and close the menu.
     fn ungroup(&mut self, gid: u32, cx: &mut Context<Self>) {
-        for t in self.tabs.iter_mut() {
-            if t.group == Some(gid) {
-                t.group = None;
+        for i in 0..self.tabs.len() {
+            if self.tabs[i].group == Some(gid) {
+                self.leave_group(i);
             }
         }
         self.prune_groups();
@@ -27760,7 +28061,7 @@ impl Workspace {
 
         // the strip's own rename editor owns this row while it is renaming, so
         // one gesture renames a task wherever it is grabbed from
-        if let Some((_, eb)) = self.renaming.as_ref().filter(|(ri, _)| *ri == i) {
+        if let Some(eb) = self.tab_rename(i) {
             return div()
                 .pl(step * (depth as f32)
                     + px(4. * s)
@@ -27968,7 +28269,9 @@ impl Workspace {
                 // gesture in both geometries — it is double-click now, on the
                 // row and on the tab button alike.
                 cx.stop_propagation();
-                ws.open_bar_menu(BarMenu::Task(i), ev.position, cx);
+                if let Some(id) = ws.tab_id(i) {
+                    ws.open_bar_menu(BarMenu::Task(id), ev.position, cx);
+                }
             }),
         )
         .on_mouse_down(
@@ -29532,14 +29835,99 @@ impl Workspace {
     /// releases the order back to the live projection. There were four places
     /// that flipped the flag before this existed, and the hit test is about to
     /// add a fifth.
+    ///
+    /// A docked queue stays on screen after the keyboard has gone back to a
+    /// terminal. Its key then gives the keyboard back to it, in the order of
+    /// now, and a second press shuts it.
     fn rail_toggle(&mut self, cx: &mut Context<Self>) {
-        if self.rail_open {
+        if self.rail_has_keys() {
             self.rail_close();
-        } else {
-            let (items, _) = self.rail_rows(cx);
-            self.rail_order = attention::order_of(&items);
-            self.rail_cursor = 0;
+            return;
+        }
+        let (items, _) = self.rail_rows(cx);
+        self.rail_order = attention::order_of(&items);
+        let (rows, _) = self.rail_waiting(cx);
+        self.rail_point(0, &rows);
+        self.rail_keys = true;
+        self.rail_over = None;
+        if !self.rail_open {
             self.rail_open = true;
+        }
+    }
+
+    /// Does a plain key belong to the queue? While it floats over the panes,
+    /// always. Docked beside them it is part of the window, and what is typed
+    /// at the terminal next to it is that terminal's: it used to take every
+    /// `y`, `n`, `o`, `b`, `p`, digit and Enter, and a `y` typed at a shell
+    /// said yes to an agent's ask.
+    fn rail_has_keys(&self) -> bool {
+        self.rail_open && (self.rail_keys || !self.rail_docked())
+    }
+
+    /// A docked queue gives the keyboard back and stays where it is.
+    fn rail_rest(&mut self) {
+        self.rail_mark_seen();
+        self.rail_keys = false;
+        self.rail_over = None;
+    }
+
+    /// The person has been sent somewhere from the queue. A floating one is in
+    /// the way and shuts; a docked one is what they are working through.
+    fn rail_leave(&mut self) {
+        if self.rail_docked() {
+            self.rail_rest();
+        } else {
+            self.rail_close();
+        }
+    }
+
+    /// What makes a row itself: see [`RailRow`].
+    fn rail_row_of(it: &attention::AttentionItem) -> RailRow {
+        (it.pane, it.ask.as_ref().and(it.observed_at))
+    }
+
+    /// Where the cursor's row is drawn among `rows`: with its pane, or where
+    /// it last was when that pane has left the queue.
+    fn rail_row(&self, rows: &[attention::AttentionItem]) -> usize {
+        self.rail_at
+            .and_then(|(pane, _)| rows.iter().position(|it| it.pane == pane))
+            .unwrap_or_else(|| self.rail_cursor.min(rows.len().saturating_sub(1)))
+    }
+
+    /// A person put the cursor on row `at`.
+    fn rail_point(&mut self, at: usize, rows: &[attention::AttentionItem]) {
+        self.rail_cursor = at;
+        self.rail_at = rows.get(at).map(Self::rail_row_of);
+        self.rail_slid = None;
+    }
+
+    /// A person clicked row `at`, as it is drawn.
+    fn rail_point_at(&mut self, at: usize, cx: &App) {
+        let (rows, _) = self.rail_waiting(cx);
+        self.rail_point(at, &rows);
+    }
+
+    /// Once a frame while the queue is open: keep the cursor on its row, note
+    /// when it had to move to another, and take the keyboard off a docked
+    /// queue when the person has gone to another pane.
+    fn rail_settle(&mut self, window: &Window, cx: &mut Context<Self>) {
+        if !self.rail_open {
+            return;
+        }
+        if self.rail_docked() && self.rail_keys {
+            let here = self.focused_leaf(window, cx).map(|p| p.entity_id());
+            if self.rail_over.is_some() && self.rail_over != here {
+                self.rail_rest();
+            } else {
+                self.rail_over = here;
+            }
+        }
+        let (rows, _) = self.rail_waiting(cx);
+        self.rail_cursor = self.rail_row(&rows);
+        let now = rows.get(self.rail_cursor).map(Self::rail_row_of);
+        if now != self.rail_at {
+            self.rail_at = now;
+            self.rail_slid = Some(Instant::now());
         }
     }
 
@@ -29560,6 +29948,17 @@ impl Workspace {
         if !self.rail_open {
             return;
         }
+        self.rail_mark_seen();
+        self.rail_order.clear();
+        self.rail_at = None;
+        self.rail_slid = None;
+        self.rail_keys = false;
+        self.rail_over = None;
+        self.rail_open = false;
+    }
+
+    /// Everything the painter last drew has been looked at.
+    fn rail_mark_seen(&mut self) {
         let shown = self
             .rail_shown
             .lock()
@@ -29567,8 +29966,6 @@ impl Workspace {
             .unwrap_or_default();
         self.rail_seen.mark(&shown);
         self.rail_seen.retain_live(&shown);
-        self.rail_order.clear();
-        self.rail_open = false;
     }
 
     /// The queue as it is currently drawn: projected live, then reordered onto
@@ -29616,7 +30013,7 @@ impl Workspace {
     /// can decline the keystroke rather than swallow it.
     fn rail_activate(&mut self, open_deliverable: bool, cx: &mut Context<Self>) -> bool {
         let (items, panes) = self.rail_waiting(cx);
-        let Some(it) = items.get(self.rail_cursor) else {
+        let Some(it) = items.get(self.rail_row(&items)) else {
             return false;
         };
         if open_deliverable {
@@ -29630,7 +30027,7 @@ impl Workspace {
             return false;
         };
         self.pending_jump = Some(id);
-        self.rail_close();
+        self.rail_leave();
         true
     }
 
@@ -29832,7 +30229,7 @@ impl Workspace {
         // opens as below.
         if docopen::artifact_place() == docopen::ArtifactPlace::Side && self.rail_put_side(href, cx)
         {
-            self.rail_close();
+            self.rail_leave();
             return;
         }
         let Some(target) = deliverable_file(href).and_then(|p| docopen::drawable_document(&p))
@@ -29858,7 +30255,7 @@ impl Workspace {
         if said.starts_with("err") {
             pane::open_with_system(href);
         } else {
-            self.rail_close();
+            self.rail_leave();
         }
     }
 
@@ -29871,7 +30268,7 @@ impl Workspace {
     /// go, and `o` still hands anything to the desktop.
     fn rail_open_beside(&mut self, cx: &mut Context<Self>) -> bool {
         let (items, panes) = self.rail_waiting(cx);
-        let Some(it) = items.get(self.rail_cursor) else {
+        let Some(it) = items.get(self.rail_row(&items)) else {
             return false;
         };
         let Some(target) = it
@@ -29896,8 +30293,23 @@ impl Workspace {
         declarer.update(cx, |v, cx| {
             v.request_beside(target, None, docopen::Asker::Rail, None, cx)
         });
-        self.rail_close();
+        self.rail_leave();
         true
+    }
+
+    /// A plain key while the queue may have the keyboard. A docked queue gives
+    /// it back at the first key it has no use for: that is a person typing at
+    /// the terminal beside it.
+    fn rail_typed(&mut self, key: &str, held: bool, cx: &mut Context<Self>) -> bool {
+        if !self.rail_has_keys() {
+            return false;
+        }
+        let took = self.rail_key(key, held, cx);
+        if !took && self.rail_docked() {
+            self.rail_rest();
+            cx.notify();
+        }
+        took
     }
 
     /// The queue owns the keyboard while it is open. Returns whether the press
@@ -29906,14 +30318,17 @@ impl Workspace {
     ///
     /// Esc is NOT handled here: it goes through `close_popups` with every other
     /// overlay in the window, so the one dismissal path stays one path.
-    fn rail_key(&mut self, key: &str, cx: &mut Context<Self>) -> bool {
+    ///
+    /// `held` is a key repeating because it is still down.
+    fn rail_key(&mut self, key: &str, held: bool, cx: &mut Context<Self>) -> bool {
         if !self.rail_on || !self.rail_open {
             return false;
         }
-        let len = self.rail_waiting(cx).0.len();
-        // Clamp first: rows leave the queue between keystrokes, and a cursor
-        // parked past the end would make `end` a no-op and `up` jump two.
-        self.rail_cursor = self.rail_cursor.min(len.saturating_sub(1));
+        let (rows, _) = self.rail_waiting(cx);
+        let len = rows.len();
+        // Find the row first: rows leave the queue between keystrokes, and a
+        // cursor parked past the end would make `end` a no-op and `up` jump two.
+        self.rail_cursor = self.rail_row(&rows);
         match key {
             "enter" => self.rail_activate(false, cx),
             // A second verb for the second act. The plan is explicit that
@@ -29925,8 +30340,18 @@ impl Workspace {
             // An ask under the cursor, answered. On any other row the key is
             // declined, so it falls through rather than being eaten.
             "y" | "n" => {
-                let (items, _) = self.rail_waiting(cx);
-                match items.get(self.rail_cursor).filter(|it| it.ask.is_some()) {
+                match rows.get(self.rail_cursor).filter(|it| it.ask.is_some()) {
+                    // An answer is about the ask a person read. One that came
+                    // under the cursor by itself a moment ago has not been, and
+                    // a key held down has answered already: both are taken and
+                    // answer nothing.
+                    Some(it)
+                        if held
+                            || self.rail_at != Some(Self::rail_row_of(it))
+                            || self.rail_slid.is_some_and(|t| t.elapsed() < RAIL_SETTLES) =>
+                    {
+                        true
+                    }
                     Some(it) => {
                         let answer = if key == "y" {
                             access::Answer::Yes
@@ -29956,14 +30381,14 @@ impl Workspace {
             // the pane mark of the same digit.
             d if navkeys::row_digit(d).is_some() => {
                 if let Some(next) = navkeys::row_digit(d).filter(|&i| i < len) {
-                    self.rail_cursor = next;
+                    self.rail_point(next, &rows);
                     self.rail_activate(false, cx);
                 }
                 true
             }
             _ => match attention::move_cursor(self.rail_cursor, len, key) {
                 Some(next) => {
-                    self.rail_cursor = next;
+                    self.rail_point(next, &rows);
                     true
                 }
                 None => false,
@@ -30104,7 +30529,7 @@ impl Workspace {
                 .iter()
                 .find(|g| g.id == id)
                 .and_then(|g| g.level),
-            BarMenu::Task(i) => self.tabs.get(i).and_then(|t| t.level),
+            BarMenu::Task(id) => self.tabs.iter().find(|t| t.id == id).and_then(|t| t.level),
             BarMenu::Header | BarMenu::Switch => None,
         }
     }
@@ -30134,8 +30559,8 @@ impl Workspace {
                     g.level = next;
                 }
             }
-            BarMenu::Task(i) => {
-                if let Some(t) = self.tabs.get_mut(i) {
+            BarMenu::Task(id) => {
+                if let Some(t) = self.tabs.iter_mut().find(|t| t.id == id) {
                     t.level = next;
                 }
             }
@@ -30363,7 +30788,13 @@ impl Workspace {
                     MouseButton::Left,
                     cx.listener(|ws, _: &MouseDownEvent, _w, cx| {
                         cx.stop_propagation();
-                        ws.rail_toggle(cx);
+                        // The pointer shows and hides it. Whose keys they are is
+                        // the keyboard's question.
+                        if ws.rail_open {
+                            ws.rail_close();
+                        } else {
+                            ws.rail_toggle(cx);
+                        }
                         cx.notify();
                     }),
                 )
@@ -30613,10 +31044,13 @@ impl Workspace {
             .lock()
             .map(|mut s| *s = attention::shown_keys(waiting.iter().copied()))
             .ok();
-        let cursor = self.rail_cursor.min(waiting.len().saturating_sub(1));
+        // Lit only while the keys are the queue's.
+        let cursor = self
+            .rail_has_keys()
+            .then(|| self.rail_cursor.min(waiting.len().saturating_sub(1)));
         for (row_index, it) in waiting.iter().enumerate() {
             let ink = Self::rail_ink(it.kind, it.ask.as_ref().and_then(|a| a.risk), &th, &sk);
-            let on_cursor = row_index == cursor;
+            let on_cursor = cursor == Some(row_index);
             let unseen = self.rail_seen.is_unseen(it);
             let head = div()
                 .flex()
@@ -30893,7 +31327,7 @@ impl Workspace {
                                     MouseButton::Left,
                                     cx.listener(move |ws, _: &MouseDownEvent, _w, cx| {
                                         cx.stop_propagation();
-                                        ws.rail_cursor = row_index;
+                                        ws.rail_point_at(row_index, cx);
                                         ws.rail_open_beside(cx);
                                         cx.notify();
                                     }),
@@ -30915,9 +31349,9 @@ impl Workspace {
                                     MouseButton::Left,
                                     cx.listener(move |ws, _: &MouseDownEvent, window, cx| {
                                         cx.stop_propagation();
-                                        ws.rail_cursor = row_index;
+                                        ws.rail_point_at(row_index, cx);
                                         if ws.rail_open_side(&side, window, cx) {
-                                            ws.rail_close();
+                                            ws.rail_leave();
                                         }
                                         cx.notify();
                                     }),
@@ -31104,11 +31538,11 @@ impl Workspace {
                     // the cursor's index are the same index.
                     match ws.rail_hit_at(ev.position) {
                         Some(RailAction::Open(i)) => {
-                            ws.rail_cursor = i;
+                            ws.rail_point_at(i, cx);
                             ws.rail_activate(true, cx);
                         }
                         Some(RailAction::Focus(i)) => {
-                            ws.rail_cursor = i;
+                            ws.rail_point_at(i, cx);
                             ws.rail_activate(false, cx);
                         }
                         None => {}
@@ -31672,7 +32106,7 @@ impl Workspace {
         let ts = if is_active { s * 1.2 } else { s };
         // the inline rename box owns this slot while renaming — full text editor
         // (caret + selection) so arrows / ctrl+arrows / shift navigation all work
-        if let Some((_, eb)) = self.renaming.as_ref().filter(|(ri, _)| *ri == i) {
+        if let Some(eb) = self.tab_rename(i) {
             return div()
                 .px(px(8. * s))
                 .py(px(2. * s))
@@ -32388,7 +32822,9 @@ impl Workspace {
                 MouseButton::Left,
                 cx.listener(move |ws, ev: &MouseDownEvent, _w, cx| {
                     cx.stop_propagation();
-                    let Some(i) = ws.tab_menu else { return };
+                    let Some(i) = ws.tab_menu.and_then(|id| ws.tab_at(id)) else {
+                        return;
+                    };
                     let Some(b) = *ws.tab_wheel_bounds.lock().unwrap() else {
                         return;
                     };
@@ -32481,7 +32917,9 @@ impl Workspace {
                 cx.listener(move |ws, ev: &MouseDownEvent, _w, cx| {
                     cx.stop_propagation();
                     ws.drag = Some(Drag::TabLight);
-                    let Some(i) = ws.tab_menu else { return };
+                    let Some(i) = ws.tab_menu.and_then(|id| ws.tab_at(id)) else {
+                        return;
+                    };
                     let Some(b) = *ws.tab_light_bounds.lock().unwrap() else {
                         return;
                     };
@@ -34389,6 +34827,7 @@ impl Render for Workspace {
                              // reap, so it never lists a pane this frame has already closed.
         let looking = window.is_window_active() && !self.overlay_owns_keyboard();
         self.inbox_tick(looking, cx);
+        self.rail_settle(window, cx);
         // The composer holds the keyboard while it is up. If something else
         // took it — a click on a tab, a pane, the tree — the page is put away
         // rather than left over a terminal that is now being typed into.
@@ -34560,6 +34999,7 @@ impl Render for Workspace {
                             }],
                             order: vec![0],
                             selected: 0,
+                            scroll: gpui::ScrollHandle::new(),
                             harness: launcher::Harness::Claude,
                             model_id: None,
                             effort: None,
@@ -34578,6 +35018,7 @@ impl Render for Workspace {
                             loc: EditBuffer::seeded(""),
                             field: LogoField::Name,
                             selected: 0,
+                            scroll: gpui::ScrollHandle::new(),
                             order: Vec::new(),
                             candidates: Vec::new(),
                             scanning: false,
@@ -34611,7 +35052,7 @@ impl Render for Workspace {
         // demo/capture hook (TD_CONFIRM_DEMO): auto-open the close-tab confirmation
         // once, so the serious dialog can be screenshotted without a keystroke.
         if std::env::var("TD_CONFIRM_DEMO").is_ok() && self.confirm_close.is_none() {
-            self.confirm_close = Some(self.active);
+            self.confirm_close = self.tab_id(self.active);
             cx.notify();
         }
         // demo/capture hook (TD_RELATE_DEMO): the relate dialog, once.
@@ -40405,7 +40846,8 @@ impl Render for Workspace {
                 }))
         });
 
-        let confirm_overlay = self.confirm_close.and_then(|i| {
+        let confirm_overlay = self.confirm_close.and_then(|asked| {
+            let i = self.tab_at(asked)?;
             let name = self.tabs.get(i)?.name.clone().unwrap_or_else(|| {
                 lang::fill(
                     self.lang.strings().ui.tab_unnamed,
@@ -40464,7 +40906,7 @@ impl Render for Workspace {
                     MouseButton::Left,
                     cx.listener(move |ws, _: &MouseDownEvent, window, cx| {
                         cx.stop_propagation();
-                        ws.close_tab(i, window, cx);
+                        ws.close_asked_tab(asked, window, cx);
                     }),
                 );
             let cancel_btn = Self::bezel_btn(&sk, ui.dlg_cancel, false).on_mouse_down(
@@ -41497,7 +41939,8 @@ impl Render for Workspace {
         let tab_menu_overlay = self
             .tab_menu
             .filter(|_| self.group_menu.is_none())
-            .and_then(|i| {
+            .and_then(|id| {
+                let i = self.tab_at(id)?;
                 let tab = self.tabs.get(i)?;
                 let label = tab.name.clone().unwrap_or_else(|| {
                     lang::fill(
@@ -41744,11 +42187,11 @@ impl Render for Workspace {
                 // (or the button that takes the next letter as one), why the
                 // last letter was refused, and the window's digit switch.
                 let digits = self.tab_digits_on();
-                let capturing = self.hotkey_capture == Some(i);
+                let capturing = self.hotkey_capture == Some(id);
                 let refused = self
                     .hotkey_refused
                     .as_ref()
-                    .filter(|(t, _)| *t == i)
+                    .filter(|(t, _)| *t == id)
                     .map(|(_, why)| why.clone());
                 let note = |text: String| {
                     div()
@@ -41796,7 +42239,7 @@ impl Render for Workspace {
                             MouseButton::Left,
                             cx.listener(move |ws, _: &MouseDownEvent, _w, cx| {
                                 cx.stop_propagation();
-                                ws.hotkey_capture = Some(i);
+                                ws.hotkey_capture = Some(id);
                                 ws.hotkey_refused = None;
                                 cx.notify();
                             }),
@@ -42904,7 +43347,7 @@ impl Render for Workspace {
                     && ws.composer.is_none()
                     && ws.relate.is_none()
                     && !ws.flyout.focused
-                    && (ws.rail_key(key, cx) || ws.art_key(key, cx))
+                    && (ws.rail_typed(key, ev.is_held, cx) || ws.art_key(key, cx))
                 {
                     cx.stop_propagation();
                     cx.notify();
@@ -42918,6 +43361,18 @@ impl Render for Workspace {
             // The mouse's back and forward buttons walk the same trail as
             // Alt+0, from anywhere in the window, before a pane can take them.
             .capture_any_mouse_down(cx.listener(|ws, ev: &MouseDownEvent, _w, cx| {
+                // A press anywhere but on a docked queue is the end of its turn
+                // at the keyboard.
+                if ws.rail_keys && ws.rail_docked() {
+                    let on_it = ws
+                        .rail_bounds
+                        .lock()
+                        .is_ok_and(|b| b.is_some_and(|b| b.contains(&ev.position)));
+                    if !on_it {
+                        ws.rail_rest();
+                        cx.notify();
+                    }
+                }
                 if let MouseButton::Navigate(dir) = ev.button {
                     cx.stop_propagation();
                     ws.trail_step(dir == gpui::NavigationDirection::Back, cx);
@@ -43622,7 +44077,7 @@ mod tests {
         // hotkeys are offered there: press "pin a hotkey", type a letter, and
         // the tab carries it; a letter the window owns is refused in the menu.
         ws.update(cx, |ws, cx| {
-            ws.bar_menu = Some((BarMenu::Task(0), point(px(60.), px(80.))));
+            ws.bar_menu = Some((BarMenu::Task(ws.tabs[0].id), point(px(60.), px(80.))));
             cx.notify();
         });
         draw(cx);
@@ -43630,11 +44085,12 @@ mod tests {
         let pin = cx.debug_bounds("bar-key-pin").expect("pin row");
         cx.simulate_click(pin.center(), gpui::Modifiers::default());
         draw(cx);
-        assert_eq!(ws.read_with(cx, |ws, _| ws.hotkey_capture), Some(0));
+        let first = ws.read_with(cx, |ws, _| ws.tab_id(0));
+        assert_eq!(ws.read_with(cx, |ws, _| ws.hotkey_capture), first);
         cx.simulate_keystrokes("w");
         draw(cx);
         let refused = ws.read_with(cx, |ws, _| ws.hotkey_refused.clone());
-        assert!(refused.is_some_and(|(t, why)| t == 0 && why.contains("Alt+Shift+W")));
+        assert!(refused.is_some_and(|(t, why)| Some(t) == first && why.contains("Alt+Shift+W")));
         assert_eq!(ws.read_with(cx, |ws, _| ws.tabs[0].hotkey), None);
         let pin = cx.debug_bounds("bar-key-pin").expect("pin row");
         cx.simulate_click(pin.center(), gpui::Modifiers::default());
@@ -44106,6 +44562,811 @@ mod tests {
             assert!(second.read_with(cx, |v, cx| v.reading_view(cx).is_none()));
             assert!(second.read_with(cx, |v, _| v.has_float()), "it stays up");
         }
+    }
+
+    /// A window attached to a real host in this process: one tab, two `cat`
+    /// panes side by side, the person in the first. It saves nothing.
+    fn attached_window(
+        dir: &crate::testsync::Scratch,
+        cx: &mut gpui::TestAppContext,
+    ) -> (
+        Entity<Workspace>,
+        Arc<host::Host>,
+        &'static mut gpui::VisualTestContext,
+    ) {
+        cx.executor().allow_parking();
+        cx.update(|cx| {
+            theme::init_embedded(cx, theme::house_outer());
+            skin::init_embedded(cx);
+        });
+        let socket = dir.join("session-test.sock");
+        let host = host::cat_host(&socket, 1);
+        let link = hostctl::HostLink::attach_at(&socket);
+        let Ok(reached) = hostctl::reach(link, &socket, || false) else {
+            panic!("the host answers")
+        };
+        let window = cx.open_window(size(px(1200.), px(800.)), |w, cx| {
+            Workspace::build(true, true, None, Some(reached), w, cx)
+        });
+        let ws = window.root(cx).unwrap();
+        let cx = gpui::VisualTestContext::from_window(window.into(), cx).into_mut();
+        let held = host.clone();
+        cx.on_quit(move || {
+            for pane in held.list_panes() {
+                held.close_pane(pane.pane);
+            }
+        });
+        {
+            let _fork = crate::testsync::forks_and_locks();
+            cx.update(|w, cx| ws.update(cx, |ws, cx| ws.split(SplitDir::Row, w, cx)));
+        }
+        settle(cx);
+        let first = ws.read_with(cx, pane_at(0));
+        cx.update(|w, cx| w.focus(&first.focus_handle(cx), cx));
+        settle(cx);
+        (ws, host, cx)
+    }
+
+    fn settle(cx: &mut gpui::VisualTestContext) {
+        for _ in 0..2 {
+            cx.run_until_parked();
+            cx.update(|w, cx| {
+                w.refresh();
+                w.draw(cx).clear();
+            });
+        }
+        cx.run_until_parked();
+    }
+
+    /// A pane rebuilt behind a person — a repair, or a sleeping agent another
+    /// agent prompted — leaves the keyboard where they are typing. Rebuilt under
+    /// them, it is still the pane they are typing in.
+    #[gpui::test]
+    fn a_pane_rebuilt_takes_the_keyboard_only_if_it_had_it(cx: &mut gpui::TestAppContext) {
+        let _warp = crate::warp::WARP_SERIAL
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let dir = crate::testsync::Scratch::new("rebuilt-focus");
+        let (ws, host, cx) = attached_window(&dir, cx);
+        settle(cx);
+        let typing_in = |place: usize, cx: &mut gpui::VisualTestContext| {
+            let pane = ws.read_with(cx, pane_at(place));
+            cx.update(|w, cx| pane.focus_handle(cx).is_focused(w))
+        };
+        assert!(typing_in(0, cx), "the person is in the first pane");
+
+        // Asked before the next draw, which gives a lost keyboard to the pane
+        // its tab chose: a key pressed in between must not be dropped.
+        let retake = |place: usize, cx: &mut gpui::VisualTestContext| {
+            let old = ws.read_with(cx, pane_at(place));
+            let id = old
+                .read_with(cx, |v, _| v.pane_id())
+                .expect("a host's pane");
+            let (still, chosen) = cx.update(|w, cx| {
+                ws.update(cx, |ws, cx| {
+                    ws.reattach_pane(hostproto::PaneId(id), &old, w, cx);
+                    let first = ws.every_view()[0].clone();
+                    (
+                        first.focus_handle(cx).is_focused(w),
+                        ws.tabs[0].focused == Some(first.entity_id()),
+                    )
+                })
+            });
+            settle(cx);
+            let new = ws.read_with(cx, pane_at(place));
+            assert_ne!(old.entity_id(), new.entity_id(), "the pane was rebuilt");
+            assert!(still, "pane {place} rebuilt: the keyboard moved");
+            assert!(
+                chosen,
+                "pane {place} rebuilt: its tab forgot the pane chosen"
+            );
+        };
+        retake(1, cx);
+        retake(0, cx);
+        assert!(typing_in(0, cx), "and it is there after the draw");
+
+        // Another agent prompts the one asleep in the second pane.
+        let wake_file = dir.join("wake.sh");
+        std::fs::write(&wake_file, "true\n").unwrap();
+        let sleeper = ws.read_with(cx, pane_at(1));
+        sleeper.update(cx, |v, _| {
+            v.rest.dormancy = agentrest::Dormancy::Asleep(agentrest::Asleep {
+                since_ms: 1,
+                session: "00000000-0000-4000-8000-000000000000".into(),
+                wake_file,
+                model: None,
+                program: None,
+            });
+        });
+        {
+            let _fork = crate::testsync::forks_and_locks();
+            cx.update(|w, cx| ws.update(cx, |ws, cx| ws.wake_sleeper_as(&sleeper, false, w, cx)));
+        }
+        settle(cx);
+        assert_ne!(
+            sleeper.entity_id(),
+            ws.read_with(cx, pane_at(1)).entity_id(),
+            "the agent was woken in a pane of its own"
+        );
+        assert!(typing_in(0, cx), "a wake behind them took the keyboard");
+        drop(host);
+    }
+
+    fn pane_at(place: usize) -> impl Fn(&Workspace, &App) -> Entity<TerminalView> {
+        move |ws, _| ws.every_view()[place].clone()
+    }
+
+    /// A window of `n` tabs, each running `cat`. It saves nothing.
+    fn window_of_tabs(
+        n: usize,
+        cx: &mut gpui::TestAppContext,
+    ) -> (Entity<Workspace>, &'static mut gpui::VisualTestContext) {
+        cx.executor().allow_parking();
+        cx.update(|cx| {
+            theme::init_embedded(cx, theme::house_outer());
+            skin::init_embedded(cx);
+        });
+        let cat = || session::PaneRestore {
+            program: Some(("/bin/sh".into(), vec!["-c".into(), "exec /bin/cat".into()])),
+            ..Default::default()
+        };
+        let _fork = crate::testsync::forks_and_locks();
+        let window = cx.open_window(size(px(1200.), px(800.)), |w, cx| {
+            Workspace::build(true, true, Some(cat()), None, w, cx)
+        });
+        let ws = window.root(cx).unwrap();
+        let cx = gpui::VisualTestContext::from_window(window.into(), cx).into_mut();
+        cx.update(|w, cx| {
+            ws.update(cx, |ws, cx| {
+                for _ in 1..n {
+                    ws.open_tab(cat(), Seat::Loose, w, cx);
+                }
+                ws.every_view()[0].update(cx, |v, _| v.name = None);
+                ws.tabs[0].name = None;
+            })
+        });
+        for pane in ws.read_with(cx, |ws, _| ws.every_view()) {
+            let stop = pane.read_with(cx, |v, _| v.fixture_shutdown());
+            cx.on_quit(stop);
+        }
+        settle(cx);
+        (ws, cx)
+    }
+
+    /// The program in tab `i` ends by itself, and the window notices.
+    fn tab_ends(ws: &Entity<Workspace>, i: usize, cx: &mut gpui::VisualTestContext) {
+        let pane = ws.read_with(cx, |ws, _| {
+            let mut leaves = vec![];
+            ws.tabs[i].root.leaves(&mut leaves);
+            leaves[0].clone()
+        });
+        pane.update(cx, |v, cx| v.stream_closed_for_test(cx));
+        settle(cx);
+    }
+
+    /// "Close this tab?" is answered about the tab it was asked about, and a name
+    /// being typed goes to the tab it was typed for, though another tab ends in
+    /// between and every number after it moves down. Asked about a tab that ends,
+    /// the question goes with it and gives the keyboard back.
+    #[gpui::test]
+    fn what_was_asked_about_a_tab_is_done_to_that_tab(cx: &mut gpui::TestAppContext) {
+        let _warp = crate::warp::WARP_SERIAL
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let (ws, cx) = window_of_tabs(5, cx);
+        let ids = ws.read_with(cx, |ws, _| ws.tabs.iter().map(|t| t.id).collect::<Vec<_>>());
+        let here = |cx: &mut gpui::VisualTestContext| {
+            ws.read_with(cx, |ws, _| ws.tabs.iter().map(|t| t.id).collect::<Vec<_>>())
+        };
+
+        // Ctrl+Shift+W on the third tab; the first one's program ends; Enter.
+        cx.update(|w, cx| ws.update(cx, |ws, cx| ws.activate_tab(2, w, cx)));
+        ws.update(cx, |ws, cx| ws.confirm_close_active_tab(cx));
+        settle(cx);
+        tab_ends(&ws, 0, cx);
+        assert_eq!(here(cx), ids[1..], "one tab ended");
+        cx.simulate_keystrokes("enter");
+        settle(cx);
+        assert_eq!(here(cx), [ids[1], ids[3], ids[4]], "the tab asked about");
+
+        // A name typed for the last tab, while the first one ends.
+        cx.update(|w, cx| ws.update(cx, |ws, cx| ws.start_tab_rename(2, w, cx)));
+        settle(cx);
+        cx.simulate_keystrokes("o p s");
+        tab_ends(&ws, 0, cx);
+        assert_eq!(here(cx), [ids[3], ids[4]]);
+        cx.simulate_keystrokes("enter");
+        settle(cx);
+        let names = ws.read_with(cx, |ws, _| {
+            ws.tabs.iter().map(|t| t.name.clone()).collect::<Vec<_>>()
+        });
+        assert_eq!(names, [None, Some("ops".into())], "the name typed for it");
+
+        // A group's menu outlives the tab it was opened through, while the group
+        // has another.
+        ws.update(cx, |ws, cx| {
+            ws.groups = vec![TabGroup {
+                id: 4,
+                name: None,
+                color: hsla(0.6, 0.5, 0.5, 1.),
+                text_color: None,
+                collapsed: false,
+                project: None,
+                level: None,
+            }];
+            for t in &mut ws.tabs {
+                t.group = Some(4);
+            }
+            ws.open_group_menu(4, point(px(0.), px(0.)), cx);
+            assert_eq!(ws.tab_menu, Some(ids[3]));
+        });
+        tab_ends(&ws, 0, cx);
+        ws.read_with(cx, |ws, _| {
+            assert_eq!((ws.group_menu, ws.tab_menu), (Some(4), Some(ids[4])));
+        });
+        cx.simulate_keystrokes("escape");
+        settle(cx);
+        assert!(
+            !ws.read_with(cx, |ws, _| ws.overlay_owns_keyboard()),
+            "one Escape closes a group's menu"
+        );
+        cx.update(|w, cx| ws.update(cx, |ws, cx| ws.new_tab(w, cx)));
+        settle(cx);
+        cx.simulate_keystrokes("escape"); // its name box
+        let ids = [ids[4], here(cx)[1]];
+        let new = ws.read_with(cx, |ws, _| ws.all_leaves()[1].clone());
+        let stop = new.read_with(cx, |v, _| v.fixture_shutdown());
+        cx.on_quit(stop);
+
+        // Asked about a tab that then ends.
+        ws.update(cx, |ws, cx| {
+            ws.confirm_close = ws.tab_id(0);
+            cx.notify();
+        });
+        settle(cx);
+        assert!(ws.read_with(cx, |ws, _| ws.overlay_owns_keyboard()));
+        tab_ends(&ws, 0, cx);
+        assert_eq!(here(cx), [ids[1]]);
+        assert!(
+            !ws.read_with(cx, |ws, _| ws.overlay_owns_keyboard()),
+            "a question about nothing keeps the keyboard"
+        );
+    }
+
+    /// A tab's letter and a pane's number go to one place. Given to another while
+    /// the first was closed, they stay where they were given.
+    #[gpui::test]
+    fn undo_does_not_take_a_key_back_from_whoever_has_it_now(cx: &mut gpui::TestAppContext) {
+        let _warp = crate::warp::WARP_SERIAL
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let (ws, cx) = window_of_tabs(3, cx);
+        let keys = |cx: &mut gpui::VisualTestContext| {
+            ws.read_with(cx, |ws, cx| {
+                let marks: Vec<_> = ws.all_leaves().iter().map(|p| p.read(cx).mark).collect();
+                let letters: Vec<_> = ws.tabs.iter().map(|t| t.hotkey).collect();
+                (letters, marks)
+            })
+        };
+        let give = |i: usize, cx: &mut gpui::VisualTestContext| {
+            ws.update(cx, |ws, cx| {
+                ws.pin_tab_hotkey(i, 'm').expect("free");
+                let id = ws.all_leaves()[i].entity_id();
+                ws.mark_act(navkeys::MarkAct::Set(2, id), cx);
+            });
+        };
+        let close = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|w, cx| ws.update(cx, |ws, cx| ws.close_tab(0, w, cx)));
+            settle(cx);
+        };
+        let undo = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|w, cx| ws.update(cx, |ws, cx| assert!(ws.reopen_newest(w, cx))));
+            settle(cx);
+        };
+
+        // Nobody else was given them: they come back.
+        give(0, cx);
+        close(cx);
+        undo(cx);
+        let first = (vec![Some('m'), None, None], vec![Some(2), None, None]);
+        assert_eq!(keys(cx), first);
+
+        close(cx);
+        give(1, cx);
+        undo(cx);
+        let last = (vec![None, None, Some('m')], vec![None, None, Some(2)]);
+        assert_eq!(keys(cx), last);
+    }
+
+    /// Alt+W with the keyboard on nothing (a panel has just closed, say) closes
+    /// the pane the person was in, which need not be the first of its tab.
+    #[gpui::test]
+    fn alt_w_closes_the_pane_a_person_was_in(cx: &mut gpui::TestAppContext) {
+        let _warp = crate::warp::WARP_SERIAL
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let (ws, cx) = window_of_tabs(1, cx);
+        cx.update(|w, cx| ws.update(cx, |ws, cx| ws.split(SplitDir::Row, w, cx)));
+        settle(cx);
+        let panes = ws.read_with(cx, |ws, _| ws.all_leaves());
+        let stop = panes[1].read_with(cx, |v, _| v.fixture_shutdown());
+        cx.on_quit(stop);
+        cx.update(|w, cx| {
+            ws.update(cx, |ws, cx| {
+                ws.tabs[0].focused = Some(panes[1].entity_id());
+                w.focus(&ws.focus_handle, cx);
+                let alt_w = gpui::KeyDownEvent {
+                    keystroke: gpui::Keystroke::parse("alt-w").unwrap(),
+                    is_held: false,
+                    prefer_character_input: false,
+                };
+                ws.on_key(&alt_w, w, cx);
+            })
+        });
+        settle(cx);
+        let left = ws.read_with(cx, |ws, _| ws.all_leaves());
+        assert_eq!(left, panes[..1], "the second pane was closed");
+    }
+
+    /// A pane let go on a tab leaves nothing behind of a group it was the last
+    /// of, and let go on a folded branch it can be seen there.
+    #[gpui::test]
+    fn a_dropped_pane_leaves_no_empty_group_and_lands_in_sight(cx: &mut gpui::TestAppContext) {
+        let _warp = crate::warp::WARP_SERIAL
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let (ws, cx) = window_of_tabs(3, cx);
+        let group = |id: u32, collapsed: bool| TabGroup {
+            id,
+            name: Some(format!("g{id}")),
+            color: hsla(0.6, 0.5, 0.5, 1.),
+            text_color: None,
+            collapsed,
+            project: None,
+            level: None,
+        };
+        let panes = ws.update(cx, |ws, _| {
+            ws.groups = vec![group(4, false), group(5, true)];
+            ws.tabs[0].group = Some(4);
+            ws.tabs[2].group = Some(5);
+            ws.all_leaves()
+        });
+        let drop_on = |id: EntityId, to: DropTarget, cx: &mut gpui::VisualTestContext| {
+            cx.update(|w, cx| ws.update(cx, |ws, cx| ws.perform_drop(id, to, w, cx)));
+            settle(cx);
+            ws.read_with(cx, |ws, _| {
+                ws.groups
+                    .iter()
+                    .map(|g| (g.id, g.collapsed))
+                    .collect::<Vec<_>>()
+            })
+        };
+        // The only pane of the first group, onto the loose tab beside it.
+        let left = drop_on(panes[0].entity_id(), DropTarget::Tab { index: 1 }, cx);
+        assert_eq!(left, [(5, true)], "group 4 has nothing in it");
+        // And out of that tab, onto the folded group.
+        let to = DropTarget::BarBranch(BarBranch::Initiative(5));
+        let left = drop_on(panes[0].entity_id(), to, cx);
+        assert_eq!(left, [(5, false)], "the branch it landed in is open");
+    }
+
+    /// Enter takes the highlighted row, so a highlighted row is one a person can
+    /// see, however long the list and however far down it they have gone.
+    #[gpui::test]
+    fn the_highlighted_row_of_a_long_list_is_on_screen(cx: &mut gpui::TestAppContext) {
+        let _warp = crate::warp::WARP_SERIAL
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let (ws, cx) = window_of_tabs(1, cx);
+        let shown = |cx: &mut gpui::VisualTestContext, list: &'static str, row: String| {
+            settle(cx);
+            let row: &'static str = Box::leak(row.into_boxed_str());
+            let list = cx.debug_bounds(list).expect(list);
+            let row = cx.debug_bounds(row).expect(row);
+            row.top() >= list.top() - px(1.) && row.bottom() <= list.bottom() + px(1.)
+        };
+
+        cx.update(|w, cx| {
+            ws.update(cx, |ws, cx| {
+                let mut lp = AgentLauncher {
+                    query: EditBuffer::seeded(""),
+                    projects: (0..60)
+                        .map(|i| launcher::Project {
+                            path: format!("/work/project-{i}").into(),
+                            name: format!("project-{i}"),
+                            repo: true,
+                            machine: None,
+                        })
+                        .collect(),
+                    order: vec![],
+                    selected: 0,
+                    scroll: gpui::ScrollHandle::new(),
+                    harness: launcher::Harness::Claude,
+                    model_id: None,
+                    effort: None,
+                    reach: launcher::Reach::Anywhere,
+                    from: None,
+                    error: None,
+                    local_adapter: Err("none here".into()),
+                };
+                lp.recompute();
+                ws.agent_launcher = Some(lp);
+                w.focus(&ws.focus_handle, cx);
+                cx.notify();
+            })
+        });
+        for (key, times, want) in [("down", 30, 30), ("down", 40, 39), ("up", 39, 0)] {
+            settle(cx);
+            for _ in 0..times {
+                cx.simulate_keystrokes(key);
+            }
+            let at = ws.read_with(cx, |ws, _| ws.agent_launcher.as_ref().unwrap().selected);
+            assert_eq!(at, want, "{key} {times} times");
+            let row = format!("launcher-project-{at}");
+            assert!(shown(cx, "launcher-projects", row), "project {at}");
+        }
+
+        cx.update(|w, cx| {
+            ws.update(cx, |ws, cx| {
+                ws.agent_launcher = None;
+                let target = ws.all_leaves()[0].entity_id();
+                let mut lp = LogoPicker {
+                    target,
+                    cwd: None,
+                    name: EditBuffer::seeded(""),
+                    loc: EditBuffer::seeded(""),
+                    field: LogoField::Name,
+                    selected: 0,
+                    scroll: gpui::ScrollHandle::new(),
+                    order: vec![],
+                    candidates: vec![],
+                    scanning: false,
+                };
+                lp.merge(
+                    (0..300)
+                        .map(|i| LogoCandidate {
+                            path: format!("/art/{i:03}.png"),
+                            base: format!("{i:03}.png"),
+                            dir: "/art".into(),
+                            mtime: 0,
+                            tier: LogoTier::Project,
+                        })
+                        .collect(),
+                );
+                ws.logo_picker = Some(lp);
+                w.focus(&ws.focus_handle, cx);
+                cx.notify();
+            })
+        });
+        for (key, times, want) in [("down", 60, 60), ("down", 300, 199), ("up", 199, 0)] {
+            settle(cx);
+            for _ in 0..times {
+                cx.simulate_keystrokes(key);
+            }
+            let at = ws.read_with(cx, |ws, _| ws.logo_picker.as_ref().unwrap().selected);
+            assert_eq!(at, want, "{key} {times} times");
+            assert!(
+                shown(cx, "logo-list", format!("logo-row-{at}")),
+                "image {at}"
+            );
+        }
+    }
+
+    /// The find and lookup panels stay open while tabs come and go, and choosing
+    /// a row goes to the tab or pane it was drawn for.
+    #[gpui::test]
+    fn a_row_in_a_search_panel_goes_where_it_says(cx: &mut gpui::TestAppContext) {
+        let _warp = crate::warp::WARP_SERIAL
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let (ws, cx) = window_of_tabs(5, cx);
+        let ids = ws.read_with(cx, |ws, _| ws.tabs.iter().map(|t| t.id).collect::<Vec<_>>());
+        let on = |cx: &mut gpui::VisualTestContext| ws.read_with(cx, |ws, _| ws.tab_id(ws.active));
+
+        // Alt+L with the third tab chosen; the first one's program ends; Enter.
+        cx.update(|w, cx| ws.update(cx, |ws, cx| ws.open_lookup(w, cx)));
+        ws.update(cx, |ws, _| {
+            let lk = ws.lookup.as_mut().expect("open");
+            let third = lookup::Target::Tab(ids[2].0);
+            let row = |h: &lookup::Hit| lk.entries[h.entry].target == third;
+            lk.selected = lk.hits.iter().position(row).expect("listed");
+        });
+        settle(cx);
+        tab_ends(&ws, 0, cx);
+        cx.simulate_keystrokes("enter");
+        settle(cx);
+        assert_eq!(on(cx), Some(ids[2]), "the tab chosen in lookup");
+
+        // The same with a line found in the last tab's pane.
+        let pane = ws.read_with(cx, |ws, _| {
+            let mut leaves = vec![];
+            ws.tabs[3].root.leaves(&mut leaves);
+            leaves[0].clone()
+        });
+        ws.update(cx, |ws, _| {
+            ws.find = Some(FindState {
+                scope: FindScope::Global,
+                query: EditBuffer::seeded("x"),
+                results: vec![FindHit {
+                    pane: pane.downgrade(),
+                    pane_id: pane.entity_id(),
+                    mode: String::new(),
+                    is_agent: false,
+                    title: String::new(),
+                    line: 0,
+                    snippet: "x".into(),
+                    positions: vec![0],
+                    columns: (0, 0),
+                    score: 1,
+                    same_pane_count: 1,
+                }],
+                selected: 0,
+            });
+        });
+        tab_ends(&ws, 0, cx);
+        cx.update(|w, cx| ws.update(cx, |ws, cx| ws.jump_to_find(w, cx)));
+        settle(cx);
+        assert_eq!(on(cx), Some(ids[4]), "the pane the line was found in");
+    }
+
+    /// Closing the only tab of a group and taking it back brings the group and
+    /// its project too, with their names and colours, whether the tab was closed
+    /// or the group deleted.
+    #[gpui::test]
+    fn undo_brings_a_tab_back_to_its_group_and_project(cx: &mut gpui::TestAppContext) {
+        let _warp = crate::warp::WARP_SERIAL
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let (ws, cx) = window_of_tabs(2, cx);
+        let (blue, red) = (hsla(0.6, 0.5, 0.5, 1.), hsla(0., 0.5, 0.5, 1.));
+        ws.update(cx, |ws, _| {
+            ws.projects = vec![Project {
+                id: 7,
+                name: Some("Atlas".into()),
+                color: blue,
+                collapsed: false,
+                level: None,
+            }];
+            ws.groups = vec![TabGroup {
+                id: 3,
+                name: Some("billing".into()),
+                color: red,
+                text_color: None,
+                collapsed: false,
+                project: Some(7),
+                level: None,
+            }];
+            ws.tabs[1].group = Some(3);
+        });
+        let branch = |cx: &mut gpui::VisualTestContext| {
+            ws.read_with(cx, |ws, _| {
+                let group = ws.groups.iter().map(|g| (g.label(), g.color));
+                let project = ws.projects.iter().map(|p| (p.label(), p.color));
+                group.chain(project).collect::<Vec<_>>()
+            })
+        };
+        let was = branch(cx);
+        assert_eq!(was.len(), 2);
+        for how in ["the tab", "its group"] {
+            cx.update(|w, cx| {
+                ws.update(cx, |ws, cx| {
+                    if how == "the tab" {
+                        ws.close_tab(1, w, cx);
+                    } else {
+                        ws.delete_branch(BarBranch::Initiative(3), w, cx);
+                    }
+                })
+            });
+            settle(cx);
+            assert!(branch(cx).is_empty(), "{how}: nothing is left in it");
+            cx.update(|w, cx| ws.update(cx, |ws, cx| ws.reopen_newest(w, cx)));
+            settle(cx);
+            assert_eq!(branch(cx), was, "{how}: back with its names and colours");
+            let place = ws.read_with(cx, |ws, _| ws.place_of(1));
+            assert_eq!((place.initiative, place.project), (Some(3), Some(7)));
+        }
+    }
+
+    /// A tab taken out of its group stays in the group's project, one at a time
+    /// or all of them at once.
+    #[gpui::test]
+    fn a_tab_leaves_its_group_and_not_its_project(cx: &mut gpui::TestAppContext) {
+        let _warp = crate::warp::WARP_SERIAL
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let (ws, cx) = window_of_tabs(3, cx);
+        ws.update(cx, |ws, cx| {
+            let atlas = ws.new_project(None, cx);
+            ws.new_group_from(0, cx);
+            let group = ws.tabs[0].group.expect("a group");
+            ws.file_initiative(group, BarBranch::Project(atlas));
+            for i in 1..3 {
+                ws.file_task(i, BarBranch::Initiative(group));
+            }
+            let place = |ws: &Workspace, i: usize| {
+                let p = ws.place_of(i);
+                (p.initiative, p.project)
+            };
+            assert_eq!(place(ws, 2), (Some(group), Some(atlas)));
+            ws.remove_from_group(2, cx);
+            assert_eq!(place(ws, 2), (None, Some(atlas)), "removed from the group");
+            ws.ungroup(group, cx);
+            for i in 0..2 {
+                assert_eq!(place(ws, i), (None, Some(atlas)), "the group disbanded");
+            }
+        });
+    }
+
+    /// One press moves a task one place among the tasks of its branch, whatever
+    /// lies between them in the list; and a task being carried past the end of
+    /// its project goes into the next one on that press.
+    #[gpui::test]
+    fn a_nudge_always_moves_something_a_person_can_see(cx: &mut gpui::TestAppContext) {
+        let _warp = crate::warp::WARP_SERIAL
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let (ws, cx) = window_of_tabs(4, cx);
+        ws.update(cx, |ws, cx| {
+            let ids: Vec<TabId> = ws.tabs.iter().map(|t| t.id).collect();
+            let (a, b) = (ws.new_project(None, cx), ws.new_project(None, cx));
+            for (i, project) in [a, b, a, b].into_iter().enumerate() {
+                ws.file_task(i, BarBranch::Project(project));
+            }
+            let under = |ws: &Workspace, project: u32| {
+                ws.tabs_under(BarBranch::Project(project))
+                    .into_iter()
+                    .map(|i| ws.tabs[i].id)
+                    .collect::<Vec<_>>()
+            };
+            ws.active = 0;
+            ws.nudge_active_tab(1, cx);
+            assert_eq!(under(ws, a), [ids[2], ids[0]], "one press, one place");
+            assert_eq!(under(ws, b), [ids[1], ids[3]], "and nobody else moved");
+            assert_eq!(ws.tabs[ws.active].id, ids[0], "the same tab is on screen");
+
+            // Carried on down from the end of its project.
+            ws.bar_carry = Some(BarCarry {
+                task: ws.active,
+                depth: CarryDepth::Task,
+            });
+            ws.bar_carry_move(true, cx);
+            assert_eq!(under(ws, a), [ids[2]]);
+            assert!(under(ws, b).contains(&ids[0]), "into the next project");
+        });
+    }
+
+    /// A pane taken back after its split has changed goes to the tab it left,
+    /// which need not be the first tab without a name; and if that tab has gone,
+    /// to a tab of its own in the same group.
+    #[gpui::test]
+    fn undo_brings_a_pane_back_to_its_own_tab(cx: &mut gpui::TestAppContext) {
+        let _warp = crate::warp::WARP_SERIAL
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let (ws, cx) = window_of_tabs(3, cx);
+        let counts = |cx: &mut gpui::VisualTestContext| {
+            ws.read_with(cx, |ws, _| {
+                (0..ws.tabs.len())
+                    .map(|i| ws.tab_pane_count(i))
+                    .collect::<Vec<_>>()
+            })
+        };
+        // Two panes in the last tab. One is closed, then the one beside it is
+        // replaced, so the seat it left is gone.
+        let lose_the_seat = |cx: &mut gpui::VisualTestContext| {
+            let _fork = crate::testsync::forks_and_locks();
+            cx.update(|w, cx| {
+                ws.update(cx, |ws, cx| {
+                    ws.activate_tab(2, w, cx);
+                    let first = {
+                        let mut leaves = vec![];
+                        ws.tabs[2].root.leaves(&mut leaves);
+                        leaves[0].clone()
+                    };
+                    let cat = || session::PaneRestore {
+                        program: Some((
+                            "/bin/sh".into(),
+                            vec!["-c".into(), "exec /bin/cat".into()],
+                        )),
+                        ..Default::default()
+                    };
+                    let beside = ws.make_pane_in_mode(cat(), w, cx);
+                    let id = first.entity_id();
+                    ws.tabs[2].root.split_leaf(
+                        &|p| p.entity_id() == id,
+                        SplitDir::Row,
+                        beside.clone(),
+                    );
+                    ws.close_pane(beside.entity_id(), w, cx);
+                    let other = ws.make_pane_in_mode(cat(), w, cx);
+                    ws.tabs[2].root = Node::Leaf(other);
+                })
+            });
+            settle(cx);
+        };
+        lose_the_seat(cx);
+        assert_eq!(counts(cx), [1, 1, 1]);
+        cx.update(|w, cx| ws.update(cx, |ws, cx| ws.reopen_newest(w, cx)));
+        assert_eq!(counts(cx), [1, 1, 2], "back in the tab it left");
+
+        cx.update(|w, cx| {
+            ws.update(cx, |ws, cx| {
+                let mut leaves = vec![];
+                ws.tabs[2].root.leaves(&mut leaves);
+                let id = leaves[1].entity_id();
+                ws.close_pane(id, w, cx);
+                ws.groups = vec![TabGroup {
+                    id: 3,
+                    name: Some("billing".into()),
+                    color: hsla(0., 0.5, 0.5, 1.),
+                    text_color: None,
+                    collapsed: false,
+                    project: None,
+                    level: None,
+                }];
+                ws.tabs[2].group = Some(3);
+            })
+        });
+        lose_the_seat(cx);
+        cx.update(|w, cx| ws.update(cx, |ws, cx| ws.close_tab(2, w, cx)));
+        settle(cx);
+        let pane = ws.read_with(cx, |ws, _| {
+            ws.trash
+                .live_items(Instant::now())
+                .find(|h| matches!(h.payload, Retired::Pane(_)))
+                .map(|h| h.id)
+                .expect("the pane is held")
+        });
+        cx.update(|w, cx| ws.update(cx, |ws, cx| ws.recover_holding(pane, w, cx)));
+        settle(cx);
+        assert_eq!(counts(cx), [1, 1, 1], "a tab of its own");
+        ws.read_with(cx, |ws, _| {
+            assert_eq!(ws.place_of(2).initiative, Some(3), "in the group it left");
+        });
+        // And its old tab, taken back too, is another tab.
+        cx.update(|w, cx| ws.update(cx, |ws, cx| ws.reopen_newest(w, cx)));
+        settle(cx);
+        ws.read_with(cx, |ws, _| {
+            assert_eq!(ws.tabs.len(), 4);
+            assert_ne!(ws.tabs[2].id, ws.tabs[3].id);
+        });
+    }
+
+    /// A document opened beside a pane by the agent in it leaves the keyboard
+    /// with the person, who may be typing to another; opened by a press, it
+    /// goes back to the pane that was pressed.
+    #[gpui::test]
+    fn an_agents_document_beside_it_moves_nobodys_keyboard(cx: &mut gpui::TestAppContext) {
+        let _warp = crate::warp::WARP_SERIAL
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let dir = crate::testsync::Scratch::new("beside-focus");
+        let (ws, _host, cx) = attached_window(&dir, cx);
+        let person = ws.read_with(cx, pane_at(0));
+        let agent = ws.read_with(cx, pane_at(1));
+        let typing = |p: &Entity<TerminalView>, cx: &mut gpui::VisualTestContext| {
+            cx.update(|w, cx| p.focus_handle(cx).is_focused(w))
+        };
+        assert!(typing(&person, cx));
+        let doc = dir.join("plan.md");
+        std::fs::write(&doc, "# Plan\n").unwrap();
+        let ask = |by: crate::docopen::Asker, cx: &mut gpui::VisualTestContext| {
+            let target = crate::docopen::drawable_document(&doc).expect("a Markdown file");
+            let (tx, rx) = std::sync::mpsc::channel();
+            let _fork = crate::testsync::forks_and_locks();
+            agent.update(cx, |v, cx| v.request_beside(target, None, by, Some(tx), cx));
+            settle(cx);
+            rx.try_recv().expect("it says what it did")
+        };
+        // Split, and then the same file again, which is already on screen.
+        for said in ["ok beside pane", "ok shown in pane"] {
+            let answer = ask(crate::docopen::Asker::Mcp, cx);
+            assert!(answer.starts_with(said), "{answer}");
+            assert!(typing(&person, cx), "{answer}: the keyboard moved");
+        }
+        let answer = ask(crate::docopen::Asker::Ctl, cx);
+        assert!(answer.starts_with("ok focused pane"), "{answer}");
+        assert!(!typing(&person, cx), "a person's own ask still goes there");
     }
 
     #[gpui::test]
@@ -45595,7 +46856,7 @@ mod tests {
         // The colour wheel belongs to the group (and to the tab's own ctrl+click
         // tray), not to the tab row. Checked inside the Task arm specifically,
         // because the group arm legitimately has one.
-        let task_at = menus.find("BarMenu::Task(i) => {").expect("the task arm");
+        let task_at = menus.find("BarMenu::Task(id) => {").expect("the task arm");
         let task_arm = &menus[task_at..];
         // The rows are drawn from the language pack, so the arm is read for
         // the field each row draws and the English table for its words.
@@ -51340,6 +52601,165 @@ mod tests {
         );
     }
 
+    /// An ask that changes nothing when it is answered: its pane is gone.
+    fn idle_ask() -> access::Ask {
+        access::Ask {
+            change: access::Change::ClosePane,
+            pid: None,
+            target_key: None,
+            title: None,
+            why: "synthetic".into(),
+            at: Instant::now(),
+            risk: None,
+            prompts: 1,
+            reads: None,
+            ask_id: None,
+        }
+    }
+
+    /// Three agents ask; the person is on the second when the first withdraws.
+    /// `y` is about the ask the cursor was on, wherever that row is now, and an
+    /// ask that slid under the cursor by itself is not answered by a press
+    /// already on its way, or by a key still held down.
+    #[gpui::test]
+    fn y_answers_the_ask_a_person_was_reading(cx: &mut gpui::TestAppContext) {
+        let (ws, cx) = window_of_tabs(3, cx);
+        let settle = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|w, _| w.refresh());
+            cx.run_until_parked();
+        };
+        let panes = ws.read_with(cx, |ws, _| ws.every_view());
+        let ask = |i: usize, on: bool, cx: &mut gpui::VisualTestContext| {
+            panes[i].update(cx, |v, _| v.access_ask = on.then(idle_ask));
+        };
+        let asking = |cx: &mut gpui::VisualTestContext| -> Vec<bool> {
+            panes
+                .iter()
+                .map(|p| p.read_with(cx, |v, _| v.access_ask.is_some()))
+                .collect()
+        };
+        for i in 0..3 {
+            ask(i, true, cx);
+            std::thread::sleep(Duration::from_millis(2)); // each older than the next
+        }
+        settle(cx);
+        cx.simulate_keystrokes("alt-q");
+        settle(cx);
+        cx.simulate_keystrokes("down");
+        settle(cx);
+        ask(0, false, cx);
+        settle(cx);
+        cx.simulate_keystrokes("y");
+        settle(cx);
+        assert_eq!(asking(cx), [false, false, true], "the ask that was read");
+
+        // The third row has come under the cursor by itself.
+        cx.simulate_keystrokes("y");
+        assert_eq!(
+            asking(cx),
+            [false, false, true],
+            "a press already on its way"
+        );
+        ws.update(cx, |ws, _| {
+            ws.rail_slid = Instant::now().checked_sub(RAIL_SETTLES);
+        });
+        ws.update(cx, |ws, cx| assert!(ws.rail_typed("y", true, cx)));
+        assert_eq!(asking(cx), [false, false, true], "a key still held down");
+
+        // The same pane withdraws that ask and makes another.
+        ask(2, true, cx);
+        settle(cx);
+        cx.simulate_keystrokes("y");
+        assert_eq!(asking(cx), [false, false, true], "another ask from it");
+        ws.update(cx, |ws, _| {
+            ws.rail_slid = Instant::now().checked_sub(RAIL_SETTLES);
+        });
+        cx.simulate_keystrokes("y");
+        assert_eq!(asking(cx), [false, false, false], "once it has been seen");
+    }
+
+    /// The queue docked beside a terminal: what is typed at the terminal is the
+    /// terminal's, though every letter of it is one of the queue's keys.
+    #[gpui::test]
+    fn a_docked_queue_leaves_typing_to_the_terminal_beside_it(cx: &mut gpui::TestAppContext) {
+        let (ws, cx) = window_of_tabs(2, cx);
+        let settle = |cx: &mut gpui::VisualTestContext| {
+            for _ in 0..2 {
+                cx.update(|w, _| w.refresh());
+                cx.run_until_parked();
+            }
+        };
+        cx.simulate_resize(size(px(1600.), px(900.)));
+        cx.update(|w, cx| {
+            ws.update(cx, |ws, cx| {
+                ws.rail_pinned = true;
+                ws.activate_tab(0, w, cx);
+                ws.focus_active(w, cx);
+            })
+        });
+        settle(cx);
+        let panes = ws.read_with(cx, |ws, _| ws.every_view());
+        panes[1].update(cx, |v, _| v.access_ask = Some(idle_ask()));
+        settle(cx);
+        let waits = |cx: &mut gpui::VisualTestContext| {
+            panes[1].read_with(cx, |v, _| v.access_ask.is_some())
+        };
+        let docked = |cx: &mut gpui::VisualTestContext| {
+            ws.read_with(cx, |ws, _| ws.rail_open && ws.rail_docked())
+        };
+        let echoed = |cx: &mut gpui::VisualTestContext, text: &str| {
+            for _ in 0..400 {
+                cx.update(|w, _| w.refresh());
+                cx.run_until_parked();
+                if panes[0].read_with(cx, |v, _| v.fixture_screen_text().contains(text)) {
+                    return true;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            false
+        };
+        // A quiet terminal proves nothing: it takes typing first.
+        std::thread::sleep(Duration::from_millis(200));
+        cx.simulate_keystrokes("h i");
+        assert!(echoed(cx, "hi"), "the terminal takes typing");
+        cx.simulate_keystrokes("alt-q");
+        settle(cx);
+        assert!(docked(cx), "it opened docked");
+
+        // A click on the terminal beside it.
+        cx.simulate_click(point(px(700.), px(450.)), gpui::Modifiers::none());
+        settle(cx);
+        cx.simulate_keystrokes("y n o b p 1 enter");
+        assert!(echoed(cx, "ynobp1"), "the terminal has all of it");
+        assert!(waits(cx), "and nobody said yes");
+        assert!(docked(cx), "the queue is where it was");
+
+        // Its key gives it the keyboard again. A letter it has no use for is
+        // typing, and so is all that follows.
+        cx.simulate_keystrokes("alt-q");
+        settle(cx);
+        cx.simulate_keystrokes("a y");
+        assert!(echoed(cx, "ay"), "typed on at the terminal");
+        assert!(waits(cx) && docked(cx));
+
+        // Going to another tab takes the keys along.
+        cx.simulate_keystrokes("alt-q");
+        settle(cx);
+        cx.update(|w, cx| ws.update(cx, |ws, cx| ws.activate_tab(1, w, cx)));
+        settle(cx);
+        cx.simulate_keystrokes("y");
+        assert!(waits(cx) && docked(cx), "that was typed at the other pane");
+
+        // And with the keys, `y` answers; Escape then folds it.
+        cx.simulate_keystrokes("alt-q");
+        settle(cx);
+        cx.simulate_keystrokes("y");
+        settle(cx);
+        assert!(!waits(cx) && docked(cx), "answered, and still docked");
+        cx.simulate_keystrokes("escape");
+        assert!(!docked(cx), "Escape is the queue's while it has the keys");
+    }
+
     /// One list, indexed by the cursor, the number keys and the hit test alike.
     ///
     /// The queue collapses the unknown lane into a single line at the bottom, so
@@ -51370,7 +52790,7 @@ mod tests {
         assert!(drawable < desktop && drawable < float, "{body}");
         assert!(body.contains("workbench::Face::Terminal | workbench::Face::Workbench"));
         assert!(
-            body.contains("self.rail_close()"),
+            body.contains("self.rail_leave()"),
             "the queue gets out of the way"
         );
         // The row's own click takes the same road as the key.
@@ -51988,6 +53408,7 @@ mod tests {
             loc: EditBuffer::seeded(""),
             field: LogoField::Name,
             selected: 0,
+            scroll: gpui::ScrollHandle::new(),
             order: Vec::new(),
             candidates: vec![
                 mk("/r/new.png", "new.png", 99, LogoTier::Recent),
@@ -52201,6 +53622,47 @@ mod tests {
             "an unread savings face must say so — a blank card under a \
              \"token savings\" wordmark reads as zero saved"
         );
+    }
+
+    /// A plugin is a program that may take ten seconds over each answer, so the
+    /// window never waits for one itself.
+    #[test]
+    fn a_plugin_is_never_waited_for_on_the_windows_thread() {
+        for (door, call) in [
+            ("fn harvest_agent(", "plugins::harvest("),
+            ("fn fetch_savings(", "plugins::savings("),
+        ] {
+            let body = live_fn(door);
+            let off = body
+                .find(".background_executor()")
+                .unwrap_or_else(|| panic!("{door} leaves the window's thread"));
+            let asked = body.find(call).expect(call);
+            assert!(off < asked, "{door} asks before it leaves the thread");
+            assert_eq!(body.matches(call).count(), 1, "{door} asks once");
+        }
+    }
+
+    /// A reading replaces the last one; a refusal says why in its place; and an
+    /// answer that is not a reading is shown as it came.
+    #[gpui::test]
+    fn the_savings_card_shows_what_the_plugin_answered(cx: &mut gpui::TestAppContext) {
+        let _warp = crate::warp::WARP_SERIAL
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let (ws, cx) = window_of_tabs(1, cx);
+        ws.update(cx, |ws, _| {
+            ws.savings_reading = true;
+            ws.take_savings(Ok(r#"{"tokens_saved": 42}"#.into()));
+            assert!(!ws.savings_reading);
+            assert_eq!(ws.savings_view.as_ref().map(|v| v.tokens_saved), Some(42));
+            assert_eq!(ws.savings_status, None);
+            ws.take_savings(Err("no answer in 10s".into()));
+            assert!(ws.savings_view.is_none());
+            let why = ws.savings_status.take().expect("why");
+            assert!(why.contains("no answer in 10s"), "{why}");
+            ws.take_savings(Ok("lean-ctx is not set up".into()));
+            assert_eq!(ws.savings_status.as_deref(), Some("lean-ctx is not set up"));
+        });
     }
 
     #[test]
@@ -53305,6 +54767,9 @@ mod tests {
             "the English every older session file carries stopped being recognised"
         );
         for l in lang::Lang::ALL {
+            for n in [duplicate_leaf_note_in(l), silent_host_note_in(l)] {
+                assert!(n.text.chars().count() <= 100, "{l:?}: {}", n.text);
+            }
             let n = duplicate_leaf_note_in(l);
             let saved = SavedNote {
                 title: n.title,
@@ -56438,18 +57903,21 @@ fn main() {
     // split. An explicitly-scratch launch never hosts either way.
     let hosted = !std::env::var("TD_NO_SESSIOND")
         .is_ok_and(|v| matches!(v.trim(), "1" | "on" | "true" | "yes"));
+    // Set when this session's host is there and would not answer: the window then
+    // stands beside the session instead of bringing it back.
+    let mut beside = false;
     let (key, claim, host) = if let (Some(far), Some(socket)) = (far::current(), &far_socket) {
         // Another machine's session. The host is the far one, reached through
         // the socket ssh carries here, and nothing else will do: there is no
         // falling back to a window that owns its own terminals, because the
         // layout this window is about to read describes the far machine's
         // work, and running it here would start its agents on this one.
-        match hostctl::HostLink::attach_at(socket) {
-            Ok(link) => {
+        match hostctl::reach(hostctl::HostLink::attach_at(socket), socket, || false) {
+            Ok(host) => {
                 eprintln!(
                     "terminal-delight: attached to {}'s session '{}' over ssh",
                     far.name,
-                    link.session()
+                    host.link.session()
                 );
                 (
                     far.local_key(),
@@ -56457,10 +57925,10 @@ fn main() {
                         owned: true,
                         lock: None,
                     },
-                    Some(link),
+                    Some(host),
                 )
             }
-            Err(err) => {
+            Err(hostctl::Unreached { err, .. }) => {
                 let why = format!(
                     "{}: its session host did not take this window ({err})",
                     far.name
@@ -56510,20 +57978,36 @@ fn main() {
                     hostctl::spawn_host(&resolved.id, hostctl::SPAWN_BUDGET)
                 }
             };
-            match reached {
-                Ok(link) => {
+            let held = || host::session_is_held(&instance::config_dir(), &resolved.id);
+            match hostctl::reach(reached, &hostproto::host_socket_path(&resolved.id), held) {
+                Ok(host) => {
                     eprintln!(
                         "terminal-delight: attached to the session host for session '{}'",
-                        link.session()
+                        host.link.session()
                     );
-                    Some(link)
+                    Some(host)
                 }
-                Err(err) => {
+                // Its terminals are still running, so the session is not this
+                // window's to bring back: every agent in the file would be
+                // started a second time, in a conversation it is already in.
+                Err(hostctl::Unreached { err, running: true }) => {
+                    eprintln!(
+                        "terminal-delight: the session host for session '{0}' is running and did \
+                         not answer ({err}); opening an empty window beside it. If it never \
+                         answers, end `terminal-delight serve --session {0}` and the next window \
+                         brings the session back from its file",
+                        resolved.id
+                    );
+                    beside = true;
+                    None
+                }
+                Err(hostctl::Unreached { err, .. }) => {
                     // Say it plainly and open anyway. A terminal that opens
                     // without its host is a bad day; a terminal that refuses to
                     // open is a worse one.
                     eprintln!(
-                        "terminal-delight: could not reach a session host for session                          '{}' ({err}); opening a window that owns its own terminals",
+                        "terminal-delight: could not reach a session host for session \
+                         '{}' ({err}); opening a window that owns its own terminals",
                         resolved.id
                     );
                     None
@@ -56536,7 +58020,7 @@ fn main() {
         (
             resolved.id,
             instance::Claim {
-                owned: true,
+                owned: !beside,
                 lock: None,
             },
             link,
@@ -56578,6 +58062,14 @@ fn main() {
         cwd: Some(dir.to_string_lossy().into_owned()),
         ..Default::default()
     });
+    let seed = if beside {
+        Some(session::PaneRestore {
+            note: Some(silent_host_note_in(load_state().lang)),
+            ..open_seed.clone().unwrap_or_default()
+        })
+    } else {
+        seed
+    };
     // A demo window keeps the plain name: it is a faithful twin for screen
     // sharing, not a workspace's scratch terminal.
     let title = if let Some(t) = contract.as_ref().and_then(|c| c.title.clone()) {
@@ -56766,8 +58258,8 @@ fn main() {
                     cx.new(|cx| Workspace::new_demo(window, cx))
                 } else if scratch {
                     cx.new(|cx| Workspace::new_scratch(seed.clone(), window, cx))
-                } else if let Some(link) = host.clone() {
-                    cx.new(|cx| Workspace::new_attached(AttachCtx { link }, window, cx))
+                } else if let Some(host) = host.clone() {
+                    cx.new(|cx| Workspace::new_attached(host, window, cx))
                 } else {
                     cx.new(|cx| Workspace::new(open_seed.clone(), window, cx))
                 }

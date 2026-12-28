@@ -206,6 +206,11 @@ keys and the workbench each have rules that no compiler checks.
 
 ## The session host
 
+- **No answer from a session host is not "no host".** Before a window brings a session
+  back from its file it asks two things: does anything listen on the socket, and is
+  `sessions/<key>.host.lock` held (`hostctl::reach`). If either says yes, every agent in
+  that file is still running and restoring starts each one twice. Found by pausing a
+  host with SIGSTOP and opening a second window: four stand-in agents became eight.
 - **Never make a feature depend on a new field from the session host.** The host owns the
   PTYs, so a field it must send works only after someone ends every pane in the session;
   until then it fails against every running host. Ask the kernel instead: the session

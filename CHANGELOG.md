@@ -119,6 +119,62 @@ reaches 1.0. Until then, `0.x` minor bumps may include breaking changes.
 
 ### Windows and hosts
 
+- **A session whose host is slow to answer is not started a second time.** A window
+  that got no answer within a quarter of a second or so took the session for one with
+  nothing running, and typed every agent's resume line again beside the agents that
+  were still there. It now waits up to ten seconds, and if there is still no answer it
+  opens an empty window with a note on it and leaves the session alone.
+- **A pane rebuilt behind you does not take the keyboard.** When the window took a
+  pane again to repair its picture, or an agent woke another that was asleep, the rest
+  of what you were typing went to that pane. A document an agent opens beside itself
+  leaves your keyboard alone too.
+- **"Close this tab?" closes the tab it asked about.** When the program in an earlier
+  tab ended while the question was up, the question moved to the next tab and Enter
+  closed that one. A name being typed and an open tab menu could move the same way.
+- **Taking back a closed tab brings its group back.** Closing the only tab of a group
+  or a project and pressing Ctrl+Shift+Z returned the tab without them. A pane taken
+  back goes to the tab it left, not to the first tab without a name.
+- **"Remove from group" and "ungroup" leave a tab in its project.** It used to drop
+  out of both.
+- **Moving a tab with the keyboard moves it one place each press.** With tabs of
+  another project between it and its neighbour, some presses did nothing to be seen.
+- **Many agents finishing at once no longer hold the window up.** Every notification
+  kept one of its few worker threads until it was dismissed, which some desktops
+  leave to you.
+- **Harvesting an agent and reading the savings card never freeze the window**, however
+  slow the plugin is.
+- **The "needs me" queue docked beside a terminal leaves your typing alone.** It used to
+  take every `y`, `n`, `o`, `b`, `p`, digit and Enter typed at the terminal next to it, and
+  a `y` said yes to an agent waiting for permission. Click a terminal, go to one or start
+  typing and the keys are the terminal's; Alt+Q gives them back to the queue. Going to a
+  pane from a docked queue leaves the queue where it is.
+- **`y` and `n` answer the request you were reading.** The cursor stays on its row when a
+  row above leaves the queue. A request that slides under the cursor by itself is not
+  answered for half a second, or by a key held down.
+- **Lowering what one agent may do to another lowers it.** On the Threshing Floor two agents
+  in different orgs could end up with two lines, one drawn from an org and one from the
+  System Map, and the stronger one counted. They have one line now, the last one drawn, and
+  a question asked under the old one is dropped with it.
+- **Asks you grant an agent for a while no longer cost it the line it had.** When the three
+  asks are used up, an agent you had let read a pane can read it again.
+- **Moving an agent to another org says when it loses a line to a whole org**, and deleting
+  an org counts those lines too. Escape on "Delete this org?" closes the question and leaves
+  the Threshing Floor open.
+- **A result in find (Ctrl+Shift+F) or lookup (Alt+L) opens the tab it names**, though a
+  tab before it has closed while the panel was open. Shift+Tab goes back up the list.
+- **Undo leaves a key where it is now.** A tab brought back no longer shares its
+  Alt+Shift letter, or a pane its Alt number, with whatever was given it since.
+- **The highlighted folder in Launch Agent is always on screen**, and so is the
+  highlighted picture when choosing a pane's logo. The arrows used to run on past the
+  last row shown, and Enter started an agent in a folder you could not see.
+- **Alt+W and Alt+R act on the pane you were in** when a panel has just closed, where
+  they could take the first pane of the tab.
+- **One Escape closes a tab group's menu**, and the menu keeps working when the group's
+  first tab ends.
+- **Dragging the last pane out of a group leaves no empty group behind**, and a pane
+  dropped on a folded branch opens it.
+- **A press on the skills list is about the skill you pressed**, though another window has
+  changed the list since.
 - **A host that is slow to save its session is waited for** when it is asked to stop
   after an update or an uninstall. The command used to say "Resource temporarily
   unavailable" and fail, though the host did stop.
