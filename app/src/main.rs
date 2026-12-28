@@ -56311,6 +56311,12 @@ fn main() {
     if prints_and_exits(&launch) {
         quiet_on_a_closed_pipe();
     }
+    if !matches!(launch, Launch::Reply { .. }) {
+        if let Err(why) = ctl::own_fallback_dir() {
+            eprintln!("terminal-delight: {why}. Set XDG_RUNTIME_DIR to a folder of your own.");
+            std::process::exit(1);
+        }
+    }
     let (open_here, contract) = match launch {
         Launch::Verb(verb) => {
             let code = match verb {

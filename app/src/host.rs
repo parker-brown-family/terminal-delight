@@ -2052,7 +2052,11 @@ pub fn run_cli(args: &[String]) -> i32 {
         if host.shutdown.load(Ordering::SeqCst) {
             break;
         }
-        let Ok(stream) = stream else { continue };
+        let Ok(stream) = stream else {
+            // Out of file descriptors, the next try fails at once too.
+            std::thread::sleep(crate::ctl::ACCEPT_PAUSE);
+            continue;
+        };
         let serving = host.clone();
         std::thread::spawn(move || serve_connection(&serving, stream));
     }
