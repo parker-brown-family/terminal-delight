@@ -133,6 +133,9 @@ broken.
 9. **One list answers the cursor, the number keys and the click.** The unknown
    lane collapses, so "row 4 on screen" and "row 4 in the projection" differ on
    any real fleet. → `the_cursor_and_the_click_resolve_a_row_through_the_same_list`
+    The cursor itself stands on a pane's row and follows it when rows above
+    leave; an ask that came under it by itself waits half a second before `y` or
+    `n` answers it. → `y_answers_the_ask_a_person_was_reading`
 10. **One door opens and shuts the queue**, because the lifecycle is three things
     and a call site that remembers two is a bug that looks like a feature. →
     `nothing_flips_the_queue_open_without_running_its_lifecycle`
@@ -150,6 +153,10 @@ broken.
     and `n` are the only callers of `rail_answer`, and neither agent-facing file
     can name it. → `an_ask_is_answered_only_by_the_rails_buttons_and_keys`,
     `no_agent_facing_surface_can_answer_an_ask`
+15. **A docked queue has the keyboard only when it was given it.** Its key gives
+    it; a click on a terminal, going to one, or a letter the queue has no use for
+    takes it back, and the queue stays where it is. Floating, it always has it. →
+    `a_docked_queue_leaves_typing_to_the_terminal_beside_it`
 
 ## How to change it
 

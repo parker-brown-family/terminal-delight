@@ -1838,7 +1838,7 @@ mod tests {
     fn the_queue_takes_no_key_while_the_composer_is_up() {
         let src = include_str!("main.rs");
         let at = src
-            .find("&& (ws.rail_key(key, cx) || ws.art_key(key, cx))")
+            .find("&& (ws.rail_typed(key, ev.is_held, cx) || ws.art_key(key, cx))")
             .expect("the queue's capture-phase keys");
         let guard = &src[at.saturating_sub(400)..at];
         assert!(

@@ -143,6 +143,14 @@ reaches 1.0. Until then, `0.x` minor bumps may include breaking changes.
   leave to you.
 - **Harvesting an agent and reading the savings card never freeze the window**, however
   slow the plugin is.
+- **The "needs me" queue docked beside a terminal leaves your typing alone.** It used to
+  take every `y`, `n`, `o`, `b`, `p`, digit and Enter typed at the terminal next to it, and
+  a `y` said yes to an agent waiting for permission. Click a terminal, go to one or start
+  typing and the keys are the terminal's; Alt+Q gives them back to the queue. Going to a
+  pane from a docked queue leaves the queue where it is.
+- **`y` and `n` answer the request you were reading.** The cursor stays on its row when a
+  row above leaves the queue. A request that slides under the cursor by itself is not
+  answered for half a second, or by a key held down.
 - **A result in find (Ctrl+Shift+F) or lookup (Alt+L) opens the tab it names**, though a
   tab before it has closed while the panel was open. Shift+Tab goes back up the list.
 - **Undo leaves a key where it is now.** A tab brought back no longer shares its

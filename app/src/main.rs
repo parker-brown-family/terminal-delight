@@ -1985,6 +1985,15 @@ fn left_bar_visible(saved: Option<bool>, scratch: bool, demo: bool) -> bool {
 /// it.
 const RAIL_PIN_MIN_W: f32 = 1280.0;
 
+/// One row of the queue: its pane and, for an ask, when the ask was made, so
+/// a second ask from the same pane is another row.
+type RailRow = (u64, Option<Instant>);
+
+/// How long a row that slid under the cursor by itself is on screen before `y`
+/// or `n` answers it. A person's press takes about a quarter of a second to
+/// follow what they saw, so an earlier one was meant for the row that left.
+const RAIL_SETTLES: Duration = Duration::from_millis(500);
+
 /// Is this window wide enough to dock the queue?
 ///
 /// Pure, and tested at the two widths that matter: a tiled pane, and a full
@@ -5648,9 +5657,23 @@ struct Workspace {
     /// Which rows have already been looked at. Survives the queue closing, and
     /// is the queue's half of the bell's own acknowledgement contract.
     rail_seen: attention::Seen,
-    /// The keyboard cursor over the waiting rows, clamped against the live
-    /// length every frame because a row can leave between two keystrokes.
+    /// The keyboard cursor over the waiting rows. It stands on a pane's row
+    /// (`rail_at`) and this is where that row is drawn now: rows leave while a
+    /// person reads, and a cursor kept as a number alone was on the next
+    /// agent's ask when they pressed `y`. Settled once a frame by
+    /// [`Workspace::rail_settle`].
     rail_cursor: usize,
+    /// The row the cursor stands on: its pane and, for an ask, when it was made.
+    rail_at: Option<RailRow>,
+    /// When the cursor came to stand on another row with nobody moving it.
+    /// `y` and `n` answer nothing until [`RAIL_SETTLES`] has passed.
+    rail_slid: Option<Instant>,
+    /// A docked queue has the keyboard. It takes it when it is opened, or asked
+    /// for again with its key, and gives it back to the terminals when a person
+    /// clicks one, goes to one or types. A floating queue always has it.
+    rail_keys: bool,
+    /// The pane a person was in when a docked queue took the keyboard.
+    rail_over: Option<EntityId>,
     /// The queue's painted rect, captured each frame. This is the SAME rect
     /// registered as its warp tube, so a click normalises into it and applies
     /// the identical barrel map the shader gathers with — the curve-aware
@@ -7556,6 +7579,10 @@ impl Workspace {
             rail_order: Vec::new(),
             rail_seen: attention::Seen::default(),
             rail_cursor: 0,
+            rail_at: None,
+            rail_slid: None,
+            rail_keys: false,
+            rail_over: None,
             rail_bounds: Arc::new(Mutex::new(None)),
             rail_hits: Arc::new(Mutex::new(Vec::new())),
             rail_frame: 0,
@@ -23754,7 +23781,7 @@ impl Workspace {
         // The attention queue draws over everything and is the cheapest thing to
         // dismiss, so it goes first: Esc with the queue open should fold the
         // queue, never the wall underneath it.
-        if self.rail_open {
+        if self.rail_has_keys() {
             self.rail_close();
             return true;
         }
@@ -29808,14 +29835,99 @@ impl Workspace {
     /// releases the order back to the live projection. There were four places
     /// that flipped the flag before this existed, and the hit test is about to
     /// add a fifth.
+    ///
+    /// A docked queue stays on screen after the keyboard has gone back to a
+    /// terminal. Its key then gives the keyboard back to it, in the order of
+    /// now, and a second press shuts it.
     fn rail_toggle(&mut self, cx: &mut Context<Self>) {
-        if self.rail_open {
+        if self.rail_has_keys() {
             self.rail_close();
-        } else {
-            let (items, _) = self.rail_rows(cx);
-            self.rail_order = attention::order_of(&items);
-            self.rail_cursor = 0;
+            return;
+        }
+        let (items, _) = self.rail_rows(cx);
+        self.rail_order = attention::order_of(&items);
+        let (rows, _) = self.rail_waiting(cx);
+        self.rail_point(0, &rows);
+        self.rail_keys = true;
+        self.rail_over = None;
+        if !self.rail_open {
             self.rail_open = true;
+        }
+    }
+
+    /// Does a plain key belong to the queue? While it floats over the panes,
+    /// always. Docked beside them it is part of the window, and what is typed
+    /// at the terminal next to it is that terminal's: it used to take every
+    /// `y`, `n`, `o`, `b`, `p`, digit and Enter, and a `y` typed at a shell
+    /// said yes to an agent's ask.
+    fn rail_has_keys(&self) -> bool {
+        self.rail_open && (self.rail_keys || !self.rail_docked())
+    }
+
+    /// A docked queue gives the keyboard back and stays where it is.
+    fn rail_rest(&mut self) {
+        self.rail_mark_seen();
+        self.rail_keys = false;
+        self.rail_over = None;
+    }
+
+    /// The person has been sent somewhere from the queue. A floating one is in
+    /// the way and shuts; a docked one is what they are working through.
+    fn rail_leave(&mut self) {
+        if self.rail_docked() {
+            self.rail_rest();
+        } else {
+            self.rail_close();
+        }
+    }
+
+    /// What makes a row itself: see [`RailRow`].
+    fn rail_row_of(it: &attention::AttentionItem) -> RailRow {
+        (it.pane, it.ask.as_ref().and(it.observed_at))
+    }
+
+    /// Where the cursor's row is drawn among `rows`: with its pane, or where
+    /// it last was when that pane has left the queue.
+    fn rail_row(&self, rows: &[attention::AttentionItem]) -> usize {
+        self.rail_at
+            .and_then(|(pane, _)| rows.iter().position(|it| it.pane == pane))
+            .unwrap_or_else(|| self.rail_cursor.min(rows.len().saturating_sub(1)))
+    }
+
+    /// A person put the cursor on row `at`.
+    fn rail_point(&mut self, at: usize, rows: &[attention::AttentionItem]) {
+        self.rail_cursor = at;
+        self.rail_at = rows.get(at).map(Self::rail_row_of);
+        self.rail_slid = None;
+    }
+
+    /// A person clicked row `at`, as it is drawn.
+    fn rail_point_at(&mut self, at: usize, cx: &App) {
+        let (rows, _) = self.rail_waiting(cx);
+        self.rail_point(at, &rows);
+    }
+
+    /// Once a frame while the queue is open: keep the cursor on its row, note
+    /// when it had to move to another, and take the keyboard off a docked
+    /// queue when the person has gone to another pane.
+    fn rail_settle(&mut self, window: &Window, cx: &mut Context<Self>) {
+        if !self.rail_open {
+            return;
+        }
+        if self.rail_docked() && self.rail_keys {
+            let here = self.focused_leaf(window, cx).map(|p| p.entity_id());
+            if self.rail_over.is_some() && self.rail_over != here {
+                self.rail_rest();
+            } else {
+                self.rail_over = here;
+            }
+        }
+        let (rows, _) = self.rail_waiting(cx);
+        self.rail_cursor = self.rail_row(&rows);
+        let now = rows.get(self.rail_cursor).map(Self::rail_row_of);
+        if now != self.rail_at {
+            self.rail_at = now;
+            self.rail_slid = Some(Instant::now());
         }
     }
 
@@ -29836,6 +29948,17 @@ impl Workspace {
         if !self.rail_open {
             return;
         }
+        self.rail_mark_seen();
+        self.rail_order.clear();
+        self.rail_at = None;
+        self.rail_slid = None;
+        self.rail_keys = false;
+        self.rail_over = None;
+        self.rail_open = false;
+    }
+
+    /// Everything the painter last drew has been looked at.
+    fn rail_mark_seen(&mut self) {
         let shown = self
             .rail_shown
             .lock()
@@ -29843,8 +29966,6 @@ impl Workspace {
             .unwrap_or_default();
         self.rail_seen.mark(&shown);
         self.rail_seen.retain_live(&shown);
-        self.rail_order.clear();
-        self.rail_open = false;
     }
 
     /// The queue as it is currently drawn: projected live, then reordered onto
@@ -29892,7 +30013,7 @@ impl Workspace {
     /// can decline the keystroke rather than swallow it.
     fn rail_activate(&mut self, open_deliverable: bool, cx: &mut Context<Self>) -> bool {
         let (items, panes) = self.rail_waiting(cx);
-        let Some(it) = items.get(self.rail_cursor) else {
+        let Some(it) = items.get(self.rail_row(&items)) else {
             return false;
         };
         if open_deliverable {
@@ -29906,7 +30027,7 @@ impl Workspace {
             return false;
         };
         self.pending_jump = Some(id);
-        self.rail_close();
+        self.rail_leave();
         true
     }
 
@@ -30108,7 +30229,7 @@ impl Workspace {
         // opens as below.
         if docopen::artifact_place() == docopen::ArtifactPlace::Side && self.rail_put_side(href, cx)
         {
-            self.rail_close();
+            self.rail_leave();
             return;
         }
         let Some(target) = deliverable_file(href).and_then(|p| docopen::drawable_document(&p))
@@ -30134,7 +30255,7 @@ impl Workspace {
         if said.starts_with("err") {
             pane::open_with_system(href);
         } else {
-            self.rail_close();
+            self.rail_leave();
         }
     }
 
@@ -30147,7 +30268,7 @@ impl Workspace {
     /// go, and `o` still hands anything to the desktop.
     fn rail_open_beside(&mut self, cx: &mut Context<Self>) -> bool {
         let (items, panes) = self.rail_waiting(cx);
-        let Some(it) = items.get(self.rail_cursor) else {
+        let Some(it) = items.get(self.rail_row(&items)) else {
             return false;
         };
         let Some(target) = it
@@ -30172,8 +30293,23 @@ impl Workspace {
         declarer.update(cx, |v, cx| {
             v.request_beside(target, None, docopen::Asker::Rail, None, cx)
         });
-        self.rail_close();
+        self.rail_leave();
         true
+    }
+
+    /// A plain key while the queue may have the keyboard. A docked queue gives
+    /// it back at the first key it has no use for: that is a person typing at
+    /// the terminal beside it.
+    fn rail_typed(&mut self, key: &str, held: bool, cx: &mut Context<Self>) -> bool {
+        if !self.rail_has_keys() {
+            return false;
+        }
+        let took = self.rail_key(key, held, cx);
+        if !took && self.rail_docked() {
+            self.rail_rest();
+            cx.notify();
+        }
+        took
     }
 
     /// The queue owns the keyboard while it is open. Returns whether the press
@@ -30182,14 +30318,17 @@ impl Workspace {
     ///
     /// Esc is NOT handled here: it goes through `close_popups` with every other
     /// overlay in the window, so the one dismissal path stays one path.
-    fn rail_key(&mut self, key: &str, cx: &mut Context<Self>) -> bool {
+    ///
+    /// `held` is a key repeating because it is still down.
+    fn rail_key(&mut self, key: &str, held: bool, cx: &mut Context<Self>) -> bool {
         if !self.rail_on || !self.rail_open {
             return false;
         }
-        let len = self.rail_waiting(cx).0.len();
-        // Clamp first: rows leave the queue between keystrokes, and a cursor
-        // parked past the end would make `end` a no-op and `up` jump two.
-        self.rail_cursor = self.rail_cursor.min(len.saturating_sub(1));
+        let (rows, _) = self.rail_waiting(cx);
+        let len = rows.len();
+        // Find the row first: rows leave the queue between keystrokes, and a
+        // cursor parked past the end would make `end` a no-op and `up` jump two.
+        self.rail_cursor = self.rail_row(&rows);
         match key {
             "enter" => self.rail_activate(false, cx),
             // A second verb for the second act. The plan is explicit that
@@ -30201,8 +30340,18 @@ impl Workspace {
             // An ask under the cursor, answered. On any other row the key is
             // declined, so it falls through rather than being eaten.
             "y" | "n" => {
-                let (items, _) = self.rail_waiting(cx);
-                match items.get(self.rail_cursor).filter(|it| it.ask.is_some()) {
+                match rows.get(self.rail_cursor).filter(|it| it.ask.is_some()) {
+                    // An answer is about the ask a person read. One that came
+                    // under the cursor by itself a moment ago has not been, and
+                    // a key held down has answered already: both are taken and
+                    // answer nothing.
+                    Some(it)
+                        if held
+                            || self.rail_at != Some(Self::rail_row_of(it))
+                            || self.rail_slid.is_some_and(|t| t.elapsed() < RAIL_SETTLES) =>
+                    {
+                        true
+                    }
                     Some(it) => {
                         let answer = if key == "y" {
                             access::Answer::Yes
@@ -30232,14 +30381,14 @@ impl Workspace {
             // the pane mark of the same digit.
             d if navkeys::row_digit(d).is_some() => {
                 if let Some(next) = navkeys::row_digit(d).filter(|&i| i < len) {
-                    self.rail_cursor = next;
+                    self.rail_point(next, &rows);
                     self.rail_activate(false, cx);
                 }
                 true
             }
             _ => match attention::move_cursor(self.rail_cursor, len, key) {
                 Some(next) => {
-                    self.rail_cursor = next;
+                    self.rail_point(next, &rows);
                     true
                 }
                 None => false,
@@ -30639,7 +30788,13 @@ impl Workspace {
                     MouseButton::Left,
                     cx.listener(|ws, _: &MouseDownEvent, _w, cx| {
                         cx.stop_propagation();
-                        ws.rail_toggle(cx);
+                        // The pointer shows and hides it. Whose keys they are is
+                        // the keyboard's question.
+                        if ws.rail_open {
+                            ws.rail_close();
+                        } else {
+                            ws.rail_toggle(cx);
+                        }
                         cx.notify();
                     }),
                 )
@@ -30889,10 +31044,13 @@ impl Workspace {
             .lock()
             .map(|mut s| *s = attention::shown_keys(waiting.iter().copied()))
             .ok();
-        let cursor = self.rail_cursor.min(waiting.len().saturating_sub(1));
+        // Lit only while the keys are the queue's.
+        let cursor = self
+            .rail_has_keys()
+            .then(|| self.rail_cursor.min(waiting.len().saturating_sub(1)));
         for (row_index, it) in waiting.iter().enumerate() {
             let ink = Self::rail_ink(it.kind, it.ask.as_ref().and_then(|a| a.risk), &th, &sk);
-            let on_cursor = row_index == cursor;
+            let on_cursor = cursor == Some(row_index);
             let unseen = self.rail_seen.is_unseen(it);
             let head = div()
                 .flex()
@@ -31169,7 +31327,7 @@ impl Workspace {
                                     MouseButton::Left,
                                     cx.listener(move |ws, _: &MouseDownEvent, _w, cx| {
                                         cx.stop_propagation();
-                                        ws.rail_cursor = row_index;
+                                        ws.rail_point_at(row_index, cx);
                                         ws.rail_open_beside(cx);
                                         cx.notify();
                                     }),
@@ -31191,9 +31349,9 @@ impl Workspace {
                                     MouseButton::Left,
                                     cx.listener(move |ws, _: &MouseDownEvent, window, cx| {
                                         cx.stop_propagation();
-                                        ws.rail_cursor = row_index;
+                                        ws.rail_point_at(row_index, cx);
                                         if ws.rail_open_side(&side, window, cx) {
-                                            ws.rail_close();
+                                            ws.rail_leave();
                                         }
                                         cx.notify();
                                     }),
@@ -31380,11 +31538,11 @@ impl Workspace {
                     // the cursor's index are the same index.
                     match ws.rail_hit_at(ev.position) {
                         Some(RailAction::Open(i)) => {
-                            ws.rail_cursor = i;
+                            ws.rail_point_at(i, cx);
                             ws.rail_activate(true, cx);
                         }
                         Some(RailAction::Focus(i)) => {
-                            ws.rail_cursor = i;
+                            ws.rail_point_at(i, cx);
                             ws.rail_activate(false, cx);
                         }
                         None => {}
@@ -34669,6 +34827,7 @@ impl Render for Workspace {
                              // reap, so it never lists a pane this frame has already closed.
         let looking = window.is_window_active() && !self.overlay_owns_keyboard();
         self.inbox_tick(looking, cx);
+        self.rail_settle(window, cx);
         // The composer holds the keyboard while it is up. If something else
         // took it — a click on a tab, a pane, the tree — the page is put away
         // rather than left over a terminal that is now being typed into.
@@ -43188,7 +43347,7 @@ impl Render for Workspace {
                     && ws.composer.is_none()
                     && ws.relate.is_none()
                     && !ws.flyout.focused
-                    && (ws.rail_key(key, cx) || ws.art_key(key, cx))
+                    && (ws.rail_typed(key, ev.is_held, cx) || ws.art_key(key, cx))
                 {
                     cx.stop_propagation();
                     cx.notify();
@@ -43202,6 +43361,18 @@ impl Render for Workspace {
             // The mouse's back and forward buttons walk the same trail as
             // Alt+0, from anywhere in the window, before a pane can take them.
             .capture_any_mouse_down(cx.listener(|ws, ev: &MouseDownEvent, _w, cx| {
+                // A press anywhere but on a docked queue is the end of its turn
+                // at the keyboard.
+                if ws.rail_keys && ws.rail_docked() {
+                    let on_it = ws
+                        .rail_bounds
+                        .lock()
+                        .is_ok_and(|b| b.is_some_and(|b| b.contains(&ev.position)));
+                    if !on_it {
+                        ws.rail_rest();
+                        cx.notify();
+                    }
+                }
                 if let MouseButton::Navigate(dir) = ev.button {
                     cx.stop_propagation();
                     ws.trail_step(dir == gpui::NavigationDirection::Back, cx);
@@ -52430,6 +52601,165 @@ mod tests {
         );
     }
 
+    /// An ask that changes nothing when it is answered: its pane is gone.
+    fn idle_ask() -> access::Ask {
+        access::Ask {
+            change: access::Change::ClosePane,
+            pid: None,
+            target_key: None,
+            title: None,
+            why: "synthetic".into(),
+            at: Instant::now(),
+            risk: None,
+            prompts: 1,
+            reads: None,
+            ask_id: None,
+        }
+    }
+
+    /// Three agents ask; the person is on the second when the first withdraws.
+    /// `y` is about the ask the cursor was on, wherever that row is now, and an
+    /// ask that slid under the cursor by itself is not answered by a press
+    /// already on its way, or by a key still held down.
+    #[gpui::test]
+    fn y_answers_the_ask_a_person_was_reading(cx: &mut gpui::TestAppContext) {
+        let (ws, cx) = window_of_tabs(3, cx);
+        let settle = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|w, _| w.refresh());
+            cx.run_until_parked();
+        };
+        let panes = ws.read_with(cx, |ws, _| ws.every_view());
+        let ask = |i: usize, on: bool, cx: &mut gpui::VisualTestContext| {
+            panes[i].update(cx, |v, _| v.access_ask = on.then(idle_ask));
+        };
+        let asking = |cx: &mut gpui::VisualTestContext| -> Vec<bool> {
+            panes
+                .iter()
+                .map(|p| p.read_with(cx, |v, _| v.access_ask.is_some()))
+                .collect()
+        };
+        for i in 0..3 {
+            ask(i, true, cx);
+            std::thread::sleep(Duration::from_millis(2)); // each older than the next
+        }
+        settle(cx);
+        cx.simulate_keystrokes("alt-q");
+        settle(cx);
+        cx.simulate_keystrokes("down");
+        settle(cx);
+        ask(0, false, cx);
+        settle(cx);
+        cx.simulate_keystrokes("y");
+        settle(cx);
+        assert_eq!(asking(cx), [false, false, true], "the ask that was read");
+
+        // The third row has come under the cursor by itself.
+        cx.simulate_keystrokes("y");
+        assert_eq!(
+            asking(cx),
+            [false, false, true],
+            "a press already on its way"
+        );
+        ws.update(cx, |ws, _| {
+            ws.rail_slid = Instant::now().checked_sub(RAIL_SETTLES);
+        });
+        ws.update(cx, |ws, cx| assert!(ws.rail_typed("y", true, cx)));
+        assert_eq!(asking(cx), [false, false, true], "a key still held down");
+
+        // The same pane withdraws that ask and makes another.
+        ask(2, true, cx);
+        settle(cx);
+        cx.simulate_keystrokes("y");
+        assert_eq!(asking(cx), [false, false, true], "another ask from it");
+        ws.update(cx, |ws, _| {
+            ws.rail_slid = Instant::now().checked_sub(RAIL_SETTLES);
+        });
+        cx.simulate_keystrokes("y");
+        assert_eq!(asking(cx), [false, false, false], "once it has been seen");
+    }
+
+    /// The queue docked beside a terminal: what is typed at the terminal is the
+    /// terminal's, though every letter of it is one of the queue's keys.
+    #[gpui::test]
+    fn a_docked_queue_leaves_typing_to_the_terminal_beside_it(cx: &mut gpui::TestAppContext) {
+        let (ws, cx) = window_of_tabs(2, cx);
+        let settle = |cx: &mut gpui::VisualTestContext| {
+            for _ in 0..2 {
+                cx.update(|w, _| w.refresh());
+                cx.run_until_parked();
+            }
+        };
+        cx.simulate_resize(size(px(1600.), px(900.)));
+        cx.update(|w, cx| {
+            ws.update(cx, |ws, cx| {
+                ws.rail_pinned = true;
+                ws.activate_tab(0, w, cx);
+                ws.focus_active(w, cx);
+            })
+        });
+        settle(cx);
+        let panes = ws.read_with(cx, |ws, _| ws.every_view());
+        panes[1].update(cx, |v, _| v.access_ask = Some(idle_ask()));
+        settle(cx);
+        let waits = |cx: &mut gpui::VisualTestContext| {
+            panes[1].read_with(cx, |v, _| v.access_ask.is_some())
+        };
+        let docked = |cx: &mut gpui::VisualTestContext| {
+            ws.read_with(cx, |ws, _| ws.rail_open && ws.rail_docked())
+        };
+        let echoed = |cx: &mut gpui::VisualTestContext, text: &str| {
+            for _ in 0..400 {
+                cx.update(|w, _| w.refresh());
+                cx.run_until_parked();
+                if panes[0].read_with(cx, |v, _| v.fixture_screen_text().contains(text)) {
+                    return true;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            false
+        };
+        // A quiet terminal proves nothing: it takes typing first.
+        std::thread::sleep(Duration::from_millis(200));
+        cx.simulate_keystrokes("h i");
+        assert!(echoed(cx, "hi"), "the terminal takes typing");
+        cx.simulate_keystrokes("alt-q");
+        settle(cx);
+        assert!(docked(cx), "it opened docked");
+
+        // A click on the terminal beside it.
+        cx.simulate_click(point(px(700.), px(450.)), gpui::Modifiers::none());
+        settle(cx);
+        cx.simulate_keystrokes("y n o b p 1 enter");
+        assert!(echoed(cx, "ynobp1"), "the terminal has all of it");
+        assert!(waits(cx), "and nobody said yes");
+        assert!(docked(cx), "the queue is where it was");
+
+        // Its key gives it the keyboard again. A letter it has no use for is
+        // typing, and so is all that follows.
+        cx.simulate_keystrokes("alt-q");
+        settle(cx);
+        cx.simulate_keystrokes("a y");
+        assert!(echoed(cx, "ay"), "typed on at the terminal");
+        assert!(waits(cx) && docked(cx));
+
+        // Going to another tab takes the keys along.
+        cx.simulate_keystrokes("alt-q");
+        settle(cx);
+        cx.update(|w, cx| ws.update(cx, |ws, cx| ws.activate_tab(1, w, cx)));
+        settle(cx);
+        cx.simulate_keystrokes("y");
+        assert!(waits(cx) && docked(cx), "that was typed at the other pane");
+
+        // And with the keys, `y` answers; Escape then folds it.
+        cx.simulate_keystrokes("alt-q");
+        settle(cx);
+        cx.simulate_keystrokes("y");
+        settle(cx);
+        assert!(!waits(cx) && docked(cx), "answered, and still docked");
+        cx.simulate_keystrokes("escape");
+        assert!(!docked(cx), "Escape is the queue's while it has the keys");
+    }
+
     /// One list, indexed by the cursor, the number keys and the hit test alike.
     ///
     /// The queue collapses the unknown lane into a single line at the bottom, so
@@ -52460,7 +52790,7 @@ mod tests {
         assert!(drawable < desktop && drawable < float, "{body}");
         assert!(body.contains("workbench::Face::Terminal | workbench::Face::Workbench"));
         assert!(
-            body.contains("self.rail_close()"),
+            body.contains("self.rail_leave()"),
             "the queue gets out of the way"
         );
         // The row's own click takes the same road as the key.
