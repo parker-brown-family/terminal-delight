@@ -85,6 +85,9 @@ reaches 1.0. Until then, `0.x` minor bumps may include breaking changes.
   list with a plain copy, and left the dotfiles repository behind it unchanged.
 - **Diagnostics hide the whole of a quoted value.** A quote inside a quoted value
   used to end the hiding early.
+- **A file with a space in its name is one file in the project's readings.** It was
+  counted twice once it was both committed and changed again, and two agents
+  changing it were not told.
 
 ### Side panel and documents
 

@@ -712,14 +712,14 @@ fn measure_against_main(c: &mut Checkout, main_ref: &str, porcelain: Option<&str
         (Some(cm), Some(un)) => {
             let mut files: Vec<String> = cm
                 .lines()
-                .map(|l| l.trim().to_string())
+                .map(|l| bare(l).to_string())
                 .filter(|l| !l.is_empty())
                 .collect();
             for l in un.lines() {
                 if l.len() > 3 {
                     // "XY path" — and "XY old -> new" for a rename
                     let p = l[3..].rsplit(" -> ").next().unwrap_or(&l[3..]);
-                    files.push(p.trim().to_string());
+                    files.push(bare(p).to_string());
                 }
             }
             files.sort();
@@ -747,6 +747,17 @@ fn measure_against_main(c: &mut Checkout, main_ref: &str, porcelain: Option<&str
         .and_then(|(code, out)| parse_merge_tree(code, &out))
     };
 }
+
+/// A path as Git printed it, without the quotes around it. `git status` puts
+/// them round a name with a space in it and `git diff` does not, and the same
+/// file has to read the same from both.
+fn bare(path: &str) -> &str {
+    let path = path.trim();
+    path.strip_prefix('"')
+        .and_then(|p| p.strip_suffix('"'))
+        .unwrap_or(path)
+}
+
 const BUDGET: Duration = Duration::from_secs(8);
 
 /// The identity of a repository across its checkouts.
@@ -778,9 +789,12 @@ fn normalise_origin(url: &str) -> String {
         }
     }
     // git@host:owner/repo → host/owner/repo; then drop the host, which is the
-    // part an ssh alias rewrites
-    if let Some(rest) = s.strip_prefix("git@") {
-        s = rest.replacen(':', "/", 1);
+    // part an ssh alias rewrites. The user is `git` nearly always and is
+    // `org-1234` on a company's own GitHub.
+    if let Some((user, rest)) = s.split_once('@') {
+        if !user.contains('/') {
+            s = rest.replacen(':', "/", 1);
+        }
     }
     let s = s.trim_end_matches('/').trim_end_matches(".git");
     // keep owner/repo — the last two segments — and nothing host-specific
@@ -2363,8 +2377,14 @@ mod tests {
             Some("https://github.com/parker-brown-family/terminal-delight"),
             d,
         );
+        // A company on GitHub signs in with a user of its own.
+        let e = repo_identity(
+            Some("org-1234@github.com:parker-brown-family/terminal-delight.git"),
+            d,
+        );
         assert_eq!(a, b);
         assert_eq!(b, c);
+        assert_eq!(c, e);
         assert_eq!(a, "parker-brown-family/terminal-delight");
         assert_eq!(repo_name(&a, Path::new("/x")), "terminal-delight");
         // a local bare origin names the repository by the checkout, not the host
@@ -2794,6 +2814,29 @@ mod tests {
         std::fs::write(dir.join(name), content).unwrap();
         sh(dir, &["git", "add", name]);
         sh(dir, &["git", "commit", "-q", "-m", msg]);
+    }
+
+    /// `git status` quotes a name with a space in it and `git diff` does not:
+    /// one file changed in a commit and again since is one file.
+    #[test]
+    fn a_name_with_a_space_is_one_file_however_git_prints_it() {
+        let rig = Rig::new("spaced");
+        commit_file(&rig.wt, "my notes.txt", "one\n", "notes");
+        std::fs::write(rig.wt.join("my notes.txt"), "two\n").unwrap();
+        let st = scan(&ScanInput {
+            coordination_key: None,
+            scope_key: String::new(),
+            unlocated: vec![],
+            project: Some(1),
+            name: Some("REPO".into()),
+            mine: vec![w(1, "CODEX", &rig.wt)],
+            others: vec![],
+        });
+        let feature = st.checkouts.iter().find(|c| c.root == rig.wt).unwrap();
+        assert_eq!(
+            feature.touched.as_deref(),
+            Some(&["my notes.txt".to_string()][..])
+        );
     }
 
     #[test]
