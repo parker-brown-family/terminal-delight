@@ -516,12 +516,46 @@ pub fn journal_event(path: &Path, event: &Value) -> std::io::Result<()> {
     file.write_all(line.as_bytes())
 }
 
+/// What to store for a document: itself, or for an `update` the stored document
+/// with the fields the update carries put over it.
+///
+/// The file is all a restarted window has. Storing the update alone would lose
+/// whatever it left unmentioned, which on the bench it has just kept.
+fn with_what_it_updates(path: &Path, value: &Value) -> Value {
+    let update = value
+        .as_object()
+        .filter(|m| m.get("op") == Some(&"update".into()));
+    let stored = fs::read(path)
+        .ok()
+        .and_then(|b| serde_json::from_slice(&b).ok());
+    let (Some(update), Some(Value::Object(mut whole))) = (update, stored) else {
+        return value.clone();
+    };
+    if whole.get("op") == Some(&"retire".into()) {
+        return value.clone();
+    }
+    for (key, new) in update {
+        let silent = match new {
+            Value::Null => true,
+            Value::String(s) => s.trim().is_empty(),
+            Value::Array(a) => a.is_empty(),
+            Value::Object(o) => o.is_empty(),
+            _ => false,
+        };
+        if key != "op" && !silent {
+            whole.insert(key.clone(), new.clone());
+        }
+    }
+    Value::Object(whole)
+}
+
 /// Write a surface from inside this process — the CLI's front door, and the
 /// path every test uses to put something on a bench.
 pub fn drop_surface(dir: &Path, name: &str, value: &Value) -> std::io::Result<PathBuf> {
     fs::create_dir_all(dir)?;
     let safe = sanitise(name);
     let path = dir.join(format!("{safe}.json"));
+    let value = &with_what_it_updates(&path, value);
     // THE FILE'S NAME AND THE DOCUMENT'S ID ARE THE SAME THING, so make it so
     // on the way out. `parse` invents an `anon-<hash>` id for a document that
     // carries none — and invents it from the content, so the same surface
@@ -1360,6 +1394,45 @@ mod tests {
             posts[0].surface.as_ref().unwrap().title,
             "Second and longer"
         );
+    }
+
+    /// What a restarted window reads after an update is what the bench held
+    /// before it: the update's fields over the ones it left alone.
+    #[test]
+    fn an_update_is_stored_over_what_it_updates() {
+        let scratch = Scratch::new("update");
+        let dir = scratch.path();
+        let first = json!({
+            "td": "0.1", "id": "s", "kind": "markdown", "title": "Draft",
+            "weight": {"effort": "large"}, "source": {"files": ["/tmp/a.md"]},
+            "model": {"body": "one"}
+        });
+        let update = json!({
+            "td": "0.1", "op": "update", "id": "s", "kind": "markdown", "title": "",
+            "weight": {}, "model": {"body": "two"}
+        });
+        let reopened = || {
+            let mut posts = Feed::new().sweep_pane(dir, NOW);
+            assert_eq!(posts.len(), 1);
+            posts.remove(0).surface
+        };
+        drop_surface(dir, "s", &first).unwrap();
+        drop_surface(dir, "s", &update).unwrap();
+        let s = reopened().unwrap();
+        assert_eq!(s.title, "Draft");
+        assert!(s.weight.effort.is_some() && s.source.is_some());
+        let crate::surface::Kind::Markdown(m) = &s.kind else {
+            panic!("{:?}", s.kind)
+        };
+        assert_eq!(m.body, "two");
+
+        // Nothing is left to add to once it was taken off.
+        let gone = json!({"td": "0.1", "op": "retire", "id": "s"});
+        drop_surface(dir, "s", &gone).unwrap();
+        assert!(reopened().is_none());
+        drop_surface(dir, "s", &update).unwrap();
+        let s = reopened().unwrap();
+        assert!(s.title != "Draft" && s.source.is_none(), "{s:?}");
     }
 
     #[test]

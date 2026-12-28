@@ -38,7 +38,7 @@ use gpui::{
 };
 
 use super::backend::{Backend, Drawn};
-use super::DocumentView;
+use super::{DocumentView, FileStamp};
 use crate::theme::Theme;
 
 /// How far one notch of a wheel that counts in lines moves a picture, in
@@ -176,7 +176,9 @@ pub fn clamp_centre(
         if i * s / sf <= v {
             i / 2.0
         } else {
-            let half = v / 2.0 * sf / s;
+            // Never past the middle, where rounding could put it for a picture
+            // a hair larger than the view: `clamp` ends the program on that.
+            let half = (v / 2.0 * sf / s).min(i / 2.0);
             c.clamp(half, i - half)
         }
     };
@@ -218,12 +220,26 @@ pub struct ImageDoc {
 
 impl ImageDoc {
     pub fn load(path: &Path, cx: &mut Context<DocumentView>) -> Self {
+        Self {
+            loaded: None,
+            zoom: ImageZoom::Fit,
+            centre: None,
+            pan: None,
+            drawn: false,
+            _load: Self::decode(path, cx),
+        }
+    }
+
+    /// Read the file and decode it, and show it once that is done. Until then
+    /// what was shown stays, and it stays for good when the file cannot be
+    /// decoded: a picture is asked for again while it is still being written.
+    fn decode(path: &Path, cx: &mut Context<DocumentView>) -> Task<()> {
         let resource = Resource::Path(Arc::from(path));
         let (decode, _) = cx.fetch_asset::<ImgResourceLoader>(&resource);
         // Out of gpui's cache at once: the task keeps decoding for us, and the
         // pixels it produces are referenced by this view and nothing else.
         cx.remove_asset::<ImgResourceLoader>(&resource);
-        let load = cx.spawn(async move |this, cx| {
+        cx.spawn(async move |this, cx| {
             // Said in the square instead of the picture, in the reader's
             // language as it was when the image was opened.
             let t = &crate::lang::current().strings().parts;
@@ -250,21 +266,32 @@ impl ImageDoc {
                 )),
             };
             this.update(cx, |view, cx| {
-                if let Some(doc) = view.backend.downcast_mut::<ImageDoc>() {
-                    doc.loaded = Some(result);
+                if let Some(old) = view
+                    .backend
+                    .downcast_mut::<ImageDoc>()
+                    .and_then(|doc| doc.show(result))
+                {
+                    cx.drop_image(old, None);
                 }
                 cx.notify();
             })
             .ok();
-        });
-        Self {
-            loaded: None,
-            zoom: ImageZoom::Fit,
-            centre: None,
-            pan: None,
-            drawn: false,
-            _load: load,
+        })
+    }
+
+    /// Take what the file decoded into, and give back the picture it replaces.
+    /// The zoom stays, and so does the place in a picture of the same size.
+    fn show(&mut self, result: Result<Arc<RenderImage>, String>) -> Option<Arc<RenderImage>> {
+        if result.is_err() && matches!(self.loaded, Some(Ok(_))) {
+            return None;
         }
+        let was = self.image_size();
+        let old = self.loaded.replace(result);
+        if was.is_some() && self.image_size() != was {
+            self.centre = None;
+            self.pan = None;
+        }
+        old.and_then(Result::ok)
     }
 
     /// The decoded image's size, once it has decoded into something drawable.
@@ -470,6 +497,12 @@ impl ImageDoc {
         }
     }
 
+    /// How wide the picture shown is, in its own pixels.
+    #[cfg(test)]
+    pub(super) fn shown_side(&self) -> Option<i32> {
+        self.image_size().map(|s| s.width.0)
+    }
+
     /// An image that has not started decoding, for tests that need a backend
     /// without a window.
     #[cfg(test)]
@@ -490,8 +523,8 @@ impl ImageDoc {
 // (`ImageDoc::press(self, …)`): Rust finds an inherent method before a
 // trait's, so that is the picture's own and not this one calling itself.
 //
-// A picture pans, zooms and gives its texture back, and nothing else: it has
-// no scroll to save, no fragment to land on, no file to follow and no notes,
+// A picture pans, zooms, follows its file and gives its texture back, and
+// nothing else: it has no scroll to save, no fragment to land on and no notes,
 // so those are the trait's defaults.
 impl Backend for ImageDoc {
     fn element(
@@ -506,6 +539,18 @@ impl Backend for ImageDoc {
 
     fn give_back(&mut self, path: &Path, cx: &mut App) {
         self.release(path, cx);
+    }
+
+    fn follows_its_file(&self) -> bool {
+        true
+    }
+
+    fn opened(&mut self, path: &Path, _cx: &mut Context<DocumentView>) -> Option<FileStamp> {
+        FileStamp::of(path)
+    }
+
+    fn file_changed(&mut self, path: &Path, _came_back: bool, cx: &mut Context<DocumentView>) {
+        self._load = Self::decode(path, cx);
     }
 
     fn as_any_mut(&mut self) -> &mut dyn Any {
@@ -580,6 +625,25 @@ mod tests {
 
     fn view(w: f32, h: f32) -> Size<Pixels> {
         size(px(w), px(h))
+    }
+
+    /// A picture a hair wider than its view has nowhere to pan to, and rounding
+    /// put the two ends the wrong way round, which ended the program.
+    #[test]
+    fn a_picture_a_hair_wider_than_its_view_is_centred() {
+        let mut tried = 0;
+        for side in 1..2000 {
+            for (zoom, sf) in [(0.1, 1.25), (0.33, 1.6), (0.67, 1.5), (1.5, 1.75)] {
+                let mut v = side as f32 * zoom / sf;
+                for _ in 0..2 {
+                    v = v.next_down();
+                    let c = clamp_centre(point(0.0, 0.0), dev(side, side), view(v, v), zoom, sf);
+                    assert!((c.x - side as f32 / 2.0).abs() < 0.01, "{side} {zoom} {sf}");
+                    tried += 1;
+                }
+            }
+        }
+        assert_eq!(tried, 1999 * 8);
     }
 
     /// Fit contains and never enlarges: a small icon stays its own size and

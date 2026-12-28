@@ -7994,6 +7994,15 @@ impl Workspace {
             }
         });
         cx.on_release(move |_, _| drop(workbench_feed)).detach();
+        // Writing in the side panel is saved when it is left, and closing the
+        // window or quitting leaves it.
+        cx.on_release(|ws, _| drop(ws.edits_leave(|_| true)))
+            .detach();
+        cx.on_app_quit(|ws, _| {
+            ws.edits_leave(|_| true);
+            async {}
+        })
+        .detach();
         // WORKBENCH: retention.
         //
         // Ten minutes, with the first pass immediate. The growth this bounds is

@@ -455,6 +455,25 @@ impl Backend for MarkdownDoc {
         read_markdown(self, path, cx);
     }
 
+    fn also_draws(&self) -> Vec<PathBuf> {
+        self.images.keys().cloned().collect()
+    }
+
+    /// Decode again each picture whose file changed, and one that came after
+    /// the document that draws it. A missing file leaves its picture up.
+    fn also_seen(
+        &mut self,
+        now: Vec<(PathBuf, Option<FileStamp>)>,
+        cx: &mut Context<DocumentView>,
+    ) {
+        for (path, now) in now {
+            let changed = now.is_some() && self.image_stamps.get(&path).is_some_and(|s| *s != now);
+            if changed && !self.decoding.contains_key(&path) {
+                decode_image(self, path, cx);
+            }
+        }
+    }
+
     // ── notes ───────────────────────────────────────────────────────────────
 
     /// The 💬 on the block under the pointer shows; repaints only when that
@@ -754,27 +773,35 @@ fn decode_images(md: &mut MarkdownDoc, cx: &mut Context<DocumentView>) {
         return;
     };
     for path in markdown::image_paths(&doc) {
-        if md.images.contains_key(&path) || md.decoding.contains_key(&path) {
-            continue;
+        if !md.images.contains_key(&path) && !md.decoding.contains_key(&path) {
+            decode_image(md, path, cx);
         }
-        let resource = Resource::Path(Arc::from(path.as_path()));
-        let (decode, _) = cx.fetch_asset::<ImgResourceLoader>(&resource);
-        // Out of gpui's cache at once, as the image backend does: the
-        // pixels are this view's alone, so dropping them frees them.
-        cx.remove_asset::<ImgResourceLoader>(&resource);
-        let key = path.clone();
-        let task = cx.spawn(async move |this, cx| {
-            let result = embedded(decode.await);
-            this.update(cx, |view, cx| image_decoded(view, key, result, cx))
-                .ok();
-        });
-        md.decoding.insert(path, task);
     }
+}
+
+fn decode_image(md: &mut MarkdownDoc, path: PathBuf, cx: &mut Context<DocumentView>) {
+    // Asked before the file is read, so a change while it is read is seen.
+    let file = path.clone();
+    let stamp = cx.background_spawn(async move { FileStamp::of(&file) });
+    let resource = Resource::Path(Arc::from(path.as_path()));
+    let (decode, _) = cx.fetch_asset::<ImgResourceLoader>(&resource);
+    // Out of gpui's cache at once, as the image backend does: the
+    // pixels are this view's alone, so dropping them frees them.
+    cx.remove_asset::<ImgResourceLoader>(&resource);
+    let key = path.clone();
+    let task = cx.spawn(async move |this, cx| {
+        let stamp = stamp.await;
+        let result = embedded(decode.await);
+        this.update(cx, |view, cx| image_decoded(view, key, stamp, result, cx))
+            .ok();
+    });
+    md.decoding.insert(path, task);
 }
 
 fn image_decoded(
     view: &mut DocumentView,
     path: PathBuf,
+    stamp: Option<FileStamp>,
     result: Result<Arc<RenderImage>, String>,
     cx: &mut Context<DocumentView>,
 ) {
@@ -789,6 +816,13 @@ fn image_decoded(
     // This is that task, finishing: let it finish rather than cancel it
     // from inside itself.
     running.detach();
-    md.images.insert(path, result);
+    md.image_stamps.insert(path.clone(), stamp);
+    // A picture half written does not take the place of a whole one.
+    if result.is_err() && matches!(md.images.get(&path), Some(Ok(_))) {
+        return;
+    }
+    if let Some(Ok(old)) = md.images.insert(path, result) {
+        cx.drop_image(old, None);
+    }
     cx.notify();
 }

@@ -105,15 +105,21 @@ fn kind(block: &Block) -> Option<(&'static str, String)> {
 
 /// An id for a block of this text: the prefix and four words of slug, with
 /// a count on a repeat, as notes.js makes one.
-fn nid_for(pre: &str, plain: &str, used: &mut std::collections::HashSet<String>) -> String {
+///
+/// `used` holds each id given out and the count its next repeat takes. Every
+/// passage in Chinese has the same slug, so a search from 2 for each of them
+/// took seconds in a long document.
+fn nid_for(pre: &str, plain: &str, used: &mut std::collections::HashMap<String, usize>) -> String {
     let words = slug(plain).split('-').take(4).collect::<Vec<_>>().join("-");
     let base = format!("{pre}-{words}");
+    let mut n = used.get(&base).copied().unwrap_or(1);
     let mut nid = base.clone();
-    let mut n = 2;
-    while !used.insert(nid.clone()) {
-        nid = format!("{base}-{n}");
+    while used.contains_key(&nid) {
         n += 1;
+        nid = format!("{base}-{n}");
     }
+    used.insert(nid.clone(), 1);
+    used.insert(base, n);
     nid
 }
 
@@ -127,7 +133,7 @@ fn editor_line(line: usize) -> Option<u32> {
 /// because a note on a list is about one of its items. A nested item's note
 /// goes on the top-level item that holds it.
 pub fn anchors(doc: &MdDoc) -> Vec<MdAnchor> {
-    let mut used = std::collections::HashSet::new();
+    let mut used = std::collections::HashMap::new();
     let mut out = Vec::new();
     for (i, block) in doc.blocks.iter().enumerate() {
         let meta = doc.meta.get(i);
@@ -465,6 +471,19 @@ mod tests {
     }
 
     const PLAN: &str = "# The plan\n\nFirst we read the file.\n\n---\n\n## Slice 2 — the agent side\n\n- one\n- two\n\nFirst we read the file.\n\n```rust\nfn main() {}\n```\n";
+
+    /// Every passage here has the same slug, as in a document in Chinese. The
+    /// count goes on from the last one, past an id some other words made.
+    #[test]
+    fn a_long_document_of_one_slug_is_numbered_in_one_pass() {
+        let text = format!("x 3\n\n{}", "读书\n\n".repeat(20_000));
+        let ids: Vec<String> = anchors(&parse(&text, None))
+            .into_iter()
+            .map(|a| a.nid)
+            .collect();
+        assert_eq!(ids[..4], ["p-x-3", "p-x", "p-x-2", "p-x-4"]);
+        assert_eq!(ids.last().unwrap(), "p-x-20001");
+    }
 
     /// Ids are made as notes.js makes them — a prefix, four words of slug,
     /// a count on a repeat — lines are counted from 1, and a rule takes no

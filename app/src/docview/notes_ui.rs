@@ -39,6 +39,7 @@
 //! view while [`NotesLayer::has_caret`] says a draft is being written.
 
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::path::Path;
 use std::rc::Rc;
 use std::sync::OnceLock;
@@ -575,6 +576,9 @@ pub struct NotesLayer {
     /// Whether a save into this file could be made, and in words why not.
     writable: Result<(), Refusal>,
     note_box: Option<NoteBox>,
+    /// What was typed on a passage and not yet added, by its anchor, while
+    /// the box is shut or on another passage.
+    drafts: HashMap<String, EditBuffer>,
     /// The anchor the keyboard is on, by id: Tab and `]` move it, Enter writes
     /// a note on it and `c` stamps it ([`Self::select`]). `None` until a key
     /// has picked one.
@@ -717,6 +721,7 @@ impl NotesLayer {
             applied: None,
             writable,
             note_box: None,
+            drafts: HashMap::new(),
             selected: None,
             selected_at: None,
             said: None,
@@ -769,6 +774,7 @@ impl NotesLayer {
             applied: None,
             writable,
             note_box: None,
+            drafts: HashMap::new(),
             selected: None,
             selected_at: None,
             said: None,
@@ -882,6 +888,7 @@ impl NotesLayer {
         self.saving = old.saving;
         self.saving_count = old.saving_count;
         self.note_box = old.note_box;
+        self.drafts = old.drafts;
         // The pictures are TD's, not the page's: a new render of the same
         // brief has the same ones.
         self.pictures = old.pictures;
@@ -1393,7 +1400,8 @@ impl NotesLayer {
                 }
             }
             let open = self.note_box.as_ref().is_some_and(|b| b.nid == a.nid);
-            if count > 0 || open || reveal || hot(a, map, pointer) {
+            let typed = self.drafts.contains_key(&a.nid);
+            if count > 0 || open || typed || reveal || hot(a, map, pointer) {
                 if let Some(at) = button_rect(a).and_then(|r| place(r, map)) {
                     out.push(Mark::Button {
                         nid: a.nid.clone(),
@@ -1450,18 +1458,39 @@ impl NotesLayer {
         self.wheel_box(-f32::from(dir) * by);
     }
 
-    /// Open the note box on an anchor, with an empty draft.
+    /// Open the note box on an anchor, with what was last typed on it and not
+    /// added.
     pub fn open(&mut self, nid: String, title: String) {
         if self.note_box.as_ref().is_some_and(|b| b.nid == nid) {
             return;
         }
+        self.shut_box();
+        let draft = self.drafts.remove(&nid).unwrap_or_default();
         self.note_box = Some(NoteBox {
             nid,
             title,
-            draft: EditBuffer::default(),
+            draft,
             gone: false,
             back: 0.0,
         });
+    }
+
+    /// Shut the note box and keep what was typed in it: Escape, or a press
+    /// beside the box, is easy to do by accident. Answers whether it was open.
+    fn shut_box(&mut self) -> bool {
+        let Some(b) = self.note_box.take() else {
+            return false;
+        };
+        if !trimmed(&b.draft.text()).is_empty() {
+            self.drafts.insert(b.nid, b.draft);
+        }
+        true
+    }
+
+    /// The notes typed and not added, the open box's among them.
+    fn unadded(&self) -> usize {
+        let open = self.note_box.as_ref();
+        self.drafts.len() + usize::from(open.is_some_and(|b| !trimmed(&b.draft.text()).is_empty()))
     }
 
     /// Move the keyboard's selection ([`pick`]) and answer the box it landed
@@ -1501,6 +1530,7 @@ impl NotesLayer {
     /// Open the note box on notes whose words the file no longer has, to
     /// read them and delete them.
     pub fn open_gone(&mut self, nid: String, title: String) {
+        self.shut_box();
         self.note_box = Some(NoteBox {
             nid,
             title,
@@ -1530,17 +1560,17 @@ impl NotesLayer {
             .collect()
     }
 
-    /// A close asked for with edits not saved — Escape, the ✕, the control
+    /// A close asked for with edits not saved, or a note typed and not added — Escape, the ✕, the control
     /// socket, a link or a click that would put another document in its
     /// place: the first says so and keeps the document open, the second lets
     /// it go. A habit of closing is not a decision to throw notes away.
     /// Answers whether it kept the document open.
     pub fn guard_close(&mut self) -> bool {
-        if self.pending.is_empty() || self.close_warned {
+        let n = self.pending.len() + self.unadded();
+        if n == 0 || self.close_warned {
             return false;
         }
         self.close_warned = true;
-        let n = self.pending.len();
         self.said = Some(Said::Refused(Words::said(|l| {
             l.count(&l.strings().parts.notes_close_not_kept_n, n)
         })));
@@ -1550,7 +1580,7 @@ impl NotesLayer {
     /// Escape: the note box closes before anything else does. Answers
     /// whether it was open.
     pub fn escape(&mut self) -> bool {
-        self.note_box.take().is_some()
+        self.shut_box()
     }
 
     /// A key, while the note box is open. Escape closes it; Ctrl+Enter adds
@@ -1563,9 +1593,9 @@ impl NotesLayer {
         }
         let m = &ks.modifiers;
         if ks.key == "escape" {
-            self.note_box = None;
-            return true;
+            return self.shut_box();
         }
+        self.close_warned = false;
         // The square's chords turn the notes while the box is over it, and
         // plain PageUp/PageDown do too: the draft has no use for them.
         let plain = !m.control && !m.alt && !m.shift && !m.platform;
@@ -1960,7 +1990,9 @@ impl NotesLayer {
             .map(|(_, z)| *z);
         if self.note_box.is_some() {
             match hit {
-                Some(Zone::CloseBox) => self.note_box = None,
+                Some(Zone::CloseBox) => {
+                    self.shut_box();
+                }
                 Some(Zone::AddNote) if self.add(now) => return LayerPress::Edited,
                 Some(Zone::Delete(i)) if self.can_delete() => {
                     self.delete_shown(i);
@@ -1971,7 +2003,9 @@ impl NotesLayer {
                         return LayerPress::Unattach(u);
                     }
                 }
-                _ if !under(Zone::Box) => self.note_box = None,
+                _ if !under(Zone::Box) => {
+                    self.shut_box();
+                }
                 _ => {}
             }
             return LayerPress::Took;
@@ -3214,6 +3248,37 @@ mod tests {
         );
         assert!(l.note_box().is_none());
         assert!(!l.escape());
+    }
+
+    /// Escape and a press beside the box are easy to do by accident, so the
+    /// words typed are there when the box opens on that passage again, and a
+    /// close that would lose them says so once.
+    #[test]
+    fn a_note_typed_and_not_added_is_kept_when_its_box_shuts() {
+        let mut l = layer("{}", "{}", ConcurSupport::Supported);
+        let now = SystemTime::now();
+        let shown = |l: &NotesLayer| l.note_box().map(|b| b.draft.text());
+        l.open("a".into(), "a title".into());
+        l.key(&ks("w", false, Some("w")), now);
+        assert!(l.key(&ks("escape", false, None), now));
+        assert_eq!(shown(&l), None);
+        l.open("b".into(), "another".into());
+        assert_eq!(shown(&l).as_deref(), Some(""), "each passage has its own");
+        l.open("a".into(), "a title".into());
+        assert_eq!(shown(&l).as_deref(), Some("w"));
+        assert!(l.escape());
+        let mut next = layer("{}", "{}", ConcurSupport::Supported);
+        next.carry_from(l);
+        assert!(next.guard_close(), "closing would lose it");
+        assert!(!next.guard_close(), "the second close goes");
+        next.open("a".into(), "a title".into());
+        assert_eq!(shown(&next).as_deref(), Some("w"));
+        assert!(next.add(now));
+        assert_eq!(next.pending.len(), 1);
+        assert!(next.escape());
+        next.pending.clear();
+        next.refresh();
+        assert!(!next.guard_close(), "added: nothing is left to lose");
     }
 
     /// Enter is a new line in the note; Ctrl+Enter adds it, as the brief's

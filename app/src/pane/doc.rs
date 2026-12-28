@@ -193,6 +193,11 @@ fn doc_grade_zone((brightness, contrast): (f32, f32)) -> impl IntoElement {
     .inset_0()
 }
 
+/// How long the answer for a link stands before its file is looked at again. A
+/// file an agent is still writing is not a document yet and is one a moment
+/// later, so "no" cannot be kept for as long as the pointer stays.
+pub(super) const DOC_MEMO_HOLDS: std::time::Duration = std::time::Duration::from_secs(1);
+
 impl TerminalView {
     /// The document under the pointer, if it is one TD can draw: the path or
     /// `file://` link there, decoded, checked on disk. A web link is never a
@@ -208,14 +213,15 @@ impl TerminalView {
     /// Whether a link `link_under` resolved is a document TD can draw.
     /// Remembers the last answer, because the Alt chip asks on every move.
     pub(super) fn document_of(&self, link: &str) -> Option<crate::docopen::DocTarget> {
-        if let Some((seen, doc)) = self.doc_memo.borrow().as_ref() {
-            if seen == link {
+        if let Some((seen, at, doc)) = self.doc_memo.borrow().as_ref() {
+            if seen == link && at.elapsed() < DOC_MEMO_HOLDS {
                 return doc.clone();
             }
         }
         let doc = reveal_target(link)
             .and_then(|path| crate::docopen::drawable_document(std::path::Path::new(&path)));
-        *self.doc_memo.borrow_mut() = Some((link.to_string(), doc.clone()));
+        *self.doc_memo.borrow_mut() =
+            Some((link.to_string(), std::time::Instant::now(), doc.clone()));
         doc
     }
 

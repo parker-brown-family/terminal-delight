@@ -2000,18 +2000,23 @@ impl Surface {
     }
 
     /// Merge an update into this surface, leaving unmentioned fields alone.
+    ///
+    /// By the time an update gets here, a title and buttons it did not mention
+    /// have been filled in with its kind's own. Those are what an unmentioned
+    /// field looks like, so they never replace something an agent wrote.
     pub fn merge(&mut self, other: Surface) {
-        if !other.title.is_empty() {
+        let own_title = self.title != default_title(&self.kind);
+        if !own_title || other.title != default_title(&other.kind) {
             self.title = other.title;
+        }
+        if self.kind.id() != other.kind.id() || other.actions != other.kind.default_actions() {
+            self.actions = other.actions;
         }
         if !matches!(other.kind, Kind::Unclassified(_)) {
             self.kind = other.kind;
         }
         if !other.weight.is_silent() {
             self.weight = other.weight;
-        }
-        if !other.actions.is_empty() {
-            self.actions = other.actions;
         }
         if other.source.is_some() {
             self.source = other.source;
@@ -2977,8 +2982,12 @@ fn parse_hunk(index: usize, v: &Value) -> Option<Hunk> {
         .to_string();
     // Counted here rather than trusted: an agent's own +/− tally is a number it
     // can get wrong, and the patch is right there.
+    // The two file names come before the first `@@`. After it, a line that
+    // begins `---` is a removed line that began `--`.
+    let mut in_body = false;
     let (added, removed) = patch.lines().fold((0, 0), |(a, r), line| {
-        if line.starts_with("+++") || line.starts_with("---") {
+        in_body |= line.starts_with("@@");
+        if !in_body && (line.starts_with("+++") || line.starts_with("---")) {
             (a, r)
         } else if line.starts_with('+') {
             (a + 1, r)
@@ -3872,6 +3881,44 @@ mod tests {
             Some(Effort::Large),
             "a silent update does not erase a stated weight"
         );
+
+        // No title and no buttons named: the ones the agent gave stay.
+        let mut named = surface(json!({
+            "td": "0.1", "kind": "table", "title": "Test runs", "actions": ["publish"],
+            "model": {"columns": ["run"], "rows": [["1"]]}
+        }));
+        let grown = json!({
+            "td": "0.1", "op": "update", "kind": "table",
+            "model": {"columns": ["run"], "rows": [["1"], ["2"]]}
+        });
+        named.merge(surface(grown.clone()));
+        assert_eq!(named.title, "Test runs");
+        assert!(named.actions.contains(&Action::Custom("publish".into())));
+        assert_eq!(named.subtitle_in(Lang::En), "2 rows · 1 columns");
+        // A title this window made up keeps up with what it counts.
+        let mut unnamed = surface(json!({
+            "td": "0.1", "kind": "table", "model": {"columns": ["run"], "rows": [["1"]]}
+        }));
+        assert_eq!(unnamed.title, "table of 1");
+        unnamed.merge(surface(grown));
+        assert_eq!(unnamed.title, "table of 2");
+    }
+
+    /// The counts on a changeset are of its changed lines. A removed SQL comment
+    /// reads `--- …` in a patch, as the name of the old file does above it.
+    #[test]
+    fn a_changed_line_that_looks_like_a_file_name_is_counted() {
+        let s = surface(json!({
+            "td": "0.1", "kind": "changeset", "model": {"hunks": [{
+                "file": "q.sql",
+                "patch": "--- a/q.sql\n+++ b/q.sql\n@@ -1,3 +1,2 @@\n--- old note\n-select 1;\n+++i;\n keep"
+            }, {"file": "bare", "patch": "-a\n+b"}]}
+        }));
+        let Kind::Changeset(c) = &s.kind else {
+            panic!("{:?}", s.kind)
+        };
+        assert_eq!((c.hunks[0].added, c.hunks[0].removed), (1, 2));
+        assert_eq!((c.hunks[1].added, c.hunks[1].removed), (1, 1));
     }
 
     #[test]

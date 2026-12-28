@@ -3487,8 +3487,15 @@ pub struct TerminalView {
     float_zones: std::rc::Rc<std::cell::RefCell<Vec<crate::docopen::FloatZone>>>,
     /// The last link asked whether it is a document, and the answer. The Alt
     /// chip asks on every Alt-held move, and the answer reads the file's first
-    /// bytes, so the same link under a still pointer is not read twice.
-    doc_memo: std::cell::RefCell<Option<(String, Option<crate::docopen::DocTarget>)>>,
+    /// bytes, so the same link under a still pointer is read once a second at
+    /// most.
+    doc_memo: std::cell::RefCell<
+        Option<(
+            String,
+            std::time::Instant,
+            Option<crate::docopen::DocTarget>,
+        )>,
+    >,
     /// The transcript of the agent in this pane, once the window has bound it.
     /// Read only to complete a link the agent cut short ([`crate::cutlink`]).
     wb_transcript: Option<std::path::PathBuf>,

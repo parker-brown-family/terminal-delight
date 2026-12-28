@@ -578,7 +578,14 @@ enum Handed {
 }
 
 /// The page that answered a press or a hover, and its answer.
-type HandedBack = Result<((PageId, u64), Result<Handed, EngineError>), EngineError>;
+type HandedBack = Result<
+    (
+        (PageId, u64),
+        Result<Handed, EngineError>,
+        Option<Unadopted>,
+    ),
+    EngineError,
+>;
 
 /// What a press asked the view to do next.
 pub enum Pressed {
@@ -685,9 +692,6 @@ pub struct PageDoc {
     /// latest kept, a press before a hover.
     handing: bool,
     queued: Option<PageInput>,
-    /// Bumped by every hover, press and scroll: a patch that comes back from
-    /// an older one is not drawn.
-    hover_seq: u64,
     /// Which of the layout's hover marks the pointer is on.
     hover_on: Option<usize>,
     /// What each hover mark opened, photographed once per layout: `None`
@@ -1306,7 +1310,6 @@ impl PageDoc {
             touched: false,
             handing: false,
             queued: None,
-            hover_seq: 0,
             hover_on: None,
             cards: HashMap::new(),
             handing_mark: None,
@@ -1925,7 +1928,16 @@ impl PageDoc {
                 self.open_dialog(id, cx);
             }
         }
+        self.save_waiting(cx);
         cx.notify();
+    }
+
+    /// Save the edits an earlier save refused because the file had changed:
+    /// the page is of the file as it is now, so they can go in.
+    fn save_waiting(&mut self, cx: &mut Context<DocumentView>) {
+        if self.notes.as_ref().is_some_and(|l| l.can_save().is_ok()) {
+            self.save(cx);
+        }
     }
 
     /// `layout` becomes the render drawn; the one it replaces stays drawn,
@@ -1972,6 +1984,7 @@ impl PageDoc {
     /// and nothing of the reader's own (a dialog, the note box) is open.
     fn can_hand_through(&self) -> bool {
         self.engine.as_ref().is_ok_and(|e| e.interactive())
+            && !self.hidden
             && self.current.is_some()
             && self.live.is_none()
             && self.dialog.is_none()
@@ -2014,7 +2027,7 @@ impl PageDoc {
             expect: r.layout.rendered,
         };
         let touch = self.touch;
-        let seq = self.hover_seq;
+        let epoch = self.epoch;
         let svg = cx.svg_renderer();
         self.handing = true;
         self.handing_mark = mark;
@@ -2023,11 +2036,13 @@ impl PageDoc {
                 .background_spawn(async move {
                     // The page kept for presses, or one opened from the file:
                     // the bands show the file until a press changes them.
-                    let (page, generation) = match touch {
-                        Some(t) => t,
+                    let ((page, generation), owned) = match touch {
+                        Some(t) => (t, None),
                         None => {
                             let l = engine.open(&req)?;
-                            (l.page.ok_or(EngineError::Closed)?, l.generation)
+                            let owned = Unadopted::new(&engine, &l);
+                            let page = l.page.ok_or(EngineError::Closed)?;
+                            ((page, l.generation), Some(owned))
                         }
                     };
                     let answer = match engine.input(page, generation, input) {
@@ -2041,12 +2056,12 @@ impl PageDoc {
                         }
                         Err(e) => Err(e),
                     };
-                    Ok::<_, EngineError>(((page, generation), answer))
+                    Ok::<_, EngineError>(((page, generation), answer, owned))
                 })
                 .await;
             this.update(cx, |view, cx| {
                 if let Some(p) = page_of(view) {
-                    p.handed(seq, done, cx);
+                    p.handed(epoch, done, cx);
                 }
             })
             .ok();
@@ -2054,12 +2069,25 @@ impl PageDoc {
         .detach();
     }
 
-    /// A press or a hover came back from the page.
-    fn handed(&mut self, _seq: u64, done: HandedBack, cx: &mut Context<DocumentView>) {
+    /// A press or a hover, handed over at `epoch`, came back from the page.
+    fn handed(&mut self, epoch: u64, done: HandedBack, cx: &mut Context<DocumentView>) {
         self.handing = false;
         let mark = self.handing_mark.take();
+        if epoch != self.epoch {
+            // The page was drawn again, or put away, while this one was out:
+            // the answer is about what it said before, and a page opened to
+            // get it closes here.
+            drop(done);
+            self.hand_next(cx);
+            return;
+        }
         let (page, answer) = match done {
-            Ok((page, answer)) => (Some(page), answer),
+            Ok((page, answer, owned)) => {
+                if let Some(owned) = owned {
+                    owned.adopted();
+                }
+                (Some(page), answer)
+            }
             Err(e) => (None, Err(e)),
         };
         // The page that answered is the one kept from now on.
@@ -2122,6 +2150,12 @@ impl PageDoc {
                 cx.notify();
             }
         }
+        self.hand_next(cx);
+    }
+
+    /// What waited for the page to be free: a press or a hover, else a card
+    /// to photograph ahead.
+    fn hand_next(&mut self, cx: &mut Context<DocumentView>) {
         if let Some(next) = self.queued.take() {
             let mark = self.queued_mark.take();
             self.hand(next, mark, cx);
@@ -2242,22 +2276,32 @@ impl PageDoc {
             expect: r.layout.rendered,
         };
         self.warming = true;
+        let epoch = self.epoch;
         cx.spawn(async move |this, cx| {
             let opening = engine.clone();
-            let opened = cx.background_spawn(async move { opening.open(&req) }).await;
+            let opened = cx
+                .background_spawn(async move {
+                    let l = opening.open(&req)?;
+                    let owned = Unadopted::new(&opening, &l);
+                    Ok::<_, EngineError>((l, owned))
+                })
+                .await;
             this.update(cx, |view, cx| {
                 let Some(p) = page_of(view) else { return };
                 p.warming = false;
-                let Ok(l) = opened else { return };
+                let Ok((l, owned)) = opened else { return };
                 let Some(id) = l.page else { return };
-                if p.touch.is_none() && !p.handing {
+                if p.epoch != epoch {
+                    // This one is of the page as it was before it was drawn
+                    // again.
+                    drop(owned);
+                    p.warm(cx);
+                } else if p.touch.is_none() && !p.handing {
+                    owned.adopted();
                     p.touch = Some((id, l.generation));
                     p.prefetch_next(cx);
-                } else {
-                    // A press or hover opened its own meanwhile.
-                    cx.background_spawn(async move { engine.close(id) })
-                        .detach();
                 }
+                // Else a press or a hover opened its own meanwhile.
             })
             .ok();
         })
@@ -2340,8 +2384,8 @@ impl PageDoc {
     /// bands show what a press left, they are drawn from the file again,
     /// since a fresh page starts as the file is.
     fn lost_touch(&mut self, cx: &mut Context<DocumentView>) {
-        self.touch = None;
-        self.drop_patch(cx);
+        self.close_touch(cx);
+        cx.notify();
         self.clear_cards(cx);
         if std::mem::take(&mut self.touched) {
             if let Some((g, zoom)) = self.asked {
@@ -2355,19 +2399,18 @@ impl PageDoc {
         self.touched = false;
         self.pressing = None;
         self.hover_on = None;
-        self.drop_patch(cx);
+        cx.notify();
         self.clear_cards(cx);
+        self.queued = None;
+        self.queued_mark = None;
+        self.close_touch(cx);
+    }
+
+    fn close_touch(&mut self, cx: &mut Context<DocumentView>) {
         if let (Some((page, _)), Ok(engine)) = (self.touch.take(), self.engine.clone()) {
             cx.background_spawn(async move { engine.close(page) })
                 .detach();
         }
-    }
-
-    /// Stop drawing a card. The card itself stays photographed for the next
-    /// time the pointer rests on its mark; the callers clear [`Self::hover_on`].
-    fn drop_patch(&mut self, cx: &mut Context<DocumentView>) {
-        self.hover_seq = self.hover_seq.wrapping_add(1);
-        cx.notify();
     }
 
     /// A press changed the page: its new layout is drawn, and its bands are
@@ -2379,7 +2422,7 @@ impl PageDoc {
         };
         self.touched = true;
         self.hover_on = None;
-        self.drop_patch(cx);
+        cx.notify();
         self.clear_cards(cx);
         // The kept page has every pick on it, so its bands show them.
         self.picks_on.clear();
@@ -2440,7 +2483,7 @@ impl PageDoc {
             return;
         }
         self.hover_on = on.map(|(i, _)| i);
-        self.drop_patch(cx);
+        cx.notify();
         match on {
             Some((i, (x, y))) => {
                 self.clock = Some((std::time::Instant::now(), "hover"));
@@ -2715,8 +2758,9 @@ impl PageDoc {
             }
             return;
         }
+        let room = self.dialog_room();
         if let Some(d) = self.dialog.as_mut() {
-            d.scroll = (d.scroll - dy).max(0.0);
+            d.scroll = (d.scroll - dy).clamp(0.0, room);
             cx.notify();
             return;
         }
@@ -3049,7 +3093,13 @@ impl PageDoc {
     pub fn changed_on_disk(&mut self, cx: &mut Context<DocumentView>) {
         // The commit finished before submission returned. A pending browser
         // confirmation must not hide an agent's subsequent edit to the body.
-        let (Some(r), Some((g, zoom))) = (self.current.as_ref(), self.asked) else {
+        let Some((g, zoom)) = self.asked else {
+            return;
+        };
+        // Nothing drawn yet: the first drawing failed, or is being made from
+        // the bytes that just changed.
+        let Some(r) = self.current.as_ref() else {
+            self.start(g, zoom, cx);
             return;
         };
         let (rendered, tagged) = (r.layout.rendered, r.layout.capability.tagged);
@@ -3070,6 +3120,7 @@ impl PageDoc {
                         if let Some(l) = p.notes.as_mut() {
                             l.rebase(read, tagged, &path);
                         }
+                        p.save_waiting(cx);
                     }
                     Ok(_) => p.start(g, zoom, cx),
                     Err(_) => {
@@ -3444,7 +3495,7 @@ impl PageDoc {
             (Some(PageHit::Closer), _) => Pressed::Nothing,
             (None, Some((_, (x, y)))) => {
                 self.hover_on = None;
-                self.drop_patch(cx);
+                cx.notify();
                 self.clock = Some((std::time::Instant::now(), "press"));
                 self.hand(PageInput::Press { x, y }, None, cx);
                 Pressed::Took
@@ -3910,6 +3961,14 @@ impl PageDoc {
         ))
     }
 
+    /// How far the open dialog scrolls: nothing until it is drawn.
+    fn dialog_room(&self) -> f32 {
+        match (self.dialog_frame(), self.view) {
+            (Some((frame, _)), Some(m)) => f32::from(frame.size.height - m.size.height).max(0.0),
+            _ => 0.0,
+        }
+    }
+
     fn press_dialog(&mut self, at: Point<Pixels>, cx: &mut Context<DocumentView>) -> Pressed {
         let Some((frame, per_css)) = self.dialog_frame() else {
             // Still opening: a press anywhere puts it away.
@@ -3956,7 +4015,7 @@ impl PageDoc {
     /// the tiles came from has gone.
     fn open_dialog(&mut self, id: String, cx: &mut Context<DocumentView>) {
         self.hover_on = None;
-        self.drop_patch(cx);
+        cx.notify();
         if let Some(old) = self.dialog.take() {
             give_back(old.image.into_iter().collect(), cx);
         }
@@ -4108,7 +4167,16 @@ impl PageDoc {
             if let Some(d) = self.dialog.take() {
                 images.extend(d.image);
             }
+            self.picks_on.clear();
+            images.extend(
+                self.picks_ahead
+                    .drain()
+                    .filter_map(|(_, p)| p.shot.map(|(_, image)| image)),
+            );
             give_back(images, cx);
+            // Shown again, it is drawn from its file, so a page kept for
+            // presses would only hold a browser tab open until then.
+            self.forget_touch(cx);
             if let (Some((page, _)), Ok(engine)) = (self.live.take(), &self.engine) {
                 let engine = engine.clone();
                 cx.background_spawn(async move { engine.close(page) })
@@ -4804,6 +4872,308 @@ mod tests {
             "the deferred atlas release has run"
         );
         assert!(!flag.load(std::sync::atomic::Ordering::SeqCst));
+    }
+
+    /// An engine with no browser: it lays out what the file holds, one screen
+    /// tall, and keeps count of the pages it has open.
+    #[derive(Default)]
+    struct Stand {
+        next: std::sync::atomic::AtomicU64,
+        open: std::sync::Mutex<BTreeSet<u64>>,
+        refuse: AtomicBool,
+    }
+
+    impl Stand {
+        fn pages(&self) -> usize {
+            self.open.lock().unwrap().len()
+        }
+    }
+
+    impl PageEngine for Stand {
+        fn name(&self) -> &'static str {
+            "stand-in"
+        }
+        fn open(&self, req: &PageRequest) -> Result<PageLayout, EngineError> {
+            use super::super::engine::NotesCapability;
+            if self.refuse.load(Ordering::SeqCst) {
+                return Err(EngineError::Page("half written".into()));
+            }
+            let bytes = std::fs::read(&req.path).map_err(|e| EngineError::Page(e.to_string()))?;
+            if layout_hash(&bytes) != req.expect {
+                return Err(EngineError::FileChanged);
+            }
+            let id = self.next.fetch_add(1, Ordering::SeqCst) + 1;
+            self.open.lock().unwrap().insert(id);
+            let rect = RectCss {
+                x: 0.,
+                y: 0.,
+                w: 50.,
+                h: 20.,
+            };
+            let noted = matches!(notes::read(&bytes).notes, Some(Ok(n)) if n.count() > 0);
+            Ok(PageLayout {
+                page: Some(PageId(id)),
+                generation: id,
+                rendered: req.expect,
+                geometry: req.geometry,
+                height_css: 100.,
+                notes_file: None,
+                reading_layout: None,
+                capability: NotesCapability {
+                    notes_islands: 1,
+                    concurs_island: false,
+                    tagged: 1,
+                    concur: ConcurSupport::NotSupported,
+                },
+                anchors: vec![Anchor {
+                    nid: "a".into(),
+                    title: "A passage".into(),
+                    tag: "p".into(),
+                    dialog: None,
+                    line: None,
+                    rect: Some(rect),
+                    button: None,
+                    concur_zone: None,
+                    has_note: Some(noted),
+                    has_concur: None,
+                    choices: None,
+                }],
+                links: vec![],
+                targets: None,
+                openers: vec![],
+                dialogs: vec![],
+                diagnostics: vec![],
+                videos: None,
+                controls: Some(vec![rect]),
+                hovers: None,
+            })
+        }
+        fn tile(
+            &self,
+            _: PageId,
+            _: u64,
+            band: Band,
+        ) -> Result<super::super::engine::Tile, EngineError> {
+            let mut png = std::io::Cursor::new(Vec::new());
+            ::image::RgbaImage::new(1, 1)
+                .write_to(&mut png, ::image::ImageFormat::Png)
+                .unwrap();
+            Ok(super::super::engine::Tile {
+                band,
+                png: png.into_inner(),
+                width_dev: 1,
+                height_dev: 1,
+            })
+        }
+        fn dialog(&self, _: PageId, _: u64, _: &str) -> Result<DialogRender, EngineError> {
+            Err(EngineError::Closed)
+        }
+        fn close(&self, page: PageId) {
+            self.open.lock().unwrap().remove(&page.0);
+        }
+        fn interactive(&self) -> bool {
+            true
+        }
+        fn input(&self, _: PageId, _: u64, _: PageInput) -> Result<InputAnswer, EngineError> {
+            Ok(InputAnswer::Nothing)
+        }
+    }
+
+    fn a_brief(words: &str) -> String {
+        format!(
+            "<html><body><p>{words}</p>\
+             <script type=\"application/json\" id=\"report-notes\">{{}}</script></body></html>"
+        )
+    }
+
+    /// `path` open in a view 400 by 300, its first drawing asked for.
+    fn opened_on(
+        path: &Path,
+        engine: &Arc<Stand>,
+        cx: &mut gpui::TestAppContext,
+    ) -> gpui::Entity<DocumentView> {
+        let engine: Arc<dyn PageEngine> = engine.clone();
+        cx.update(|cx| super::super::set_engine(cx, Ok(engine)));
+        let target = crate::docopen::DocTarget {
+            path: path.to_path_buf(),
+            kind: crate::docopen::DocKind::Html,
+        };
+        let view = cx.new(|cx| DocumentView::new(target, cx));
+        view.update(cx, |v, cx| {
+            let m = Measured {
+                origin: None,
+                size: size(px(400.), px(300.)),
+                scale: 1.,
+            };
+            page_of(v).unwrap().measured(m, cx);
+        });
+        view
+    }
+
+    /// The first drawing of a page an agent is still writing can fail, and the
+    /// page used to stay that way: only a page already drawn looked again.
+    #[gpui::test]
+    fn a_page_that_would_not_draw_is_drawn_when_its_file_changes(cx: &mut gpui::TestAppContext) {
+        let dir = crate::testsync::Scratch::new("page-redrawn");
+        let path = dir.join("brief.html");
+        std::fs::write(&path, a_brief("half")).unwrap();
+        let engine = Arc::new(Stand::default());
+        engine.refuse.store(true, Ordering::SeqCst);
+        let view = opened_on(&path, &engine, cx);
+        cx.run_until_parked();
+        view.update(cx, |v, cx| {
+            let p = page_of(v).unwrap();
+            assert!(matches!(p.status, Status::Failed(_)) && p.current.is_none());
+            engine.refuse.store(false, Ordering::SeqCst);
+            std::fs::write(&path, a_brief("whole")).unwrap();
+            p.file_changed(&path, false, cx);
+        });
+        cx.run_until_parked();
+        view.update(cx, |v, _| {
+            let p = page_of(v).unwrap();
+            assert!(matches!(p.status, Status::Ready) && p.current.is_some());
+        });
+    }
+
+    /// The bar says a note refused because the file changed will be saved once
+    /// the page is drawn again, so it is.
+    #[gpui::test]
+    fn a_note_refused_by_a_changed_file_is_saved_once_it_is_drawn_again(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        struct Gone(PathBuf);
+        impl Drop for Gone {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let dir = crate::testsync::Scratch::new("page-note-waits");
+        let path = dir.join("brief.html");
+        let _backups = Gone(notes::backups_for(&path).dir);
+        std::fs::write(&path, a_brief("first")).unwrap();
+        let engine = Arc::new(Stand::default());
+        let view = opened_on(&path, &engine, cx);
+        cx.run_until_parked();
+        view.update(cx, |v, cx| {
+            let p = page_of(v).unwrap();
+            std::fs::write(&path, a_brief("second")).unwrap();
+            let (nid, text) = ("a".to_string(), "Keep this".to_string());
+            p.notes_command(super::super::NotesCommand::Add { nid, text }, cx)
+                .unwrap();
+            assert_eq!(p.notes.as_ref().unwrap().unsaved(), 1, "refused, and kept");
+            p.file_changed(&path, false, cx);
+        });
+        cx.run_until_parked();
+        view.update(cx, |v, _| {
+            assert_eq!(page_of(v).unwrap().notes.as_ref().unwrap().unsaved(), 0);
+        });
+        let now = std::fs::read_to_string(&path).unwrap();
+        assert!(now.contains("second") && now.contains("Keep this"), "{now}");
+    }
+
+    /// A page is a tab in the hidden browser. One opened ahead for presses is
+    /// closed when the document is put away, and one still opening when the
+    /// document closes is closed as it arrives.
+    #[gpui::test]
+    fn a_document_put_away_leaves_no_page_open(cx: &mut gpui::TestAppContext) {
+        let dir = crate::testsync::Scratch::new("page-tabs");
+        let path = dir.join("brief.html");
+        std::fs::write(&path, a_brief("words")).unwrap();
+        let engine = Arc::new(Stand::default());
+        let at = Some(point(px(300.), px(200.)));
+        let view = opened_on(&path, &engine, cx);
+        cx.run_until_parked();
+        assert_eq!(engine.pages(), 0, "drawn, and closed");
+        view.update(cx, |v, cx| page_of(v).unwrap().hover(at, cx));
+        cx.run_until_parked();
+        assert_eq!(engine.pages(), 1, "one kept for presses");
+        view.update(cx, |v, cx| page_of(v).unwrap().visibility(false, cx));
+        cx.run_until_parked();
+        assert_eq!(engine.pages(), 0, "hidden");
+
+        for press in [false, true] {
+            let view = opened_on(&path, &engine, cx);
+            cx.run_until_parked();
+            view.update(cx, |v, cx| {
+                let p = page_of(v).unwrap();
+                match press {
+                    true => p.hand(PageInput::Press { x: 1., y: 1. }, None, cx),
+                    false => p.hover(at, cx),
+                }
+                assert!(p.handing || p.warming);
+            });
+            let before = engine.next.load(Ordering::SeqCst);
+            drop(view);
+            cx.update(|_| {});
+            cx.run_until_parked();
+            assert_eq!(engine.next.load(Ordering::SeqCst), before + 1, "it opened");
+            assert!(crate::testsync::soon(|| engine.pages() == 0), "{press}");
+        }
+    }
+
+    /// A press can be out while the page is drawn again from a changed file.
+    /// What it brings back is the page as it was, and is not shown.
+    #[gpui::test]
+    fn an_answer_about_the_page_before_it_was_redrawn_is_dropped(cx: &mut gpui::TestAppContext) {
+        let dir = crate::testsync::Scratch::new("page-stale-answer");
+        let path = dir.join("brief.html");
+        std::fs::write(&path, a_brief("words")).unwrap();
+        let engine = Arc::new(Stand::default());
+        let view = opened_on(&path, &engine, cx);
+        cx.run_until_parked();
+        view.update(cx, |v, cx| {
+            let p = page_of(v).unwrap();
+            let old = p.current.as_ref().unwrap().layout.clone();
+            let answer = |page: u64| {
+                let mut l = old.clone();
+                (l.page, l.generation) = (Some(PageId(page)), page);
+                Ok(((PageId(page), page), Ok(Handed::Relaid(Box::new(l))), None))
+            };
+            let shown = |p: &PageDoc| p.current.as_ref().unwrap().tiles.generation;
+            let (was, epoch) = (shown(p), p.epoch);
+            p.handed(epoch.wrapping_sub(1), answer(90), cx);
+            assert_eq!((shown(p), p.touch), (was, None));
+            p.handed(epoch, answer(91), cx);
+            assert_eq!((shown(p), p.touch), (91, Some((PageId(91), 91))));
+        });
+    }
+
+    /// Turning the wheel past the end of a tall dialog used to be counted, and
+    /// had to be turned back before the dialog moved again.
+    #[gpui::test]
+    fn a_dialog_stops_at_its_end(cx: &mut gpui::TestAppContext) {
+        let dir = crate::testsync::Scratch::new("page-dialog-end");
+        let path = dir.join("brief.html");
+        std::fs::write(&path, a_brief("words")).unwrap();
+        let view = opened_on(&path, &Arc::new(Stand::default()), cx);
+        cx.run_until_parked();
+        view.update(cx, |v, cx| {
+            let p = page_of(v).unwrap();
+            p.dialog = Some(OpenDialog {
+                id: "d".into(),
+                render: Some(DialogRender {
+                    id: "d".into(),
+                    width_dev: 200,
+                    height_dev: 1000,
+                    grew_viewport: false,
+                    anchors: vec![],
+                    links: vec![],
+                    openers: vec![],
+                    closers: vec![],
+                    png: vec![],
+                }),
+                image: None,
+                scroll: 0.,
+                failed: None,
+                _work: Task::ready(()),
+            });
+            let turn = |p: &mut PageDoc, dy: f32, cx: &mut Context<DocumentView>| {
+                p.wheel(ScrollDelta::Pixels(point(px(0.), px(dy))), cx);
+                p.dialog.as_ref().unwrap().scroll
+            };
+            assert_eq!(turn(p, -5000., cx), 700., "1,000 tall in a view of 300");
+            assert_eq!(turn(p, 100., cx), 600.);
+        });
     }
 
     /// A brief of three sections and a figure, 6,000 CSS px tall, open in a

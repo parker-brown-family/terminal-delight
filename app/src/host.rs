@@ -2254,6 +2254,24 @@ mod owning {
         (host, info.pane)
     }
 
+    /// Wait for all that a line written to a new `cat` pane makes: the
+    /// terminal's echo on row 0 and `cat`'s own copy on row 1, each with a line
+    /// ending. Nothing more is coming once the second ending has put the cursor
+    /// on row 2.
+    fn both_copies_are_in(host: &Arc<Host>, pane: PaneId, line: &str) -> bool {
+        within(Duration::from_secs(5), || {
+            host.row_text(pane, 1).as_deref() == Some(line)
+                && host.panes.lock().expect("panes")[&pane]
+                    .term
+                    .lock()
+                    .cursor()
+                    .point
+                    .line
+                    .0
+                    == 2
+        })
+    }
+
     /// The two halves of #462, joined: what this host puts in its census is
     /// what a window reading that census corrects itself with.
     ///
@@ -3856,9 +3874,9 @@ mod owning {
         let (client, server) = UnixStream::pair().expect("pair");
         assert!(host.attach(pane, server).is_ok());
         host.write_to(pane, b"something to hash\n".to_vec());
-        assert!(within(Duration::from_secs(5), || {
-            host.row_text(pane, 0).as_deref() == Some("something to hash")
-        }));
+        // Bytes still on their way when the count is taken would reach the
+        // client too, and it would then have read more than was stated.
+        assert!(both_copies_are_in(&host, pane, "something to hash"));
 
         let check = match host.grid_check(pane) {
             Outcome::Ok(check) => check,
@@ -3898,20 +3916,7 @@ mod owning {
         let (_client, server) = UnixStream::pair().expect("pair");
         assert!(host.attach(pane, server).is_ok());
         host.write_to(pane, b"first\n".to_vec());
-        assert!(within(Duration::from_secs(5), || {
-            // The terminal's echo is row 0 and `cat`'s own copy is row 1, each
-            // with a line ending. The hash counts the cursor, so the grid is
-            // still only once the second line ending has put it on row 2.
-            host.row_text(pane, 1).as_deref() == Some("first")
-                && host.panes.lock().expect("panes")[&pane]
-                    .term
-                    .lock()
-                    .cursor()
-                    .point
-                    .line
-                    .0
-                    == 2
-        }));
+        assert!(both_copies_are_in(&host, pane, "first"));
 
         let hash_of = |host: &Arc<Host>| match host.grid_check(pane) {
             Outcome::Ok(check) => check.hash,

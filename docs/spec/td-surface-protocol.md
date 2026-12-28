@@ -264,17 +264,16 @@ drop yourself and a fence in your reply all get the derived one.
 | `update` | Merge into the surface with this id, or add it if the id is new. The payload is parsed exactly like a `present`, so it still needs `kind` and a valid `model`. |
 | `retire` | Take it off the bench. Requires `id`; needs nothing else. Over MCP it also deletes the stored `<id>.json` file. |
 
-**What `update` keeps.** The title is always replaced (see the caution below).
-The kind and model are replaced unless the update itself failed to parse and
-became `unclassified`. The weights are replaced if the update carries any, the
-actions if it lists any, the source if it has one. The arrival time and the
-origin are always the update's.
+**What `update` keeps.** Whatever it does not mention. The kind and model are
+replaced unless the update itself failed to parse and became `unclassified`. The
+title is replaced if the update has one, the weights if it carries any, the
+actions if it lists any or changes the kind, the source if it has one. A title
+the agent never gave is made up from the content, and is made up again. The
+arrival time and the origin are always the update's. The stored `<id>.json` is
+merged in the same way, so a window opened later shows the same.
 
-**Caution — send the title with every `update`.** A missing title is filled
-with the kind's default *before* the merge, so an update without a `title`
-replaces it with that default: a markdown surface titled "Draft title" becomes
-`note`. This is how the code behaves today and is not what the merge was meant
-to do; until it changes, repeat the title.
+Builds up to 0.5.6 replaced the title and the actions whatever the update said.
+An agent that may meet one repeats both.
 
 **Retiring a file you dropped.** The files are yours and stay where you put
 them. A window that re-reads the directory replays them oldest first, so a

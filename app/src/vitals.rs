@@ -38,6 +38,13 @@ use std::path::Path;
 // a session demonstrably holding 550k. Only the `cost-state` record spells the
 // variant out. Reading the message field alone reports such a session as 275%
 // full, clamps it to 100%, and advises compacting an agent with 450k of headroom.
+//
+// Claude Code has since stopped writing that suffix, because the models from
+// Opus 4.7 on have the 1M context without asking for it. Read as 200k, a session
+// of one of them was drawn five times too full until the turn it passed 200k:
+// on 2026-12-28 none of 500 recent transcripts had a suffix and 302 of 316 Opus
+// 5.6 sessions had held more than 200k. Opus 4.6 has a 1M context in the API, but
+// Claude Code gives it 200k: 29 of 29 of its sessions compacted by 174k.
 
 const DEFAULT_LIMIT: u64 = 200_000;
 const TIERS: [u64; 2] = [200_000, 1_000_000];
@@ -48,29 +55,52 @@ const AUTOCOMPACT_FLOOR: f64 = 0.92;
 fn nominal_limit(id: &str) -> u64 {
     if id.contains("[1m]") {
         1_000_000
-    } else if id.contains("opus")
-        || id.contains("sonnet")
-        || id.contains("fable")
-        || id.contains("haiku")
-    {
-        200_000
+    } else if let Some(version) = claude_version(id) {
+        if version >= (4, 7) {
+            1_000_000
+        } else {
+            200_000
+        }
     } else {
         0
     }
+}
+
+/// The version in a Claude model's id: `claude-opus-4-7` is 4.7 and
+/// `claude-sonnet-4-20250514` is 4.0. An id with its version before the family,
+/// as they were up to 3.5, reads as 0.0. `None` for a model that is not Claude.
+fn claude_version(id: &str) -> Option<(u32, u32)> {
+    let after = ["opus", "sonnet", "haiku", "fable", "mythos"]
+        .iter()
+        .find_map(|family| id.split_once(family))?
+        .1;
+    // One or two digits; a longer number is the day the model came out.
+    let mut parts = after
+        .split('-')
+        .skip(1)
+        .map_while(|p| p.parse::<u32>().ok().filter(|n| *n < 100));
+    let major = parts.next().unwrap_or(0);
+    Some((major, parts.next().unwrap_or(0)))
 }
 
 /// Three sources, least trusted last: the cost-state key, the message model, and
 /// the transcript itself. The transcript outranks both — a window that HELD 550k
 /// tokens is not a 200k window, whatever any id claims.
 fn context_limit(cost_models: &[String], model: Option<&str>, peak: u64) -> u64 {
-    let mut limit = cost_models
-        .iter()
-        .map(|k| nominal_limit(k))
-        .max()
-        .unwrap_or(0);
-    if limit == 0 {
-        limit = model.map(nominal_limit).unwrap_or(0);
-    }
+    // The cost record also names the models a session only used for errands, so
+    // the session's own model is looked up in it first.
+    let own = model.and_then(|m| {
+        cost_models
+            .iter()
+            .filter(|k| k.starts_with(m))
+            .map(|k| nominal_limit(k))
+            .max()
+            .or_else(|| Some(nominal_limit(m)))
+    });
+    let mut limit = own.filter(|n| *n > 0).unwrap_or_else(|| {
+        let known = cost_models.iter().map(|k| nominal_limit(k)).max();
+        known.unwrap_or(0)
+    });
     if limit == 0 {
         limit = DEFAULT_LIMIT;
     }
@@ -367,6 +397,9 @@ struct ResultRec {
 }
 
 struct Compaction {
+    /// How full the window was when Claude Code compacted by itself. `None` for
+    /// one a person asked for, and for a record that does not say.
+    at: Option<u64>,
     /// The context left after it. `None` when the record carries no
     /// `compactMetadata`, which is not a compaction down to nothing.
     post: Option<u64>,
@@ -656,7 +689,12 @@ fn parse_transcript(body: &str) -> Transcript {
         if kind == "system" && v.get("subtype").and_then(Value::as_str) == Some("compact_boundary")
         {
             let m = v.get("compactMetadata");
+            let auto = m.and_then(|m| m.get("trigger")).and_then(Value::as_str) == Some("auto");
             t.compactions.push(Compaction {
+                at: m
+                    .filter(|_| auto)
+                    .and_then(|m| m.get("preTokens"))
+                    .and_then(Value::as_u64),
                 post: m.and_then(|m| m.get("postTokens")).and_then(Value::as_u64),
                 dropped: m
                     .and_then(|m| m.get("cumulativeDroppedTokens"))
@@ -921,7 +959,15 @@ fn window_stat(t: &Transcript) -> WindowStat {
     // Headroom needs both halves: a rate AND a place to start from. Without a
     // current reading there is no answer, and the old arithmetic happily
     // divided the whole ceiling by the rate and promised 2,144 turns.
-    let ceiling = (limit as f64 * AUTOCOMPACT_FLOOR) as u64;
+    // A session that has compacted by itself has shown where it does that, and
+    // it is often far short of the limit: 435 of Opus 5.5's were half of them
+    // under 370k of the 1M.
+    let ceiling = t
+        .compactions
+        .iter()
+        .rev()
+        .find_map(|c| c.at)
+        .unwrap_or((limit as f64 * AUTOCOMPACT_FLOOR) as u64);
     let turns_left = match (tokens, growth > 0) {
         (Some(tk), true) => Some(ceiling.saturating_sub(tk) / growth),
         _ => None,
@@ -1509,7 +1555,8 @@ pub fn read(path: &Path) -> Option<Vitals> {
             .map(|d| d.as_secs())
             .unwrap_or(0),
     );
-    let body = std::fs::read_to_string(path).ok()?;
+    // The agent may be half way through writing a letter.
+    let body = String::from_utf8_lossy(&std::fs::read(path).ok()?).into_owned();
     from_body(&body, stamp).or_else(|| from_codex(&body, stamp))
 }
 
@@ -2222,7 +2269,7 @@ pub fn run_cli(args: &[String]) -> i32 {
         // that cannot tell an empty window from an unread one inherits this
         // module's old bug across the wire, and the oracle diff that compares
         // these rows against the JS twin would agree with it.
-        let num = |x: Option<f64>| x.map_or_else(|| "null".into(), |v| format!("{v:.4}"));
+        let num = |x: Option<f64>| x.map_or_else(|| "null".into(), |v| format!("{v:.6}"));
         let int = |x: Option<u64>| x.map_or_else(|| "null".into(), |v| v.to_string());
         match read(path) {
             Some(v) => rows.push(format!(
@@ -2306,7 +2353,7 @@ mod tests {
                 })
                 .collect();
             self.rows.push(format!(
-                r#"{{"type":"assistant","timestamp":"{ts}","effort":"max","message":{{"model":"claude-opus-5","usage":{{"input_tokens":2,"cache_creation_input_tokens":{created},"cache_read_input_tokens":{},"output_tokens":{out}}},"content":[{}]}}}}"#,
+                r#"{{"type":"assistant","timestamp":"{ts}","effort":"max","message":{{"model":"claude-opus-4-6","usage":{{"input_tokens":2,"cache_creation_input_tokens":{created},"cache_read_input_tokens":{},"output_tokens":{out}}},"content":[{}]}}}}"#,
                 ctx.saturating_sub(created + 2),
                 content.join(",")
             ));
@@ -2661,8 +2708,77 @@ mod tests {
     }
 
     #[test]
-    fn an_ordinary_session_keeps_the_nominal_limit() {
-        assert_eq!(context_limit(&[], Some("claude-opus-5"), 120_000), 200_000);
+    fn a_session_short_of_200k_has_the_limit_of_its_model() {
+        let limit = |model: &str| context_limit(&[], Some(model), 120_000);
+        for model in [
+            "claude-opus-5-6",
+            "claude-opus-5",
+            "claude-opus-4-7",
+            "claude-sonnet-5-5",
+            "claude-haiku-5-5",
+            "claude-fable-5-2",
+            "global.anthropic.claude-opus-5-6",
+        ] {
+            assert_eq!(limit(model), 1_000_000, "{model}");
+        }
+        for model in [
+            "claude-opus-4-6",
+            "claude-opus-4-1-20250805",
+            "claude-haiku-4-5-20251001",
+            "claude-sonnet-4-20250514",
+            "claude-3-5-sonnet-20241022",
+            "somebody-elses-model",
+        ] {
+            assert_eq!(limit(model), 200_000, "{model}");
+        }
+        // A model used for an errand does not lend the session its window.
+        let costs = ["claude-haiku-5-5", "claude-opus-4-6"].map(String::from);
+        assert_eq!(
+            context_limit(&costs, Some("claude-opus-4-6"), 120_000),
+            200_000
+        );
+        assert_eq!(context_limit(&costs, None, 120_000), 1_000_000);
+    }
+
+    /// Headroom is counted to where the session last compacted by itself.
+    #[test]
+    fn headroom_ends_where_the_session_compacts() {
+        let turn = |at: u32, tokens: u64| {
+            format!(
+                r#"{{"type":"assistant","timestamp":"2026-12-28T10:00:{at:02}Z","message":{{"model":"claude-opus-5-6","usage":{{"input_tokens":{tokens},"output_tokens":50}},"content":[]}}}}"#
+            )
+        };
+        let compact = |trigger: &str, tokens: u64| {
+            format!(
+                r#"{{"type":"system","subtype":"compact_boundary","compactMetadata":{{"trigger":"{trigger}","preTokens":{tokens}}}}}"#
+            )
+        };
+        let left = |lines: &[String]| {
+            let v = from_body(&lines.join("\n"), (0, 0)).unwrap();
+            assert_eq!(v.limit, 1_000_000);
+            v.turns_left
+        };
+        let tail = [turn(1, 100_000), turn(2, 110_000), turn(3, 120_000)];
+        assert_eq!(left(&tail), Some(80), "to 92% of the limit");
+        let after = |c: String| left(&[&[turn(0, 360_000), c][..], &tail[..]].concat());
+        assert_eq!(after(compact("auto", 370_000)), Some(25));
+        assert_eq!(
+            after(compact("manual", 370_000)),
+            Some(80),
+            "one a person asked for says nothing about the next"
+        );
+    }
+
+    /// A transcript is read while the agent writes it, so its last letter can be
+    /// half there.
+    #[test]
+    fn a_letter_cut_in_half_does_not_hide_the_session() {
+        let dir = crate::testsync::Scratch::new("vitals-half-letter");
+        let path = dir.join("t.jsonl");
+        let mut body = br#"{"type":"assistant","timestamp":"2026-12-28T10:00:00Z","message":{"model":"claude-opus-5-6","usage":{"input_tokens":5000,"output_tokens":50},"content":[]}}"#.to_vec();
+        body.extend_from_slice(b"\n{\"type\":\"user\",\"text\":\"\xc3");
+        std::fs::write(&path, body).unwrap();
+        assert_eq!(read(&path).and_then(|v| v.tokens), Some(5000));
     }
 
     // ── the provider chip ──────────────────────────────────────────────────
@@ -2679,7 +2795,7 @@ mod tests {
     #[test]
     fn the_chip_reads_opus_max() {
         let vit = v(&session(6, &["a.rs", "b.rs"], 4000));
-        assert_eq!(vit.chip().as_deref(), Some("OPUS 5 \u{b7} MAX"));
+        assert_eq!(vit.chip().as_deref(), Some("OPUS 4.6 \u{b7} MAX"));
     }
 
     #[test]

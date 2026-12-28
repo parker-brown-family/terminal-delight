@@ -59,6 +59,16 @@ reaches 1.0. Until then, `0.x` minor bumps may include breaking changes.
 - **An answer with quotation marks in it is recorded whole.**
 - **An answer with a comma in it is still that answer.** Options whose labels held
   a comma, or one label inside another, could be recorded as the wrong choice.
+- **A line you are typing on the bench stays when you press Open or Copy on a card.**
+  It was thrown away.
+- **The room an agent has left is measured against its own model.** Claude 4.7 and
+  later hold a million tokens, and a session on one was measured against 200,000
+  until it had passed that. The turns left are now counted to the size at which the
+  session last compacted by itself, or to 92% of the limit if it never has.
+- **An update to a bench card keeps the title and buttons it does not mention.**
+  They went blank when an agent sent only the part that had changed.
+- **A changeset counts every changed line**, including one that starts with `--` or
+  `++` and so reads like the name of a file.
 
 ### Files and history
 
@@ -75,6 +85,37 @@ reaches 1.0. Until then, `0.x` minor bumps may include breaking changes.
   list with a plain copy, and left the dotfiles repository behind it unchanged.
 - **Diagnostics hide the whole of a quoted value.** A quote inside a quoted value
   used to end the hiding early.
+- **A file with a space in its name is one file in the project's readings.** It was
+  counted twice once it was both committed and changed again, and two agents
+  changing it were not told.
+
+### Side panel and documents
+
+- **What you write in the side panel is saved when you hide the panel, and when the
+  terminal's tab or the window closes.** It is never saved over a file that has
+  changed on disk since you opened it.
+- **Find looks through what you have written**, where it used to search the file as
+  it was before.
+- **A file with both kinds of line ending keeps each line's own**, and Enter in front
+  of a list item no longer doubles its marker.
+- **Undo puts the caret back**, and holds 64 MB at most.
+- **A file with brackets in its name shows its changes and history.** Git read the
+  name as a pattern.
+- **A company's own Git server is left alone.** A pull request on one such as
+  `github.acme.com` was looked up on github.com.
+- **A note you typed and did not add is kept.** Escape, or a press beside the box, used
+  to throw it away. Closing the page says so once first.
+- **Notes held back because the page changed are saved once it is drawn again**, as
+  the bar said they would be.
+- **A picture follows its file**, on its own and inside a Markdown page, and a page
+  that could not be drawn is tried again when its file changes.
+- **A press is answered by the page as it is now.** One made just before the page was
+  redrawn could be answered with what stood there before.
+- **A page you put away leaves no browser page open**, and the page engine wakes twice
+  a minute when nothing is asked of it, where it woke 20 times a second.
+- **A paused recording takes the colour of a new theme.**
+- **A link to a file that was still being written opens once it is written.** It had
+  to be pointed at again after something else.
 
 ### Windows and hosts
 

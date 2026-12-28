@@ -358,8 +358,6 @@ pub(crate) struct FileEdit {
     /// The file's bytes as read when the edit began or as last written. A
     /// save that finds anything else on disk refuses, once.
     base: String,
-    /// The file ended its lines with CR LF, so it is written back that way.
-    crlf: bool,
     /// Why the last save did not happen.
     note: Option<String>,
     /// The last save refused for a file changed underneath: the next one
@@ -372,30 +370,39 @@ pub(crate) struct FileEdit {
 
 impl FileEdit {
     fn new(base: String) -> FileEdit {
-        let crlf = base.contains("\r\n");
-        let text = if crlf {
-            base.replace("\r\n", "\n")
-        } else {
-            base.clone()
-        };
         FileEdit {
-            ed: crate::textedit::TextEdit::new(&text),
+            ed: crate::textedit::TextEdit::new(&base),
             base,
-            crlf,
             note: None,
             force: false,
             text_x: Rc::new(Cell::new(None)),
         }
     }
 
-    /// The bytes a save writes.
-    fn bytes(&self) -> String {
-        let text = self.ed.text();
-        if self.crlf {
-            text.replace('\n', "\r\n")
-        } else {
-            text
+    /// Write what is unsaved over the file, and say whether anything was. The
+    /// first try after the file changed on disk is refused, and so is one that
+    /// cannot be written; the note says which.
+    fn save(&mut self, path: &Path, words: &crate::lang::Flyout) -> Result<bool, ()> {
+        if !self.ed.changed() {
+            return Ok(false);
         }
+        let on_disk = std::fs::read_to_string(path).ok();
+        if !self.force && on_disk.as_deref() != Some(self.base.as_str()) {
+            self.force = true;
+            self.note = Some(words.edit_conflict.to_string());
+            return Err(());
+        }
+        let text = self.ed.text();
+        if let Err(e) = write_whole(path, &text) {
+            let why = e.to_string();
+            self.note = Some(lang::fill(words.edit_failed, &[("why", &why)]));
+            return Err(());
+        }
+        self.base = text;
+        self.ed.saved();
+        self.force = false;
+        self.note = None;
+        Ok(true)
     }
 }
 
@@ -649,7 +656,9 @@ fn git_text(dir: &Path, args: &[&str]) -> Result<String, String> {
         "git",
         dir,
         args,
-        &[("GIT_OPTIONAL_LOCKS", "0")],
+        // The paths asked for are names of files. Read as patterns, `[id].tsx`
+        // is also `i.tsx`, and `:x` is an error.
+        &[("GIT_OPTIONAL_LOCKS", "0"), ("GIT_LITERAL_PATHSPECS", "1")],
         GIT_BUDGET,
         PATCH_CAP,
         4096,
@@ -1180,7 +1189,10 @@ pub(crate) fn side_of(token: &str, cwd: Option<&str>) -> Option<SideOpen> {
             line: None,
         });
     }
-    let token = token.strip_prefix("file://").unwrap_or(token);
+    let decoded = token
+        .strip_prefix("file://")
+        .map(crate::docview::percent_decode);
+    let token = decoded.as_deref().unwrap_or(token);
     if token.contains("://") {
         return None;
     }
@@ -1551,6 +1563,9 @@ impl Workspace {
         self.flyout.open = false;
         self.flyout.adding = false;
         self.flyout.resize = None;
+        // Nothing can be written where nobody can see it, and nothing would
+        // say that it was still unsaved.
+        self.edits_leave(|_| true);
         self.flyout_faces(cx);
         if self.flyout.focused {
             self.flyout.focused = false;
@@ -2144,7 +2159,7 @@ impl Workspace {
             }
         }
         f.source = true;
-        f.find.typing = false;
+        f.find = Find::default();
         if let Some(ed) = f.edit.as_mut() {
             if let Some((line, col)) = at {
                 ed.ed.place(line, col);
@@ -2169,36 +2184,35 @@ impl Workspace {
         let Some(ed) = f.edit.as_mut() else {
             return true;
         };
-        if !ed.ed.changed() {
-            return true;
+        let saved = ed.save(path, f_strings);
+        if saved == Ok(true) {
+            self.file_read(t, path.clone(), true, cx);
         }
-        let on_disk = std::fs::read_to_string(path).ok();
-        if !ed.force && on_disk.as_deref() != Some(ed.base.as_str()) {
-            ed.force = true;
-            ed.note = Some(f_strings.edit_conflict.to_string());
+        if saved != Ok(false) {
             cx.notify();
-            return false;
         }
-        let bytes = ed.bytes();
-        match write_whole(path, &bytes) {
-            Ok(()) => {
-                ed.base = bytes;
-                ed.ed.saved();
-                ed.force = false;
-                ed.note = None;
-                self.file_read(t, path.clone(), true, cx);
-                cx.notify();
-                true
-            }
-            Err(e) => {
-                ed.note = Some(lang::fill(
-                    f_strings.edit_failed,
-                    &[("why", &e.to_string())],
-                ));
-                cx.notify();
-                false
+        saved.is_ok()
+    }
+
+    /// Save every edit in `which`, as Esc does, because the tab it is in, the
+    /// panel or the window is going. One that was refused is kept rather than tried again: a
+    /// second try writes over the other writer's change, and only a person may
+    /// ask for that. Says which hold writing that is still not saved.
+    pub(crate) fn edits_leave(&mut self, which: impl Fn(&Target) -> bool) -> HashSet<Target> {
+        let words = self.lang.strings().flyout;
+        let mut kept = HashSet::new();
+        for (t, live) in &mut self.flyout.live {
+            let (Target::File { path }, Live::File(f)) = (t, live) else {
+                continue;
+            };
+            let Some(ed) = f.edit.as_mut().filter(|_| which(t)) else {
+                continue;
+            };
+            if ed.note.is_some() && ed.ed.changed() || ed.save(path, words).is_err() {
+                kept.insert(t.clone());
             }
         }
+        kept
     }
 
     /// Stop editing, saving first. An edit that could not be saved stays,
@@ -2264,6 +2278,8 @@ impl Workspace {
         let Some(edit) = f.edit.as_mut() else {
             return false;
         };
+        // What a find lit was lit in the text as it was.
+        f.find = Find::default();
         let ed = &mut edit.ed;
         if let Some(text) = paste {
             ed.insert(&text);
@@ -2385,9 +2401,14 @@ impl Workspace {
     /// Find a file's text again: the query changed, or the file did.
     fn refind(&mut self, t: &Target) {
         if let Some(Live::File(f)) = self.flyout.live.get_mut(t) {
-            f.find.hits = Rc::new(match f.text.got() {
-                Some(text) if !f.find.query.is_empty() => {
-                    flyout::find_text(&text.lines, &f.find.query, FIND_HITS)
+            // The lines on screen: the ones being written, or the file's.
+            let lines = match &f.edit {
+                Some(edit) => Some(edit.ed.lines()),
+                None => f.text.got().map(|text| &text.lines),
+            };
+            f.find.hits = Rc::new(match lines {
+                Some(lines) if !f.find.query.is_empty() => {
+                    flyout::find_text(lines, &f.find.query, FIND_HITS)
                 }
                 _ => Vec::new(),
             });
@@ -2607,17 +2628,17 @@ impl Workspace {
             return;
         }
         // Readings for tabs no task shows any more go, with their tasks.
-        let shown: HashSet<&Target> = self.tabs.iter().flat_map(|t| t.side.tabs.iter()).collect();
-        let stale: Vec<Target> = self
-            .flyout
-            .live
-            .keys()
-            .filter(|k| !shown.contains(k))
-            .cloned()
+        let shown: HashSet<Target> = self
+            .tabs
+            .iter()
+            .flat_map(|t| t.side.tabs.iter().cloned())
             .collect();
-        for k in stale {
-            self.flyout.live.remove(&k);
-        }
+        // A closed tab takes its files out of the panel, and may bring them back
+        // from the trash. Writing in one is saved first.
+        let kept = self.edits_leave(|t| !shown.contains(t));
+        self.flyout
+            .live
+            .retain(|t, _| shown.contains(t) || kept.contains(t));
         if self.flyout_adding() {
             // The + page is what is on screen: the tab behind it waits.
             self.flyout.here = self.flyout_here(cx);
@@ -5007,7 +5028,8 @@ impl Workspace {
                     )),
             );
             drawn += 1;
-            let mut inside = false;
+            // Whether a block comment is open, in the text as it was and as it is.
+            let (mut was, mut is) = (false, false);
             for l in &h.lines {
                 if drawn >= cap {
                     break 'hunks;
@@ -5065,7 +5087,16 @@ impl Workspace {
                         .child(l.text.clone())
                         .into_any_element()
                 } else {
-                    code_text(&l.text, sy, &mut inside, ink, &l.changed, mark).into_any_element()
+                    let inside = if l.kind == LineKind::Removed {
+                        &mut was
+                    } else {
+                        &mut is
+                    };
+                    let code = code_text(&l.text, sy, inside, ink, &l.changed, mark);
+                    if l.kind == LineKind::Context {
+                        was = is;
+                    }
+                    code.into_any_element()
                 };
                 block = block.child(
                     div()
@@ -5371,7 +5402,7 @@ impl Workspace {
         let edit = fl.edit.as_ref();
         let (lines, starts, marks, widest) = match edit {
             Some(e) => {
-                let lines: Arc<Vec<String>> = Arc::new(e.ed.lines().to_vec());
+                let lines = e.ed.lines().clone();
                 let widest = lines
                     .iter()
                     .enumerate()
@@ -5481,7 +5512,7 @@ impl Workspace {
                                     .whitespace_nowrap()
                                     .text_color(ink.text)
                                     .child(code_text(
-                                        &lines[i],
+                                        crate::textedit::drawn(&lines[i]),
                                         sy,
                                         &mut inside,
                                         &ink,
@@ -6154,8 +6185,7 @@ impl Workspace {
         for r in &x.remarks {
             let verdict = r.verdict.as_deref().map(|v| match v {
                 "APPROVED" => (f.pr_approved, ink.ok),
-                "CHANGES_REQUESTED" => (f.pr_changes_requested, ink.danger),
-                _ => (f.pr_review_required, ink.warn),
+                _ => (f.pr_changes_requested, ink.danger),
             });
             let style = crate::docview::markdown::MdStyle::bench(sk, th);
             col = col.child(
@@ -7011,6 +7041,29 @@ mod tests {
         assert!(read_file(&r.root.join("missing.rs"), None, true).is_err());
     }
 
+    /// `[i].rs` is a file's name, as a page's name is in a Next.js site, and not
+    /// a pattern that `i.rs` answers to as well.
+    #[test]
+    fn a_name_with_brackets_is_a_name() {
+        let _fork = crate::testsync::forks_and_locks();
+        let r = Repo::new();
+        for name in ["[i].rs", "i.rs", ":x.rs"] {
+            r.write(name, "one\ntwo\nthree\n");
+        }
+        r.commit();
+        r.write("[i].rs", "one\nTWO\nthree\n");
+        r.write("i.rs", "one\ntwo\nTHREE\n");
+        let marks = |name: &str| {
+            let read = read_file(&r.root.join(name), None, true).unwrap();
+            let (text, marks, _) = read.unwrap();
+            assert!(!text.untracked, "{name}");
+            marks.into_keys().collect::<Vec<_>>()
+        };
+        assert_eq!(marks("[i].rs"), [2]);
+        assert_eq!(marks("i.rs"), [3]);
+        assert!(marks(":x.rs").is_empty());
+    }
+
     #[test]
     fn a_click_finds_a_code_file_at_its_line_and_leaves_documents_to_the_square() {
         let r = Repo::new();
@@ -7036,6 +7089,9 @@ mod tests {
         );
         assert_eq!(side_of("blob.bin", Some(&root)), None, "not text");
         assert_eq!(side_of("nope.rs", Some(&root)), None);
+        r.write("two words.rs", "fn f() {}\n");
+        let url = format!("file://{root}/two%20words.rs");
+        assert!(side_of(&url, None).is_some(), "{url}");
         let pr = side_of("https://github.com/o/r/pull/9/files", None).expect("a pull request");
         assert_eq!(
             pr.target,
@@ -7862,6 +7918,128 @@ case \"$1 $2\" in
             "a second Ctrl+S writes over it"
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Open `path` in the side panel, start writing at its top and type `x`.
+    fn write_an_x(
+        ws: &gpui::Entity<Workspace>,
+        path: &Path,
+        cx: &mut gpui::VisualTestContext,
+    ) -> Target {
+        let page = Target::File {
+            path: path.to_path_buf(),
+        };
+        cx.update(|w, cx| {
+            ws.update(cx, |ws, cx| {
+                let task = ws.active;
+                ws.flyout_show(task, page.clone(), None, true, w, cx);
+            })
+        });
+        redraw(cx);
+        cx.simulate_keystrokes("e x");
+        redraw(cx);
+        page
+    }
+
+    /// Writing in the side panel is saved when the whole tab it is in is closed,
+    /// when the panel is hidden and when the window goes. What another program
+    /// wrote since is not written over: that text waits, unsaved, for the tab to
+    /// come back from the trash.
+    #[gpui::test]
+    fn closing_the_tab_the_panel_or_the_window_saves_what_was_being_written(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let _warp = crate::warp::WARP_SERIAL
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let (ws, cx) = flyout_window(cx);
+        redraw(cx);
+        let dir = crate::testsync::Scratch::new("flyout-leave");
+        let [mine, theirs, put_by, last] =
+            ["mine.md", "theirs.md", "put-by.md", "last.md"].map(|n| dir.join(n));
+        for f in [&mine, &theirs, &put_by, &last] {
+            std::fs::write(f, "# Page\n").unwrap();
+        }
+        let read = |p: &Path| std::fs::read_to_string(p).unwrap();
+        cx.update(|w, cx| ws.update(cx, |ws, cx| ws.new_tab(w, cx)));
+        redraw(cx);
+        write_an_x(&ws, &mine, cx);
+        let refused = write_an_x(&ws, &theirs, cx);
+        assert_eq!(read(&mine), "# Page\n", "nothing asked for a save yet");
+        std::fs::write(&theirs, "# Theirs\n").unwrap();
+
+        cx.update(|w, cx| {
+            ws.update(cx, |ws, cx| {
+                let at = ws.active;
+                ws.close_tab(at, w, cx);
+                for _ in 0..3 {
+                    ws.flyout_kick(false, cx);
+                }
+            })
+        });
+        redraw(cx);
+        assert_eq!(read(&mine), "x# Page\n", "saved when its tab closed");
+        assert_eq!(read(&theirs), "# Theirs\n", "and never over someone else's");
+        ws.read_with(cx, |ws, _| {
+            assert_eq!(ws.flyout.live.len(), 1, "only the refused one is held");
+            assert!(ws.editing(&refused));
+        });
+
+        // Put away, the panel says nothing about what is in it, so it is saved
+        // then, and the writing goes on when it comes back.
+        let hidden = write_an_x(&ws, &put_by, cx);
+        cx.update(|w, cx| ws.update(cx, |ws, cx| ws.flyout_close(w, cx)));
+        assert_eq!(
+            read(&put_by),
+            "x# Page\n",
+            "saved when the panel was hidden"
+        );
+        assert_eq!(read(&theirs), "# Theirs\n");
+        ws.read_with(cx, |ws, _| assert!(ws.editing(&hidden)));
+
+        write_an_x(&ws, &last, cx);
+        drop(ws);
+        cx.update(|w, _| w.remove_window());
+        cx.run_until_parked();
+        assert_eq!(read(&last), "x# Page\n", "saved when the window closed");
+        assert_eq!(read(&theirs), "# Theirs\n");
+    }
+
+    /// A find lights the text being written, and the light goes with the next
+    /// key. Left on, it pointed past the end of a line made shorter.
+    #[gpui::test]
+    fn a_find_while_writing_lights_what_is_written(cx: &mut gpui::TestAppContext) {
+        let _warp = crate::warp::WARP_SERIAL
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let (ws, cx) = flyout_window(cx);
+        redraw(cx);
+        let dir = crate::testsync::Scratch::new("flyout-find-edit");
+        let notes = dir.join("notes.md");
+        std::fs::write(&notes, "one word\n\ttwo\n").unwrap();
+        let page = write_an_x(&ws, &notes, cx);
+        let hits = |cx: &mut gpui::VisualTestContext| {
+            ws.read_with(cx, |ws, _| match ws.flyout.live.get(&page) {
+                Some(Live::File(f)) => f.find.hits.to_vec(),
+                _ => panic!("the file is open"),
+            })
+        };
+        cx.simulate_keystrokes("ctrl-f w o r d");
+        redraw(cx);
+        assert_eq!(hits(cx), [(0, 5..9)], "in the line with the x in it");
+        // To the page and back leaves the find lit and the keys with the text.
+        for chip in ["flyout-face-page-true", "flyout-face-page-false"] {
+            let at = cx.debug_bounds(chip).expect("the chip is drawn").center();
+            cx.simulate_click(at, gpui::Modifiers::none());
+            redraw(cx);
+        }
+        cx.simulate_keystrokes("end backspace backspace");
+        redraw(cx);
+        assert!(hits(cx).is_empty());
+        assert_eq!(
+            std::fs::read_to_string(&notes).unwrap(),
+            "xone word\n\ttwo\n"
+        );
     }
 
     /// Clicking places the caret: on a source line, where the click landed;
