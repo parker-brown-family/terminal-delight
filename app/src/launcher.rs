@@ -459,15 +459,28 @@ impl Recipe {
         if self.harness == Harness::Codex {
             if let Some(path) = briefing {
                 parts.push("--".into());
-                parts.push(context_argument(path, self.opener.as_deref()));
+                parts.push(context_argument(path, self.opener_words().as_deref()));
                 return parts.join(" ");
             }
         }
-        if let Some(opener) = self.opener.as_ref().filter(|o| !o.trim().is_empty()) {
+        if let Some(opener) = self.opener_words() {
             parts.push("--".into());
-            parts.push(shell_quote(opener));
+            parts.push(shell_quote(&opener));
         }
         parts.join(" ")
+    }
+
+    /// The first prompt as it can be typed at a shell's prompt.
+    ///
+    /// Quoting stops the shell reading the words. It does not stop the shell's
+    /// line editor reading the keys, and the line is typed: a tab is completion
+    /// and vanishes, and a `^U` in something pasted throws away everything
+    /// before it, `claude` and the opening quote included, and what follows is
+    /// then a command. So control characters go, as they do from every prompt
+    /// this window types, and a tab becomes the spaces it stood for.
+    fn opener_words(&self) -> Option<String> {
+        let words = crate::prompt::clean(self.opener.as_deref()?).replace('\t', "    ");
+        (!words.trim().is_empty()).then_some(words)
     }
 
     /// The system prompt this window appends, if the harness takes one.
@@ -532,7 +545,7 @@ impl Recipe {
         let path = briefing.ok_or(p.launcher_err_local_briefing)?;
         let line = adapter
             .ok_or(p.launcher_err_local_configure)?
-            .command_line(path, self.opener.as_deref())?;
+            .command_line(path, self.opener_words().as_deref())?;
         Ok(with_desktop_environment(&line, |key| {
             std::env::var(key).ok()
         }))
@@ -710,6 +723,52 @@ impl LocalAdapter {
 /// Single-quote a value for a POSIX shell, the only way that is always right.
 pub(crate) fn shell_quote(raw: &str) -> String {
     format!("'{}'", raw.replace('\'', r"'\''"))
+}
+
+/// The most bytes one line may hold and still be typed into a terminal whose
+/// shell has not started reading. Until then the kernel holds the line, and it
+/// holds 4,096 bytes: the rest is dropped, closing quote and all, and the shell
+/// waits at `>` for an agent that never starts. Measured with bash, 2026-12-28:
+/// 3,000 bytes arrived and 6,000 did not. Lines under the limit arrive whole
+/// however many there are.
+const TYPED_LINE_MAX: usize = 4000;
+
+/// `line` as it can be typed into a new pane: itself, or, when a line of it is
+/// too long for a terminal to hold, a short one that reads it from a file in
+/// `dir`. Read into the same shell rather than run by another, so the person's
+/// own functions and environment still apply.
+pub fn typeable(dir: &Path, line: String) -> Result<String, String> {
+    use std::io::Write as _;
+    use std::os::unix::fs::OpenOptionsExt as _;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    if line.split('\n').all(|l| l.len() <= TYPED_LINE_MAX) {
+        return Ok(line);
+    }
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let path = dir.join(format!(
+        "launch-{}-{}-{}.sh",
+        crate::prompt::now_ms(),
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
+    let write = || -> std::io::Result<()> {
+        std::fs::create_dir_all(dir)?;
+        // Somebody's words to an agent: this user's alone, from the first byte.
+        let mut f = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&path)?;
+        f.write_all(line.as_bytes())?;
+        f.write_all(b"\n")
+    };
+    write().map_err(|e| {
+        crate::lang::fill(
+            crate::lang::current().strings().parts.launcher_err_briefing,
+            &[("e", &e.to_string())],
+        )
+    })?;
+    Ok(format!(". {}", shell_quote(&path.to_string_lossy())))
 }
 
 /// Write the briefing where the recipe can read it back.
@@ -906,6 +965,101 @@ mod tests {
             "{line} -> {out:?}"
         );
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// The line is typed, so a control character in the words is a key. This is
+    /// the same rule on all three programs' lines. Mutation: quoting the opener
+    /// as it came leaves `^U`, and bash then runs `touch owned`.
+    #[test]
+    fn a_first_prompt_holds_no_key_a_shell_would_act_on() {
+        let pasted = "read this\u{15}touch owned\r\n\x1b[201~a\tb\x03";
+        let adapter = LocalAdapter {
+            command: vec!["runner".into(), "{context}".into(), "{prompt}".into()],
+        };
+        for harness in Harness::ALL {
+            let mut r = recipe(harness, "high");
+            r.opener = Some(pasted.into());
+            let line = r
+                .command_line_with_adapter(Some(Path::new("/b.txt")), Some(&adapter))
+                .unwrap();
+            assert!(
+                line.contains("read thistouch owned\n[201~a    b'"),
+                "{harness:?}: {line:?}"
+            );
+            assert!(
+                !line.chars().any(|c| c.is_control() && c != '\n'),
+                "{harness:?}: {line:?}"
+            );
+            r.opener = Some("\x03 \t".into());
+            let line = r.command_line_with_adapter(Some(Path::new("/b.txt")), Some(&adapter));
+            assert!(
+                !line.unwrap().contains("USER TASK"),
+                "nothing but keys is no prompt"
+            );
+        }
+    }
+
+    /// A launch line is typed before the shell reads, and the kernel holds only
+    /// so much of one line. This types both kinds into a real terminal whose
+    /// shell is still starting, the way a new pane does.
+    #[test]
+    fn a_launch_line_too_long_for_a_terminal_still_arrives_whole() {
+        let _fork = crate::testsync::forks_and_locks();
+        let dir = crate::testsync::Scratch::new("launch-long");
+        let short = "echo 'one\ntwo'".to_string();
+        assert_eq!(typeable(&dir, short.clone()).unwrap(), short);
+        let many = format!("echo '{}'", "a line\n".repeat(2000));
+        assert_eq!(
+            typeable(&dir, many.clone()).unwrap(),
+            many,
+            "many lines are each short enough"
+        );
+
+        let got = dir.join("got");
+        let words = "it's long ".repeat(3000);
+        let line = format!(
+            "printf '%s' {} > {}",
+            shell_quote(&words),
+            shell_quote(&got.to_string_lossy())
+        );
+        let typed = typeable(&dir, line).unwrap();
+        assert!(typed.len() < TYPED_LINE_MAX, "{typed}");
+        let script = typed.strip_prefix(". ").unwrap().trim_matches('\'');
+        use std::os::unix::fs::PermissionsExt as _;
+        let mode = std::fs::metadata(script).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600, "somebody's words, and nobody else's");
+
+        let rc = dir.join("rc");
+        std::fs::write(&rc, "sleep 0.3\n").unwrap();
+        // `script` gives bash a terminal of its own; its input is typed at once.
+        let mut shell = std::process::Command::new("script")
+            .args([
+                "-qec",
+                &format!("bash --noprofile --rcfile '{}' -i", rc.display()),
+            ])
+            .arg("/dev/null")
+            .env("HOME", dir.path())
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        use std::io::Write as _;
+        let mut input = shell.stdin.take().unwrap();
+        input
+            .write_all(format!("{typed}\nexit\n").as_bytes())
+            .unwrap();
+        // A shell starting on a busy machine can take longer than one wait.
+        let arrived = (0..10).any(|_| {
+            crate::testsync::soon(|| {
+                std::fs::read_to_string(&got).is_ok_and(|g| g.len() == words.len())
+            })
+        });
+        drop(input);
+        let _ = shell.kill();
+        let _ = shell.wait();
+        assert!(arrived, "the words never reached the program");
+        assert_eq!(std::fs::read_to_string(&got).unwrap(), words);
     }
 
     #[test]

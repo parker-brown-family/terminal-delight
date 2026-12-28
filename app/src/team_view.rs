@@ -496,7 +496,8 @@ impl Workspace {
                 } else {
                     None
                 };
-                recipe.command_line_with_adapter(Some(&briefing), adapter.as_ref())
+                let line = recipe.command_line_with_adapter(Some(&briefing), adapter.as_ref())?;
+                launcher::typeable(&dir, line)
             })();
             match line {
                 Ok(line) => lines.push(line),

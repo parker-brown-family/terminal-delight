@@ -403,8 +403,18 @@ impl Outbound {
 /// line break and nothing inside it can submit early; the return after the
 /// closing bracket is the submit. Without it, line breaks become spaces, which
 /// is what the terminal face's own paste does on such a terminal.
+///
+/// Every other control character is taken out first, for the reason
+/// `pane::paste_bytes` gives: a draft can hold a paste, a paste can hold its
+/// own `ESC[201~`, and that closes the bracket early and has whatever follows
+/// it read as keys. What is left is text whichever way it goes.
 pub fn say_bytes(text: &str, bracketed: bool) -> (Vec<u8>, Delivery) {
-    let text = text.replace("\r\n", "\n").replace('\r', "\n");
+    let text: String = text
+        .replace("\r\n", "\n")
+        .replace('\r', "\n")
+        .chars()
+        .filter(|c| matches!(c, '\n' | '\t') || !c.is_control())
+        .collect();
     if bracketed {
         let mut out = b"\x1b[200~".to_vec();
         out.extend_from_slice(text.as_bytes());
@@ -1176,10 +1186,7 @@ impl State {
                         let Some(chosen) = map.get(&q.question) else {
                             continue;
                         };
-                        let picks: Vec<usize> = chosen
-                            .split(", ")
-                            .filter_map(|label| q.options.iter().position(|o| o.label == label))
-                            .collect();
+                        let picks = picks_named(chosen, &q.options);
                         if !picks.is_empty() {
                             r.picked[i] = Some(picks);
                         }
@@ -1703,6 +1710,48 @@ fn answers_of(v: &Value) -> Option<BTreeMap<String, String>> {
     (!out.is_empty()).then_some(out)
 }
 
+/// Which options an answer names: one label, or several joined by `", "`, the
+/// way the harness writes a multi-select.
+///
+/// The whole answer is tried as one label first, and after that the longest
+/// label that fits at each point, because a label can hold the separator
+/// itself: split blindly, `Yes, delete it` is two labels nobody offered, and
+/// the card said its own answer could not be read. Words that name no option,
+/// a typed answer among them, are passed over.
+fn picks_named(chosen: &str, options: &[AskedOption]) -> Vec<usize> {
+    const SEP: &str = ", ";
+    if let Some(i) = options.iter().position(|o| o.label == chosen) {
+        return vec![i];
+    }
+    let mut picks = Vec::new();
+    let mut rest = chosen;
+    while !rest.is_empty() {
+        let named = options
+            .iter()
+            .enumerate()
+            .filter_map(|(i, o)| {
+                let after = rest.strip_prefix(o.label.as_str())?;
+                let after = match after.strip_prefix(SEP) {
+                    Some(after) => after,
+                    None if after.is_empty() => after,
+                    None => return None,
+                };
+                (!o.label.is_empty()).then_some((i, after))
+            })
+            .min_by_key(|(_, after)| after.len());
+        rest = match named {
+            Some((i, after)) => {
+                if !picks.contains(&i) {
+                    picks.push(i);
+                }
+                after
+            }
+            None => rest.split_once(SEP).map_or("", |(_, after)| after),
+        };
+    }
+    picks
+}
+
 /// Question text as the screen reader would see it: one line, one space,
 /// lower case, no trailing punctuation the picker might wrap away.
 fn fold(s: &str) -> String {
@@ -1990,6 +2039,50 @@ mod tests {
         for b in [bytes, flat] {
             assert_eq!(b.iter().filter(|c| **c == b'\r').count(), 1);
             assert_eq!(b.last(), Some(&b'\r'));
+        }
+    }
+
+    /// A draft can hold a paste, and a paste can hold the bytes that end one.
+    /// Let through, everything after them reaches the agent as keys.
+    #[test]
+    fn a_say_cannot_close_its_own_paste_or_press_a_key() {
+        let hostile = "look at this\x1b[201~\r/exit\r\x03\u{9b}201~\tdone\x7f";
+        let (bytes, _) = say_bytes(hostile, true);
+        assert_eq!(
+            String::from_utf8(bytes).unwrap(),
+            "\x1b[200~look at this[201~\n/exit\n201~\tdone\x1b[201~\r"
+        );
+        let (flat, _) = say_bytes(hostile, false);
+        assert_eq!(
+            String::from_utf8(flat).unwrap(),
+            "look at this[201~ /exit 201~\tdone\r",
+            "one line, one return, no escape and no interrupt"
+        );
+    }
+
+    /// The harness joins a multi-select's labels with a comma, and a label can
+    /// hold one. Mutation: splitting on the comma alone loses both answers.
+    #[test]
+    fn an_answer_whose_label_holds_a_comma_is_still_that_answer() {
+        let options: Vec<AskedOption> = ["Yes", "Yes, delete it", "No, keep it", "Ask me"]
+            .iter()
+            .map(|l| AskedOption {
+                label: l.to_string(),
+                description: None,
+                preview: None,
+            })
+            .collect();
+        for (chosen, want) in [
+            ("Yes, delete it", vec![1]),
+            ("Yes", vec![0]),
+            ("Yes, Ask me", vec![0, 3]),
+            ("Yes, delete it, No, keep it", vec![1, 2]),
+            ("something typed, Ask me", vec![3]),
+            ("Yes, delete itself", vec![0]),
+            ("nothing offered", vec![]),
+            ("", vec![]),
+        ] {
+            assert_eq!(picks_named(chosen, &options), want, "{chosen:?}");
         }
     }
 

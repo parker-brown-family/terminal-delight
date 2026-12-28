@@ -918,6 +918,7 @@ impl Workspace {
         machine: &entry::Machine,
         recipe: &launcher::Recipe,
     ) -> Result<String, String> {
+        let dir = surfacefeed::session_dir().ok_or("TD could not find its session directory")?;
         if machine.is_far() {
             if c.harness == launcher::Harness::Local {
                 return Err(lang::fill(
@@ -925,22 +926,25 @@ impl Workspace {
                     &[("machine", &machine.name)],
                 ));
             }
-            return Ok(entry::line_on(
+            let line = entry::line_on(
                 machine,
                 &session::home_dir(),
                 &recipe.cwd,
                 &recipe.command_line(None),
                 c.project.is_none(),
-            ));
+            );
+            return launcher::typeable(&dir, line);
         }
-        let dir = surfacefeed::session_dir().ok_or("TD could not find its session directory")?;
         let briefing = recipe.prepare_briefing(&dir, skills::briefing_root().as_deref())?;
         let adapter = if c.harness == launcher::Harness::Local {
             Some(c.local_adapter.as_ref().map_err(|e| e.clone())?)
         } else {
             None
         };
-        recipe.command_line_with_adapter(Some(&briefing), adapter)
+        launcher::typeable(
+            &dir,
+            recipe.command_line_with_adapter(Some(&briefing), adapter)?,
+        )
     }
 
     /// Where a composed agent's tab goes: beside the filed terminals already
