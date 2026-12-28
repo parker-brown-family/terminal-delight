@@ -885,15 +885,17 @@ pub fn store_root() -> PathBuf {
 /// No temp file and no rename: a line is appended whole to a file opened in
 /// append mode, which is the one write the kernel will not interleave with
 /// another appender's. The failure this leaves reachable is a torn LAST line
-/// after a crash, which [`read`] handles by name.
+/// after a crash or a full disk, which [`read`] handles by name. The line after
+/// a torn one starts on a line of its own, or the tear would take it too.
 pub fn append(root_dir: &Path, root: &str, rec: &Rec) -> io::Result<()> {
     let path = transcript_path(root_dir, root)
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "unsafe conversation root"))?;
     fs::create_dir_all(root_dir)?;
-    let line = format!("{}\n", rec.to_json());
-    use std::io::Write;
+    let mut line = format!("{}\n", rec.to_json());
+    use std::io::{Read, Seek, SeekFrom, Write};
     let mut f = fs::OpenOptions::new()
         .create(true)
+        .read(true)
         .append(true)
         .open(path)?;
     // The UI and the capture worker can append to the same record. Hold the
@@ -906,6 +908,15 @@ pub fn append(root_dir: &Path, root: &str, rec: &Rec) -> io::Result<()> {
         let err = io::Error::last_os_error();
         if err.kind() != io::ErrorKind::Interrupted {
             return Err(err);
+        }
+    }
+    // Under the lock, so the last byte is nobody's half-written line.
+    if f.seek(SeekFrom::End(0))? > 0 {
+        f.seek(SeekFrom::End(-1))?;
+        let mut last = [0u8];
+        f.read_exact(&mut last)?;
+        if last != *b"\n" {
+            line.insert(0, '\n');
         }
     }
     f.write_all(line.as_bytes())
@@ -969,9 +980,12 @@ fn read(root_dir: &Path, root: &str) -> (Vec<Rec>, usize, bool) {
     let Some(path) = transcript_path(root_dir, root) else {
         return (Vec::new(), 0, false);
     };
-    let Ok(body) = fs::read_to_string(&path) else {
+    // Bytes, not a string: a tear can fall inside a character, and one bad byte
+    // must cost the line it is in rather than the whole conversation.
+    let Ok(body) = fs::read(&path) else {
         return (Vec::new(), 0, false);
     };
+    let body = String::from_utf8_lossy(&body);
     let lines: Vec<&str> = body.lines().filter(|l| !l.trim().is_empty()).collect();
     let last = lines.len().saturating_sub(1);
     let mut out = Vec::new();
@@ -1563,6 +1577,37 @@ mod tests {
         let got = load(s.path(), "r");
         assert_eq!(got.unreadable, 1);
         assert!(got.torn_tail);
+    }
+
+    /// A tear can fall inside a character. The bytes before it are still a
+    /// conversation, and what is said next is still said: it neither vanishes
+    /// with the torn line nor renumbers the turns.
+    #[test]
+    fn a_line_torn_inside_a_character_costs_only_itself() {
+        let s = Scratch::new("bs-torn-char");
+        person(&s, "r", 0, 10, "kept");
+        let p = transcript_path(s.path(), "r").unwrap();
+        let mut body = fs::read(&p).unwrap();
+        body.extend_from_slice("{\"t\":\"ask\",\"n\":1,\"text\":\"é".as_bytes());
+        body.pop(); // half of the é
+        fs::write(&p, &body).unwrap();
+
+        assert_eq!(records(s.path(), "r").len(), 1, "the line before the tear");
+        assert!(load(s.path(), "r").torn_tail);
+        assert_eq!(next_turn(s.path(), "r"), 1);
+
+        person(&s, "r", 1, 20, "said after the tear");
+        let recs = records(s.path(), "r");
+        assert_eq!(recs.len(), 2, "the next line stands on its own: {recs:?}");
+        assert!(matches!(&recs[1], Rec::Ask { text, .. } if text == "said after the tear"));
+        let got = load(s.path(), "r");
+        assert_eq!((got.unreadable, got.torn_tail), (1, false));
+
+        // And an untorn record gains no blank lines from the check.
+        person(&s, "r", 2, 30, "and again");
+        let text = String::from_utf8_lossy(&fs::read(&p).unwrap()).into_owned();
+        assert_eq!(text.lines().count(), 4);
+        assert!(text.lines().all(|l| !l.is_empty()));
     }
 
     /// A bond word from a future build is read as the WEAKEST rung, never the

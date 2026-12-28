@@ -27,7 +27,7 @@ And after it: **every write to the pane goes through `panegroup::Gate::on_input`
 
 ## 3. Ending an agent (sleep)
 
-`kill(agent_pid, SIGTERM)`, once, after the agent has rested for the sleep threshold (2 h by default), or when a person chooses **Sleep now** from the pane's menu.
+`kill(agent_pid, SIGTERM)`, once, after the agent has rested for the sleep threshold (1 h by default), or when a person chooses **Sleep now** from the pane's menu.
 
 In front of it, everything rest requires, plus (`agentrest::may_sleep`, `agentrest_io::sleep`):
 

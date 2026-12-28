@@ -179,6 +179,14 @@ fn read_maybe(path: &Path) -> Result<Option<String>, String> {
 fn write_atomically(path: &Path, text: &str) -> Result<(), String> {
     use std::io::Write;
     use std::os::unix::fs::OpenOptionsExt;
+    // A person's dotfiles may be links into a repository. The file the link
+    // leads to is the one replaced, so the link stays a link. Only a link of
+    // their own is followed: one another account planted is replaced.
+    use std::os::unix::fs::MetadataExt;
+    let mine = std::fs::symlink_metadata(path)
+        .is_ok_and(|m| m.is_symlink() && m.uid() == unsafe { libc::getuid() });
+    let real = mine.then(|| std::fs::canonicalize(path).ok()).flatten();
+    let path = real.as_deref().unwrap_or(path);
     let dir = path
         .parent()
         .ok_or_else(|| format!("{} has no directory", path.display()))?;
@@ -426,6 +434,24 @@ mod tests {
             .file_type()
             .is_file());
         assert_eq!(std::fs::read_to_string(&p.list).unwrap(), "foot.desktop\n");
+    }
+
+    /// A list kept in a dotfiles repository and linked into place: `on` and
+    /// `off` change the repository's copy, and the link is still there after.
+    #[test]
+    fn a_list_that_is_a_link_stays_one() {
+        let (root, p) = machine("dt-link");
+        std::fs::create_dir_all(p.list.parent().unwrap()).unwrap();
+        let kept = root.join("dotfiles.list");
+        std::fs::write(&kept, "foot.desktop\n").unwrap();
+        std::os::unix::fs::symlink(&kept, &p.list).unwrap();
+        on(&p).unwrap();
+        assert_eq!(std::fs::read_link(&p.list).unwrap(), kept);
+        let list = std::fs::read_to_string(&kept).unwrap();
+        assert_eq!(first_id(&list), Some(DESKTOP_ID));
+        off(&p).unwrap();
+        assert_eq!(std::fs::read_link(&p.list).unwrap(), kept);
+        assert_eq!(std::fs::read_to_string(&kept).unwrap(), "foot.desktop\n");
     }
 
     /// With no list there before, `on` writes one naming Terminal Delight and

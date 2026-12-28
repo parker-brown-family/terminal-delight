@@ -20,7 +20,10 @@
 //! - **Nothing goes without a person's second press** (the view arms, then
 //!   removes), and removal is plain `git worktree remove`, without `--force`,
 //!   so git refuses a dirty tree a second time on its own.
-//! - **Branches are kept.** Only the checkout on disk goes.
+//! - **Branches are kept.** Only the checkout on disk goes. A worktree on no
+//!   branch keeps its commits only as long as it exists: git drops its HEAD and
+//!   its log with it. So one holding commits no branch, tag or remote has is
+//!   never a candidate either.
 //!
 //! The rules are T3's, in git's terms: *merged* is a merged pull request for
 //! the worktree's branch (asked of `gh`, because a squash merge leaves no
@@ -138,6 +141,9 @@ pub struct Facts {
     pub dirty: Option<bool>,
     /// Commits on HEAD that the default branch does not have.
     pub ahead: Option<u32>,
+    /// Commits only this worktree's HEAD reaches: on no branch, tag or remote.
+    /// Removing it would leave them to git's garbage collector.
+    pub unsaved: Option<u32>,
     /// The default branch it was measured against (`origin/main`).
     pub base: Option<String>,
     /// Its branch has a merged pull request.
@@ -158,6 +164,8 @@ pub enum Keep {
     Occupied,
     Locked,
     Changes,
+    /// Commits that are on no branch.
+    Commits,
     Unread,
     NoRule,
 }
@@ -198,6 +206,11 @@ pub fn judge(f: &Facts, p: &Prefs, now: SystemTime) -> Verdict {
         Some(true) => return Verdict::Keep(Keep::Changes),
         None => return Verdict::Keep(Keep::Unread),
         Some(false) => {}
+    }
+    match f.unsaved {
+        Some(0) => {}
+        Some(_) => return Verdict::Keep(Keep::Commits),
+        None => return Verdict::Keep(Keep::Unread),
     }
     let mut why = Vec::new();
     if p.merged_on() && f.pr_merged == Some(true) {
@@ -320,6 +333,26 @@ pub fn process_cwds() -> Vec<PathBuf> {
         .collect()
 }
 
+/// How many commits HEAD of the worktree at `dir` has that nothing else in the
+/// repository names. Zero for a worktree on a branch; `None` when git cannot say.
+fn unsaved_commits(dir: &Path) -> Option<u32> {
+    git(
+        dir,
+        &[
+            "rev-list",
+            "--count",
+            "HEAD",
+            "--not",
+            "--branches",
+            "--tags",
+            "--remotes",
+        ],
+    )?
+    .trim()
+    .parse()
+    .ok()
+}
+
 fn mtime(p: &Path) -> Option<SystemTime> {
     std::fs::metadata(p).ok()?.modified().ok()
 }
@@ -375,6 +408,11 @@ pub fn scan(repo: &Path, occupied: &[PathBuf]) -> Result<Vec<Facts>, String> {
                 .and_then(|n| n.trim().parse().ok()),
             _ => None,
         };
+        let unsaved = if primary || gone {
+            None
+        } else {
+            unsaved_commits(&l.path)
+        };
         let touched = if primary || gone {
             None
         } else {
@@ -400,6 +438,7 @@ pub fn scan(repo: &Path, occupied: &[PathBuf]) -> Result<Vec<Facts>, String> {
             locked: l.locked,
             dirty: if gone { None } else { dirty },
             ahead,
+            unsaved,
             base: base.clone(),
             pr_merged,
             touched,
@@ -409,6 +448,7 @@ pub fn scan(repo: &Path, occupied: &[PathBuf]) -> Result<Vec<Facts>, String> {
     }
     Ok(out)
 }
+
 /// Remove the worktree at `path` of the repository at `repo`, with nobody
 /// able to walk in while it goes.
 ///
@@ -421,7 +461,8 @@ pub fn scan(repo: &Path, occupied: &[PathBuf]) -> Result<Vec<Facts>, String> {
 /// name, and nobody can walk in by the old one. Then `/proc` is read again;
 /// someone inside, or git refusing (changes in it), moves it back unharmed.
 /// No `--force` anywhere, so git itself refuses a tree with changes; the
-/// branch stays.
+/// branch stays. Git does not refuse a tree whose commits are on no branch, so
+/// those are counted here again, under the hidden name, and put it back too.
 pub fn remove(repo: &Path, path: &Path) -> Result<(), String> {
     let Some(name) = path.file_name() else {
         return Err(format!("{}: no folder name", path.display()));
@@ -451,6 +492,11 @@ pub fn remove(repo: &Path, path: &Path) -> Result<(), String> {
     let canon = std::fs::canonicalize(&away).unwrap_or_else(|_| away.clone());
     if process_cwds().iter().any(|c| c.starts_with(&canon)) {
         return back("someone is working in it".to_string());
+    }
+    match unsaved_commits(&away) {
+        Some(0) => {}
+        Some(n) => return back(format!("{n} of its commits are on no branch")),
+        None => return back("its commits could not be read".to_string()),
     }
     match git_worktree(repo, &["remove", &away.to_string_lossy()]) {
         Ok(()) => Ok(()),
@@ -575,6 +621,57 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    /// A worktree on no branch is the only thing that names its commits, and
+    /// git removes it without a word: its HEAD and its log go together. It
+    /// stays until a branch has them, and then it goes like any other.
+    /// Mutation: dropping the count in `remove` deletes the commit's last name.
+    #[test]
+    fn commits_that_are_on_no_branch_keep_their_worktree() {
+        let _fork = crate::testsync::forks_and_locks();
+        let (root, repo, tree) = repo_with_worktree("detached");
+        let run = |args: &[&str]| {
+            let out = std::process::Command::new("git")
+                .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+                .args(args)
+                .current_dir(&tree)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "git {args:?}: {out:?}");
+        };
+        run(&["checkout", "-q", "--detach"]);
+        let inactive = Prefs {
+            inactive: Some(true),
+            ..Default::default()
+        };
+        let later = SystemTime::now() + Duration::from_secs(30 * 86_400);
+        let read = || {
+            scan(&repo, &[])
+                .unwrap()
+                .into_iter()
+                .find(|f| !f.primary)
+                .unwrap()
+        };
+        assert_eq!(read().unsaved, Some(0), "detached, with nothing of its own");
+        assert!(judge(&read(), &inactive, later).removes());
+
+        run(&["commit", "-q", "--allow-empty", "-m", "only here"]);
+        assert_eq!(read().dirty, Some(false), "git calls this tree clean");
+        assert_eq!(read().unsaved, Some(1));
+        assert_eq!(
+            judge(&read(), &inactive, later),
+            Verdict::Keep(Keep::Commits)
+        );
+        let said = remove(&repo, &tree).expect_err("its commit is nowhere else");
+        assert!(said.contains("on no branch"), "{said}");
+        assert!(tree.join("a.txt").exists(), "put back where it was");
+
+        run(&["branch", "kept"]);
+        assert!(judge(&read(), &inactive, later).removes());
+        remove(&repo, &tree).expect("a branch has the commit now");
+        assert!(!tree.exists());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     /// This process's own directory is among the ones read, so a worktree a
     /// shell or an agent is standing in is seen as occupied.
     #[test]
@@ -607,6 +704,7 @@ mod tests {
             locked: false,
             dirty: Some(false),
             ahead: Some(0),
+            unsaved: Some(0),
             base: Some("origin/main".into()),
             pr_merged: Some(true),
             touched: Some(SystemTime::UNIX_EPOCH),
@@ -669,6 +767,20 @@ mod tests {
             (
                 Facts {
                     dirty: None,
+                    ..clean()
+                },
+                Keep::Unread,
+            ),
+            (
+                Facts {
+                    unsaved: Some(1),
+                    ..clean()
+                },
+                Keep::Commits,
+            ),
+            (
+                Facts {
+                    unsaved: None,
                     ..clean()
                 },
                 Keep::Unread,

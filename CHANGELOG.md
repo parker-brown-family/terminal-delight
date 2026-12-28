@@ -7,6 +7,58 @@ reaches 1.0. Until then, `0.x` minor bumps may include breaking changes.
 
 ## [Unreleased]
 
+### Agents
+
+- **An agent's calls survive its window restarting.** The relay between an agent
+  and the window used to end, or leave a call without any answer, when the window
+  went away. Every call now gets an answer, and a call that may already have
+  been carried out is never sent twice.
+- **A change an agent gave up on is not made later.** When the window was busy, a
+  pane change or an opened document could land after the agent had been told it
+  failed.
+- **`get_pane_config` says when words came from another pane.** Its answer carries
+  each pane's title, which the program in the pane chooses, and had no `UNTRUSTED
+  TERMINAL DATA` warning.
+- **Text an agent sends cannot press keys.** Words sent to a pane through
+  `ctl bench say` or the composer, and a new agent's first prompt, could carry
+  control characters that a terminal acts on. They are taken out first.
+- **A long first prompt arrives whole.** A single paragraph over 4,096 bytes was
+  cut off by the terminal, so the agent never started.
+- **An agent resumes its own conversation.** Words in a prompt that look like
+  options are no longer read as options, an editor open on a Codex file is no
+  longer taken for Codex, and a Codex pane is bound to the conversation it names
+  (#1641).
+- **An answer with a comma in it is still that answer.** Options whose labels held
+  a comma, or one label inside another, could be recorded as the wrong choice.
+
+### Files and history
+
+- **Cleaning up worktrees keeps commits that are on no branch.** Git removes such a
+  worktree without a word, and its commits with it. Settings now lists the
+  worktree as kept and says why.
+- **A half-written line no longer hides a conversation's record.** After a crash in
+  the middle of a write, the bench and the artifact list lose that line only.
+- **A settings file that is a link stays a link.** Turning on the briefing hook or
+  the default terminal replaced a linked Claude Code settings file or terminal
+  list with a plain copy, and left the dotfiles repository behind it unchanged.
+- **Diagnostics hide the whole of a quoted value.** A quote inside a quoted value
+  used to end the hiding early.
+
+### Windows and hosts
+
+- **A session host told to stop does so even if the asker has gone.**
+- **An AppImage replaced by something else is not recorded as this build**, so the
+  next update cannot be misjudged.
+- **A window onto another machine, opened from a torn-off window, starts clean.**
+  It used to start that window's agent again on this machine.
+- **A machine that stops answering cannot hold a call forever**, and the way to take
+  back a restricted agent's permission stays open for as long as the agent runs.
+- **An oddly worded usage limit no longer closes the window.**
+- **A Markdown page nested thousands of levels deep opens as plain text.** Drawing
+  it could run the window out of memory for the call stack and close it.
+- **An empty Codex prompt is not shown as your last message.**
+- `zbus`, which talks to the desktop, is 5.19.1, for RUSTSEC-2026-0724.
+
 ## [0.5.6] — 2026-12-24
 
 ### Upgrading from 0.5.5

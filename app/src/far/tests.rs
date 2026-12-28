@@ -393,3 +393,56 @@ fn prepare_writes_the_far_layout_and_tag_where_the_window_reads_them() {
     assert!(err.contains("no session \"9\""), "{err}");
     let _ = std::fs::remove_dir_all(&root);
 }
+
+/// `remote` typed in a torn-off window's shell inherits that window's seed.
+/// Left in, the new window reads as a local throwaway one and types the
+/// torn-off agent's resume line again on this machine.
+#[test]
+fn a_far_window_opened_from_a_throwaway_one_is_not_a_throwaway_one() {
+    let far = FarSession {
+        name: "farbox".into(),
+        dest: "far-box".into(),
+        session: "2".into(),
+    };
+    let cmd = window_command(Path::new("/bin/true"), &far);
+    let set: Vec<(&str, Option<&str>)> = cmd
+        .get_envs()
+        .map(|(k, v)| (k.to_str().unwrap(), v.and_then(|v| v.to_str())))
+        .collect();
+    for gone in [
+        "TD_SCRATCH",
+        "TD_SEED_CWD",
+        "TD_SEED_RESUME",
+        "TD_DEMO_STATE",
+        "TD_NO_SESSIOND",
+    ] {
+        assert!(set.contains(&(gone, None)), "{gone} rides along: {set:?}");
+    }
+    assert!(set.contains(&(ENV_NAME, Some("farbox"))));
+    assert!(set.contains(&(ENV_DEST, Some("far-box"))));
+    assert!(set.contains(&(ENV_SESSION, Some("2"))));
+    assert_eq!(cmd.get_args().count(), 0);
+}
+
+/// A far machine that has stopped reading holds a call for its budget and no
+/// longer. Mutation: writing the input on the calling thread waits for as long
+/// as the far side lives, here twenty seconds, because the pipe fills first.
+#[test]
+fn a_far_machine_that_never_reads_costs_the_budget_and_no_more() {
+    let dir = crate::testsync::Scratch::new("far-deaf");
+    let ssh = dir.join("ssh");
+    crate::testsync::write_program(&ssh, "#!/bin/sh\nexec sleep 20\n");
+    let more_than_a_pipe = vec![b'x'; 1 << 20];
+    let began = std::time::Instant::now();
+    let err = ask_via(
+        ssh.to_str().unwrap(),
+        "far-box",
+        "cat",
+        &[],
+        Some(&more_than_a_pipe),
+        Duration::from_millis(300),
+    )
+    .unwrap_err();
+    assert!(err.contains("did not answer"), "{err}");
+    assert!(began.elapsed() < Duration::from_secs(10), "{began:?}");
+}

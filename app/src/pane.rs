@@ -72,18 +72,48 @@ pub enum PaneMode {
     Unknown,
 }
 
-/// Whether a process is Claude Code: its name is `claude`, or the program it
-/// runs (the command, or the script an interpreter such as `node` was handed)
-/// is a `claude` executable or Claude Code's own package. The one copy of the
-/// rule, shared by the window, the session host and the resume line. It used
-/// to ask whether the command line merely contained `/claude` anywhere, so
-/// `vim ~/Work/claude-tools/x` read as Claude (issue #901).
+/// What a command line runs: its program, and the script or package when that
+/// program is an interpreter or a package runner that was handed one. A file an
+/// editor was asked to open is neither, so `vim ~/Work/claude` names only `vim`.
+fn programs(cmdline: &str) -> impl Iterator<Item = &str> {
+    let mut words = cmdline.split_whitespace();
+    let program = words.next();
+    let name = program.map_or("", |p| p.rsplit('/').next().unwrap_or(p));
+    let hands_over = matches!(
+        name.trim_start_matches('-'),
+        "node" | "bun" | "bunx" | "deno" | "npm" | "npx" | "pnpm" | "yarn" | "env"
+    ) || matches!(name, "sh" | "bash" | "dash" | "zsh")
+        || name.starts_with("python");
+    let script = words
+        .find(|w| !w.starts_with('-') && !matches!(*w, "exec" | "x" | "run" | "dlx"))
+        .filter(|_| hands_over);
+    program.into_iter().chain(script)
+}
+
+/// Whether a process is Claude Code: its name is `claude`, or what it runs
+/// ([`programs`]) is a `claude` executable or Claude Code's own package. The one
+/// copy of the rule, shared by the window, the session host and the resume line.
+/// It used to ask whether the command line merely contained `/claude` anywhere,
+/// so `vim ~/Work/claude-tools/x` read as Claude (issue #901).
 pub(crate) fn runs_claude(comm: &str, cmdline: &str) -> bool {
     comm.trim() == "claude"
-        || cmdline.split_whitespace().take(2).any(|arg| {
-            arg == "claude"
-                || arg.ends_with("/claude")
-                || arg.contains("/@anthropic-ai/claude-code/")
+        || programs(cmdline).any(|p| {
+            p == "claude" || p.ends_with("/claude") || p.contains("@anthropic-ai/claude-code")
+        })
+}
+
+/// [`runs_claude`] for Codex, and shared by the same three readers. This half
+/// kept the substring when #901 fixed the other one, so `vim ~/Work/codex-tools/x`
+/// was saved as a Codex pane and came back with `codex resume --last` typed into
+/// it. The release binary is named for its target (`codex-x86_64-…`).
+pub(crate) fn runs_codex(comm: &str, cmdline: &str) -> bool {
+    comm.trim() == "codex"
+        || programs(cmdline).any(|p| {
+            let name = p.rsplit('/').next().unwrap_or(p);
+            name == "codex"
+                || name.starts_with("codex-x86_64")
+                || name.starts_with("codex-aarch64")
+                || p.contains("@openai/codex")
         })
 }
 
@@ -92,7 +122,7 @@ impl PaneMode {
         let c = comm.trim();
         if runs_claude(c, cmdline) {
             PaneMode::Claude
-        } else if c == "codex" || cmdline.contains("/codex") {
+        } else if runs_codex(c, cmdline) {
             PaneMode::Codex
         } else if matches!(c, "ssh" | "mosh-client" | "et" | "telnet") {
             PaneMode::Remote
@@ -210,9 +240,7 @@ fn foreground_mode(master: &std::fs::File, shell_pid: u32) -> PaneMode {
         return PaneMode::Unknown;
     }
     let comm = std::fs::read_to_string(format!("/proc/{pgid}/comm")).unwrap_or_default();
-    let cmdline = std::fs::read_to_string(format!("/proc/{pgid}/cmdline"))
-        .unwrap_or_default()
-        .replace('\0', " ");
+    let cmdline = crate::session::proc_words(pgid as u32);
     if pgid as u32 == shell_pid {
         return PaneMode::Shell;
     }
@@ -18561,6 +18589,43 @@ mod tests {
             PaneMode::classify("vim", "vim /tmp/claude-probe/x.txt"),
             PaneMode::Claude
         );
+    }
+
+    /// The Codex half of #901, and the hole both halves shared: a file or folder
+    /// an editor opens is not the program running. Mutations: restoring
+    /// `cmdline.contains("/codex")` fails the first block, and letting
+    /// [`programs`] read the second word of any command fails the second.
+    #[test]
+    fn a_path_that_merely_mentions_an_agent_is_not_that_agent() {
+        for cmdline in [
+            "vim /home/p/Work/codex-tools/x.rs",
+            "less /home/p/.config/codex/config.toml",
+            "tail -f /home/p/.local/share/codex/log",
+        ] {
+            let comm = cmdline.split(' ').next().unwrap();
+            assert!(!runs_codex(comm, cmdline), "{cmdline}");
+            assert_eq!(
+                PaneMode::classify(comm, cmdline),
+                PaneMode::Other(comm.into())
+            );
+        }
+        assert!(!runs_codex("vim", "vim /home/p/Work/codex"));
+        assert!(!runs_claude("vim", "vim /home/p/Work/claude"));
+        assert!(!runs_claude("ls", "ls -la /home/p/.local/bin/claude"));
+
+        // Every shape an agent is really started in still reads as one.
+        for cmdline in [
+            "codex resume 0199",
+            "/home/p/.local/share/mise/installs/codex/latest/bin/codex",
+            "/bin/bash /tmp/claude-1000/x/bin/codex resume 0199",
+            "node --no-warnings /usr/lib/node_modules/@openai/codex/bin/codex.js",
+            "npm exec @openai/codex",
+            "/opt/codex-x86_64-unknown-linux-musl --model o3",
+            "python3 /home/p/k/bin/codex",
+        ] {
+            assert!(runs_codex("", cmdline), "{cmdline}");
+        }
+        assert!(runs_claude("", "npm exec @anthropic-ai/claude-code"));
     }
 
     #[test]

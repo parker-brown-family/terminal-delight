@@ -33,12 +33,12 @@ The first is the code as it stands (`Quarantine = TRUE`): both rules hold and `f
 | `Look` | `settings_view.rs` `wt_look` → `wt_gather` → `wtclean::scan`, `wtclean::judge`, `wtclean::process_cwds` |
 | `Arm`, `Recheck` | `settings_view.rs` `wt_remove_press` (first press arms; second re-reads `/proc` and skips occupied trees) |
 | `GitCheck`, `GitDelete` | `wtclean::remove` → `git worktree remove` without `--force` |
-| `Move` | `wtclean::remove`: `git worktree move` to `<name>.td-removing-<pid>`, re-read `/proc` for the new path, `git worktree remove`, or move it back on either refusal |
+| `Move` | `wtclean::remove`: `git worktree move` to `<name>.td-removing-<pid>`, re-read `/proc` for the new path, count the commits no branch, tag or remote holds, `git worktree remove`, or move it back on any refusal |
 | `Enter`, `Leave`, `Write` | any other process on the machine |
 
 **Sync commit:** the commit that last changed this skill (`git log -1 --format=%h -- verify/worktree-cleanup/SKILL.md`). Run `git diff <that commit> -- app/src/wtclean.rs app/src/settings_view.rs` first; if the covered functions changed, re-check the table, update the model, then move the commit.
 
-**Left out:** several worktrees at once (each is removed on its own), the merged/inactive/unchanged rules (they only decide what is listed), `git worktree remove`'s own locking.
+**Left out:** commits a detached worktree alone holds (`wtclean::unsaved_commits`, `Keep::Commits`): git's own check does not look at them, so the model's `GitCheck` says nothing about them, and the test `commits_that_are_on_no_branch_keep_their_worktree` holds that rule on a real repository. Also several worktrees at once (each is removed on its own), the merged/inactive/unchanged rules (they only decide what is listed), `git worktree remove`'s own locking.
 
 ## It can fail
 

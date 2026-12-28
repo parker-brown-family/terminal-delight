@@ -284,7 +284,7 @@ fn declared_for(agent: u32, pane: &PaneFacts, home: &Path) -> Option<String> {
             }
         }
     }
-    let cmdline = crate::session::proc_cmdline_of(agent);
+    let cmdline = crate::session::proc_words(agent);
     let id = crate::session::declared_session(agent, pane.cwd.as_deref(), &cmdline, home)
         // Nothing but the pane's own resume line is left, and it is taken only
         // when there is no process to ask: a pid with no `/proc` entry is a pane
@@ -321,30 +321,33 @@ fn declared_for(agent: u32, pane: &PaneFacts, home: &Path) -> Option<String> {
 /// bound only if they name their own session, and — whatever the directories say
 /// — two panes may not both be certain of ONE rollout.
 ///
-/// That last rule is not theoretical. The head match is `contains(cwd)`, so a
-/// pane in `/home/parker` and a pane in `/home/parker/PROJECT` can select the
-/// same newest rollout while each is alone in its own directory: two `sole`
-/// bonds, one file, both certain. Measured on this machine the day the claude
-/// half was fixed — the bug class survives in the path nobody was looking at.
+/// A process that names its conversation is bound to THAT one. The newest
+/// rollout for its directory is asked for only when it names none: a `codex
+/// exec` run beside it writes a newer one, and a pane alone in its directory
+/// was then certain of the run's conversation while saying it was in another.
 fn resolve_codex(panes: &[PaneFacts], home: &Path) -> HashMap<u32, Bound> {
     let mut out = HashMap::new();
     for p in panes.iter().filter(|p| p.is_codex()) {
         let Some(cwd) = p.cwd.as_deref() else {
             continue;
         };
-        let Some(path) = crate::session::codex_transcript(cwd, home) else {
+        let agent = vitals::agent_under(p.shell_pid).unwrap_or(p.shell_pid);
+        let declared = crate::session::codex_declared_session(agent, home);
+        let found = match declared.as_deref() {
+            Some(id) => crate::session::codex_rollout_named(id, home),
+            None => crate::session::codex_transcript(cwd, home),
+        };
+        let Some(path) = found else {
             continue;
         };
         let Some(id) = crate::session::rollout_uuid(&path) else {
             continue;
         };
-        let agent = vitals::agent_under(p.shell_pid).unwrap_or(p.shell_pid);
-        let declared = crate::session::codex_declared_session(agent, home);
         let sharers = panes
             .iter()
             .filter(|q| q.is_codex() && q.cwd.as_deref() == Some(cwd))
             .count();
-        let bond = codex_bond(declared.as_deref() == Some(id.as_str()), sharers);
+        let bond = codex_bond(declared.is_some(), sharers);
         out.insert(
             p.shell_pid,
             Bound {
@@ -670,6 +673,71 @@ mod tests {
         demote_shared_rollouts(&mut named);
         assert_eq!(named[&1].bond, Bond::Declared);
         assert_eq!(named[&2].bond, Bond::Guess);
+    }
+
+    /// A real process holding one rollout open, in a directory whose newest
+    /// rollout is another conversation's. Mutation: asking `codex_transcript`
+    /// first binds the pane to the newer file.
+    #[test]
+    fn a_codex_pane_is_bound_to_the_conversation_it_names_not_the_newest_beside_it() {
+        let home = crate::testsync::Scratch::new("codex-named");
+        let day = home.join(".codex/sessions/2026/12/28");
+        std::fs::create_dir_all(&day).unwrap();
+        let rollout = |id: &str, age: u64| {
+            let path = day.join(format!("rollout-2026-12-28T09-00-00-{id}.jsonl"));
+            std::fs::write(&path, r#"{"payload":{"cwd":"/work/here"}}"#).unwrap();
+            std::fs::File::options()
+                .write(true)
+                .open(&path)
+                .unwrap()
+                .set_modified(std::time::SystemTime::now() - Duration::from_secs(age))
+                .unwrap();
+            path
+        };
+        let (mine, other) = (
+            "0199aaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
+            "0199ffff-bbbb-4ccc-8ddd-eeeeeeeeeeee",
+        );
+        let held = rollout(mine, 600);
+        let newest = rollout(other, 0);
+        // On a session of its own: run from an agent's pane, the test's terminal
+        // has that agent in front, and it would be asked instead (#592).
+        let hold = |file: std::process::Stdio| {
+            use std::os::unix::process::CommandExt;
+            let mut cat = std::process::Command::new("cat");
+            cat.stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::null())
+                .stderr(file);
+            unsafe {
+                cat.pre_exec(|| match libc::setsid() {
+                    -1 => Err(std::io::Error::last_os_error()),
+                    _ => Ok(()),
+                });
+            }
+            cat.spawn().unwrap()
+        };
+        let mut naming = hold(std::fs::File::open(&held).unwrap().into());
+        let mut silent = hold(std::process::Stdio::null());
+        let bound = |pid: u32| {
+            let facts = PaneFacts {
+                shell_pid: pid,
+                mode: "CODEX".into(),
+                cwd: Some("/work/here".into()),
+                resume: None,
+            };
+            resolve_codex(&[facts], &home).remove(&pid)
+        };
+        let (named, unnamed) = (bound(naming.id()), bound(silent.id()));
+        for child in [&mut naming, &mut silent] {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        let named = named.expect("a pane that names its conversation is bound");
+        assert_eq!((named.path, named.bond), (held, Bond::Declared));
+        assert_eq!(named.session_id, mine);
+        // The control: with nothing named, the newest is still the best answer.
+        let unnamed = unnamed.expect("a pane alone in its directory is bound");
+        assert_eq!((unnamed.path, unnamed.bond), (newest, Bond::Sole));
     }
 
     #[test]

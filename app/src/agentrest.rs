@@ -29,7 +29,7 @@
 use std::time::Duration;
 
 /// How long a pane must be untouched and quiet before it rests, and how long it
-/// must have rested before it sleeps. Gate 1: ten minutes; two hours of rest.
+/// must have rested before it sleeps. By default ten minutes, then an hour of rest.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Thresholds {
     pub rest_after: Duration,

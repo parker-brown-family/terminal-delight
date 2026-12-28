@@ -560,10 +560,11 @@ impl Broker {
                             };
                             let _ = writeln!(stream, "{result}");
                         }
-                        Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
-                            thread::sleep(Duration::from_millis(10))
-                        }
-                        Err(_) => break,
+                        // Nobody waiting, or a passing trouble (a caller gone
+                        // before it was taken, no descriptor free). Neither
+                        // ends the loop: this is the only way to take a grant
+                        // back, and it lasts as long as the broker does.
+                        Err(_) => thread::sleep(Duration::from_millis(10)),
                     }
                 }
             }));

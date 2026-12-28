@@ -320,18 +320,25 @@ fn answered_with(block: &Value, options: &[Choice_]) -> Answered {
     let Some(text) = result_text(block) else {
         return Answered::ChoseUnknown;
     };
-    let said = quoted_answer(&text);
-    let hay = said.as_deref().unwrap_or(&text);
-    if let Some(i) = options
+    // The quoted half is the answer and nothing else, so it is an option only
+    // when it IS one. Looked for inside, `Yes` was found in "Yes, delete it"
+    // and in "Yes, but not the tests", and the card said something the person
+    // had not: an option nobody picked, or half of what they typed.
+    if let Some(words) = quoted_answer(&text) {
+        return match options.iter().position(|o| o.label == words) {
+            Some(i) => Answered::Chose(i),
+            None if words.trim().is_empty() => Answered::ChoseUnknown,
+            None => Answered::Typed(words),
+        };
+    }
+    // Prose around the answer: the longest option it names, for the same
+    // reason one label can sit inside another.
+    options
         .iter()
-        .position(|o| !o.label.is_empty() && hay.contains(&o.label))
-    {
-        return Answered::Chose(i);
-    }
-    match said {
-        Some(words) if !words.trim().is_empty() => Answered::Typed(words),
-        _ => Answered::ChoseUnknown,
-    }
+        .enumerate()
+        .filter(|(_, o)| !o.label.is_empty() && text.contains(&o.label))
+        .max_by_key(|(i, o)| (o.label.len(), std::cmp::Reverse(*i)))
+        .map_or(Answered::ChoseUnknown, |(i, _)| Answered::Chose(i))
 }
 
 /// The `="…"` half of an answer line, if it is shaped like one.
@@ -863,6 +870,40 @@ mod tests {
             Kind::Question(q) => assert_eq!(q.answer, Answered::Chose(1)),
             other => panic!("{}", other.id()),
         }
+    }
+
+    /// One label can sit inside another, or inside what a person typed.
+    /// Mutation: looking for a label anywhere in the answer fails here.
+    #[test]
+    fn an_answer_is_the_option_it_is_and_not_one_it_contains() {
+        let options: Vec<Choice_> = ["Yes", "Yes, delete it"]
+            .iter()
+            .map(|l| Choice_ {
+                checked: None,
+                label: l.to_string(),
+                what_happens: None,
+            })
+            .collect();
+        let quoted =
+            |a: &str| json!({ "content": format!("The user answered: \"Remove it?\"=\"{a}\".") });
+        assert_eq!(
+            answered_with(&quoted("Yes, delete it"), &options),
+            Answered::Chose(1)
+        );
+        assert_eq!(answered_with(&quoted("Yes"), &options), Answered::Chose(0));
+        assert_eq!(
+            answered_with(&quoted("Yes, but not the tests"), &options),
+            Answered::Typed("Yes, but not the tests".into())
+        );
+        assert_eq!(
+            answered_with(&quoted(" "), &options),
+            Answered::ChoseUnknown
+        );
+        assert_eq!(
+            answered_with(&json!({ "content": "They chose Yes, delete it" }), &options),
+            Answered::Chose(1),
+            "the longest option the prose names"
+        );
     }
 
     #[test]

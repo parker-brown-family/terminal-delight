@@ -889,15 +889,20 @@ impl PaceVerdict {
 /// label naming neither — a window whose length cannot be known cannot have a
 /// pace computed for it, and should not be guessed.
 fn window_seconds(label: &str) -> Option<i64> {
-    if let Some(open) = label.find('(') {
-        let inner = &label[open + 1..label.find(')').unwrap_or(label.len())];
-        let (num, unit) = inner.split_once('-')?;
+    // The label is the vendor's own words, so nothing about it is assumed: a
+    // `)` may come first, and a parenthetical may name a model instead.
+    let named = label.split_once('(').and_then(|(_, rest)| {
+        let (num, unit) = rest.split(')').next()?.split_once('-')?;
         let n: i64 = num.trim().parse().ok()?;
-        return match unit.trim().trim_end_matches('s') {
-            "hour" => Some(n * 3600),
-            "day" => Some(n * 86_400),
+        match unit.trim().trim_end_matches('s') {
+            "hour" => n.checked_mul(3600),
+            "day" => n.checked_mul(86_400),
             _ => None,
-        };
+        }
+        .filter(|secs| *secs > 0)
+    });
+    if named.is_some() {
+        return named;
     }
     if label.contains("Weekly") {
         return Some(7 * 86_400);
@@ -928,6 +933,27 @@ pub fn pace(limit: &Limit, now: i64) -> Option<Pace> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The label is drawn from another program's file on the window's own
+    /// thread, so no wording of it may panic. Mutation: slicing from `(` to the
+    /// first `)` panics on the first of the odd ones.
+    #[test]
+    fn a_window_length_is_read_from_any_label_or_not_at_all() {
+        for (label, want) in [
+            ("Session (5-hour)", Some(5 * 3600)),
+            ("Weekly (7-day)", Some(7 * 86_400)),
+            ("Weekly", Some(7 * 86_400)),
+            ("Weekly (Opus)", Some(7 * 86_400)),
+            (":) Weekly (7-days", Some(7 * 86_400)),
+            ("Weekly (0-day)", Some(7 * 86_400)),
+            ("Credits (9223372036854775807-day)", None),
+            ("Monthly (30-moon)", None),
+            (")(", None),
+            ("", None),
+        ] {
+            assert_eq!(window_seconds(label), want, "{label:?}");
+        }
+    }
 
     const CLAUDE: &str = r#"{
       "schemaVersion":1,"id":"claude","name":"Claude Code","ready":true,

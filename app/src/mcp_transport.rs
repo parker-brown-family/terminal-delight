@@ -52,7 +52,11 @@ enum UiReq {
     /// policy and read identities/grades).
     Snapshot(mcp::SnapshotFor, mpsc::Sender<mcp::Snapshot>),
     /// Apply a parsed `set_pane_config` batch and report the per-target outcome.
-    Apply(Vec<mcp::ConfigUpdate>, mpsc::Sender<Vec<mcp::ApplyOutcome>>),
+    Apply(
+        Vec<mcp::ConfigUpdate>,
+        Claim,
+        mpsc::Sender<Vec<mcp::ApplyOutcome>>,
+    ),
     /// `grep`: carry the verified caller to the grid read, so queued searches
     /// cannot keep using a relationship that was revoked after the snapshot.
     Search(
@@ -64,12 +68,94 @@ enum UiReq {
     /// `open_document`: open a document in the caller's pane or tab. The
     /// reply is the router's own line, which for a split arrives only once the
     /// workspace has handled the pane's request — after this tick — so the
-    /// sender travels with the request rather than being answered here.
-    Open(mcp::OpenRequest, mpsc::Sender<String>),
+    /// sender travels with the request rather than being answered here. Taken
+    /// up under a [`Claim`], as every request that changes something is.
+    Open(mcp::OpenRequest, Claim, mpsc::Sender<String>),
     /// `ask_agent`: an agent's question for another, decided and answered by
     /// the window, which holds the Threshing Floor's chart and the seat facts.
     /// The [`Claim`] settles who has the last word when the window is slow.
     Ask(mcp::AskCall, Claim, mpsc::Sender<mcp::AskReply>),
+}
+
+/// Why the window gave no answer to a request that changes something.
+#[derive(Debug, PartialEq)]
+enum NoAnswer {
+    /// There is no window to act, or it went without answering.
+    Gone,
+    /// The caller stopped waiting first, so nothing was done and nothing will be.
+    NotTaken,
+    /// The window took the request up and has not said how it ended.
+    StillWorking,
+}
+
+/// Send the window something to do and wait for what came of it. If `budget`
+/// runs out before the window takes it up, the request is dropped unread
+/// ([`NoAnswer::NotTaken`]). Once taken, the caller waits `grace` more for the
+/// answer, or until there is one when `grace` is `None`.
+fn await_window<T>(
+    budget: Duration,
+    grace: Option<Duration>,
+    send: impl FnOnce(Claim, mpsc::Sender<T>) -> bool,
+) -> Result<T, NoAnswer> {
+    let (tx, rx) = mpsc::channel();
+    let claim = Claim::default();
+    if !send(claim.clone(), tx) {
+        return Err(NoAnswer::Gone);
+    }
+    match rx.recv_timeout(budget) {
+        Ok(answer) => Ok(answer),
+        Err(RecvTimeoutError::Disconnected) => Err(NoAnswer::Gone),
+        Err(RecvTimeoutError::Timeout) if claim.abandon() => Err(NoAnswer::NotTaken),
+        Err(RecvTimeoutError::Timeout) => match grace {
+            None => rx.recv().map_err(|_| NoAnswer::Gone),
+            Some(more) => rx.recv_timeout(more).map_err(|e| match e {
+                RecvTimeoutError::Disconnected => NoAnswer::Gone,
+                RecvTimeoutError::Timeout => NoAnswer::StillWorking,
+            }),
+        },
+    }
+}
+
+/// `set_pane_config`, over the bridge.
+fn apply_in_window(
+    updates: &[mcp::ConfigUpdate],
+    budget: Duration,
+    send: impl FnOnce(UiReq) -> bool,
+) -> Vec<mcp::ApplyOutcome> {
+    await_window(budget, None, |claim, tx| {
+        send(UiReq::Apply(updates.to_vec(), claim, tx))
+    })
+    .unwrap_or_else(|why| {
+        refuse_all(
+            updates,
+            match why {
+                NoAnswer::Gone => "terminal-delight UI gone",
+                _ => "terminal-delight UI not ready; nothing was changed",
+            },
+        )
+    })
+}
+
+/// `open_document`, over the bridge. A split is answered only once a pane has
+/// made room for it, so this one may be taken up and still be unanswered.
+fn open_in_window(
+    request: &mcp::OpenRequest,
+    budget: Duration,
+    send: impl FnOnce(UiReq) -> bool,
+) -> mcp::OpenOutcome {
+    match await_window(budget, Some(OPEN_GRACE), |claim, tx| {
+        send(UiReq::Open(request.clone(), claim, tx))
+    }) {
+        Ok(reply) => mcp::open_outcome(&reply),
+        Err(why) => Err(match why {
+            NoAnswer::Gone => "terminal-delight UI gone",
+            NoAnswer::NotTaken => "terminal-delight UI not ready; the document was not opened",
+            NoAnswer::StillWorking => {
+                "terminal-delight is still opening the document; look before asking again"
+            }
+        }
+        .to_string()),
+    }
 }
 
 /// Who has the last word on one ask: the window, once it takes the ask up,
@@ -127,27 +213,19 @@ fn ask_window(
     send: impl FnOnce(UiReq) -> bool,
 ) -> mcp::AskReply {
     use crate::threshing_floor::Refusal;
-    let (tx, rx) = mpsc::channel();
-    let claim = Claim::default();
-    if !send(UiReq::Ask(call, claim.clone(), tx)) {
-        return mcp::AskReply::Refused(Refusal::Gone);
-    }
-    match rx.recv_timeout(budget) {
-        Ok(answer) => answer,
-        Err(RecvTimeoutError::Disconnected) => mcp::AskReply::Refused(Refusal::Gone),
-        Err(RecvTimeoutError::Timeout) if claim.abandon() => {
-            mcp::AskReply::Refused(Refusal::Unanswered)
-        }
-        // The window has the ask in hand: what it did is the answer.
-        Err(RecvTimeoutError::Timeout) => {
-            rx.recv().unwrap_or(mcp::AskReply::Refused(Refusal::Gone))
-        }
-    }
+    await_window(budget, None, |claim, tx| send(UiReq::Ask(call, claim, tx))).unwrap_or_else(
+        |why| {
+            mcp::AskReply::Refused(match why {
+                NoAnswer::Gone => Refusal::Gone,
+                NoAnswer::NotTaken | NoAnswer::StillWorking => Refusal::Unanswered,
+            })
+        },
+    )
 }
 
 /// The window's side of an ask: act only if the caller is still waiting.
 /// `None` is an ask the caller gave up on, which is dropped unread.
-fn serve_ask(claim: &Claim, act: impl FnOnce() -> mcp::AskReply) -> Option<mcp::AskReply> {
+fn serve_ask<T>(claim: &Claim, act: impl FnOnce() -> T) -> Option<T> {
     claim.take().then(act)
 }
 
@@ -162,6 +240,10 @@ fn refuse_all(updates: &[mcp::ConfigUpdate], why: &str) -> Vec<mcp::ApplyOutcome
 /// How long a `tools/call` waits for the UI to produce a snapshot before the
 /// client gets a "not ready" error instead of hanging.
 const SNAPSHOT_BUDGET: Duration = Duration::from_secs(5);
+/// How much longer an open the window has taken up may run. Together with
+/// [`SNAPSHOT_BUDGET`], twice over (the snapshot is asked for first), it stays
+/// near the ten seconds the relay waits.
+const OPEN_GRACE: Duration = Duration::from_secs(2);
 /// How many recent events to tail per pane when diffing the push feed.
 const PUSH_TAIL: usize = 50;
 
@@ -265,11 +347,15 @@ pub fn start_bridge(cx: &mut Context<Workspace>) {
                         }
                     }
                 }
-                UiReq::Apply(updates, reply) => {
-                    match this.update(cx, |ws, cx| ws.apply_mcp_config(&updates, cx)) {
-                        Ok(out) => {
+                UiReq::Apply(updates, claim, reply) => {
+                    match this.update(cx, |ws, cx| {
+                        serve_ask(&claim, || ws.apply_mcp_config(&updates, cx))
+                    }) {
+                        Ok(Some(out)) => {
                             let _ = reply.send(out);
                         }
+                        // The caller gave up and was told nothing was changed.
+                        Ok(None) => {}
                         Err(_) => {
                             let _ =
                                 reply.send(refuse_all(&updates, "terminal-delight UI not ready"));
@@ -288,10 +374,12 @@ pub fn start_bridge(cx: &mut Context<Workspace>) {
                         }
                     }
                 }
-                UiReq::Open(request, reply) => {
+                UiReq::Open(request, claim, reply) => {
                     let answer = reply.clone();
                     if this
-                        .update(cx, |ws, cx| ws.mcp_open(request, reply, cx))
+                        .update(cx, |ws, cx| {
+                            serve_ask(&claim, || ws.mcp_open(request, reply, cx))
+                        })
                         .is_err()
                     {
                         let _ = answer.send("err terminal-delight UI not ready".into());
@@ -493,14 +581,7 @@ pub(crate) fn respond_as(
             // gpui main thread via the same bridge, bounded by the same budget.
             // Reads (list_panes/pane_events/get_pane_config) never invoke this.
             let apply = |updates: &[mcp::ConfigUpdate]| -> Vec<mcp::ApplyOutcome> {
-                let (tx, rx) = mpsc::channel();
-                if !bridge_send(UiReq::Apply(updates.to_vec(), tx)) {
-                    return refuse_all(updates, "terminal-delight UI gone");
-                }
-                match rx.recv_timeout(SNAPSHOT_BUDGET) {
-                    Ok(out) => out,
-                    Err(_) => refuse_all(updates, "terminal-delight UI not ready"),
-                }
+                apply_in_window(updates, SNAPSHOT_BUDGET, bridge_send)
             };
             // The read capability for `grep`: search exposed panes' grids on the
             // gpui main thread via the same bridge + budget. Reads other than
@@ -517,14 +598,7 @@ pub(crate) fn respond_as(
             // and budget. The window answers with the router's own line, sent
             // when the split, the focus or the square has happened.
             let open = |request: &mcp::OpenRequest| -> mcp::OpenOutcome {
-                let (tx, rx) = mpsc::channel();
-                if !bridge_send(UiReq::Open(request.clone(), tx)) {
-                    return Err("terminal-delight UI gone".to_string());
-                }
-                match rx.recv_timeout(SNAPSHOT_BUDGET) {
-                    Ok(reply) => mcp::open_outcome(&reply),
-                    Err(_) => Err("terminal-delight UI not ready".to_string()),
-                }
+                open_in_window(request, SNAPSHOT_BUDGET, bridge_send)
             };
             let ask = |call: &mcp::AskCall| -> mcp::AskReply {
                 // A copy is priced here, on this connection's thread: which
@@ -804,6 +878,55 @@ mod tests {
         if let Some(t) = late {
             t.join().unwrap();
         }
+    }
+
+    /// A change and an open the caller was told did not happen are dropped too.
+    /// Only asks had this: a busy window told an agent "not ready" about a
+    /// colour change or a document, then did it anyway some seconds later.
+    #[test]
+    fn a_change_or_an_open_the_caller_gave_up_on_is_never_carried_out() {
+        let parked = std::sync::Mutex::new(Vec::new());
+        let park = |req| {
+            parked.lock().unwrap().push(req);
+            true
+        };
+        let soon = Duration::from_millis(10);
+        let update = (mcp::Target::Outer, mcp::ConfigPatch::default());
+        let changed = apply_in_window(&[update], soon, park);
+        let why = changed[0].1.as_ref().unwrap_err();
+        assert!(why.contains("nothing was changed"), "{why}");
+        let request = mcp::OpenRequest {
+            pid: 1,
+            target: mcp::Opening::Side(crate::flyout::Target::File {
+                path: "/tmp/a.md".into(),
+            }),
+            placement: mcp::Placement::Side,
+        };
+        let opened = open_in_window(&request, soon, park).unwrap_err();
+        assert!(opened.contains("was not opened"), "{opened}");
+
+        let parked = parked.into_inner().unwrap();
+        assert_eq!(parked.len(), 2, "both reached the window's queue");
+        for req in parked {
+            let (UiReq::Apply(_, claim, _) | UiReq::Open(_, claim, _)) = req else {
+                panic!("a change and an open were sent");
+            };
+            assert_eq!(serve_ask(&claim, || "acted"), None);
+        }
+    }
+
+    /// An open the window took up but never finished answering has an end, and
+    /// is not reported as one that did not happen.
+    #[test]
+    fn an_open_still_under_way_says_so() {
+        let kept = std::sync::Mutex::new(None);
+        let short = Duration::from_millis(10);
+        let answer = await_window::<String>(short, Some(short), |claim, tx| {
+            assert!(claim.take(), "the window took it up");
+            *kept.lock().unwrap() = Some(tx);
+            true
+        });
+        assert_eq!(answer, Err(NoAnswer::StillWorking));
     }
 
     /// A window that answers inside the budget is simply answered, and a

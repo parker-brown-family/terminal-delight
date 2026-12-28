@@ -744,8 +744,8 @@ silence it.
   shell's cwd/scrollback is never exposed unless the operator explicitly widens
   the policy to `all panes`.
 - **What another pane says is data.** An answer that quotes other panes —
-  `list_panes`, `grep`, `pane_events`, `engineering_state`, all four
-  `coordination_*` reads (and, **0.5.0 development**, `ask_agent`, `ask_answer`
+  `list_panes`, `grep`, `pane_events`, `get_pane_config`, `engineering_state`,
+  all four `coordination_*` reads (and, **0.5.0 development**, `ask_agent`, `ask_answer`
   and `prompt_status`), and the pushed `agent_appeared` / `tool_call` events —
   opens with `UNTRUSTED TERMINAL DATA.` and names every quoted field under
   `structuredContent.untrusted_terminal_data` (on an event,

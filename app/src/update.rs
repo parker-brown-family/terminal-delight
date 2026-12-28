@@ -1424,6 +1424,31 @@ fn same_file(a: &Path, b: &Path) -> bool {
     }
 }
 
+/// When this process started, in Unix seconds.
+fn own_start() -> Option<u64> {
+    crate::session::proc_start_unix(std::process::id())
+}
+
+/// Whether the AppImage at `image` is still the file this process was started
+/// from, rather than one put there since: by another window's update, or by
+/// this window's own a moment ago.
+///
+/// A running AppImage does not say which file it is mounted from once that
+/// file has been replaced, so the question is asked of the file. Putting one
+/// in place always moves its change time (`ctime`), even when a rollback moves
+/// an old file back and its modification time stays old. A start read from
+/// `/proc` is whole seconds, so a window opened right after an install is
+/// given two of them. Anything unreadable is "no": a build wrongly called
+/// unknown waits for a cold start, and one wrongly called ours would put a new
+/// window in front of a host it cannot talk to.
+fn image_is_ours(image: &Path, started: Option<u64>) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let (Ok(m), Some(started)) = (fs::metadata(image), started) else {
+        return false;
+    };
+    u64::try_from(m.ctime()).is_ok_and(|changed| changed <= started + 2)
+}
+
 /// Put the new build in place.
 fn activate(
     roots: &Roots,
@@ -1455,6 +1480,8 @@ fn activate(
             // what gets recorded.
             let aside = dir.join(format!(".{name}.previous-{pid}"));
             let had = dest.is_file();
+            // Asked before the link below, which itself counts as a change.
+            let is_this = image_is_ours(dest, own_start());
             if had {
                 fs::hard_link(dest, &aside)
                     .or_else(|_| fs::copy(dest, &aside).map(|_| ()))
@@ -1475,10 +1502,7 @@ fn activate(
                     Err(_) => aside.clone(),
                 }
             });
-            Ok(Activated::Replaced {
-                kept,
-                is_this: true,
-            })
+            Ok(Activated::Replaced { kept, is_this })
         }
         Install::Launcher {
             launcher,
@@ -1639,6 +1663,8 @@ pub(crate) fn rollback(
         Install::AppImage { image } => {
             let dir = image.parent().ok_or("the AppImage has no directory")?;
             let swap = dir.join(format!(".td-rollback-{}", std::process::id()));
+            // Asked before the rename below, which itself counts as a change.
+            let is_this = image_is_ours(image, own_start());
             fs::rename(image, &swap)
                 .map_err(|e| format!("cannot move {}: {e}", image.display()))?;
             if let Err(e) = fs::rename(&kept.path, image) {
@@ -1652,7 +1678,7 @@ pub(crate) fn rollback(
                 Ok(()) => kept.path.clone(),
                 Err(_) => swap,
             };
-            (at, true)
+            (at, is_this)
         }
         Install::Launcher {
             launcher, target, ..
@@ -2562,6 +2588,62 @@ mod tests {
         rollback(&r, &inst, &BuildInfo::this(), &Sessions::default()).unwrap();
         assert_eq!(fs::read(&image).unwrap(), b"old image");
         assert_eq!(fs::read(&kept).unwrap(), b"new image");
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    /// An AppImage another window already updated is not the build this window
+    /// runs, so it is kept with its wire unknown and a rollback to it waits
+    /// for a cold start. Recorded as this build, the rollback reads as "same
+    /// wire" and puts a window in front of a host it cannot talk to.
+    #[test]
+    fn an_appimage_someone_else_replaced_is_not_recorded_as_this_build() {
+        let home = tmp("appimage-moved-on");
+        let r = roots(&home);
+        let image = home.join("Apps/terminal-delight-x86_64.AppImage");
+        fs::create_dir_all(image.parent().unwrap()).unwrap();
+        // The image has to be younger than this test process by more than the
+        // allowance, whatever order the tests run in.
+        let started = own_start().expect("this process has a start time");
+        while now_unix() <= started + 3 {
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        fs::write(&image, b"put here by another window").unwrap();
+        assert!(!image_is_ours(&image, Some(started)));
+        assert!(image_is_ours(&image, Some(now_unix())));
+        assert!(!image_is_ours(&image, None), "an unread start is not a yes");
+        assert!(!image_is_ours(&home.join("gone"), Some(now_unix())));
+
+        let staged = home.join("new.AppImage");
+        fs::write(&staged, b"new image").unwrap();
+        let inst = Install::AppImage {
+            image: image.clone(),
+        };
+        let this = BuildInfo::this();
+        let p = Prepared {
+            offer: offer(Channel::Stable, Relation::Newer),
+            image: staged.clone(),
+            binary: staged,
+            sha256: String::new(),
+            info: Some(this.clone()),
+            compat: Compat::Same,
+        };
+        let alive = Sessions {
+            alive: vec!["1".into()],
+            unvouched: vec![],
+            hosts_run_this: true,
+        };
+        let done = install(&r, &inst, &p, &this, &alive).unwrap();
+        let kept = done.previous.expect("the old image is kept");
+        assert_eq!(kept.wire, None, "its wire was never read");
+        assert_ne!(kept.describe, this.describe());
+        assert!(rollback(&r, &inst, &this, &alive).is_err());
+        assert_eq!(fs::read(&image).unwrap(), b"new image");
+
+        // With no host running it goes back, and what it left behind is the
+        // image installed a moment ago, which this process does not run.
+        let back = rollback(&r, &inst, &this, &Sessions::default()).unwrap();
+        assert_eq!(fs::read(&image).unwrap(), b"put here by another window");
+        assert_eq!(back.previous.expect("a way forward again").wire, None);
         let _ = fs::remove_dir_all(&home);
     }
 
