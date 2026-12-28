@@ -11,7 +11,12 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { createServer } from "node:net";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import {
+  askTd,
   attributeTokens,
   bindSessions,
   buildModel,
@@ -136,12 +141,55 @@ test("a declared --resume id outranks any forensic guess", () => {
   assert.equal(bindSessions(panes, transcripts)[0].id, "bbbbbbbb");
 });
 
+test("a folder with a dot or an underscore in its name still finds its conversation", () => {
+  // Claude Code turns every character that is not a letter or a digit into a
+  // dash. Turning only the slashes left such a folder's agents off the list.
+  const transcripts = [
+    T("aaaaaaaa", "-home-parker--config-my-tool", "2026-09-02T10:00:00Z", "2026-09-02T23:00:00Z"),
+  ];
+  const panes = [P(111, "/home/parker/.config/my_tool", "2026-09-02T10:00:00Z")];
+  assert.equal(bindSessions(panes, transcripts)[0]?.id, "aaaaaaaa");
+});
+
+async function answering(reply, ask) {
+  const dir = mkdtempSync(join(tmpdir(), "td-vitals-"));
+  const path = join(dir, "s.sock");
+  const server = createServer((s) => s.once("data", () => reply(s)));
+  await new Promise((up) => server.listen(path, up));
+  // An answer that never comes fails the test and still closes the server,
+  // which would otherwise keep the whole run alive.
+  let late;
+  const never = new Promise((_, fail) => (late = setTimeout(() => fail(new Error("no answer in 3 s")), 3000)));
+  try {
+    return await Promise.race([ask(path), never]);
+  } finally {
+    clearTimeout(late);
+    server.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+test("a window that hangs up without answering is passed over", async () => {
+  assert.equal(await answering((s) => s.end(), askTd), null);
+});
+
+test("a title is read whole when its letter falls across two chunks", async () => {
+  const line = Buffer.from('{"title":"é"}\n');
+  const cut = line.indexOf(0xc3) + 1;
+  const reply = (s) => {
+    s.write(line.subarray(0, cut));
+    setTimeout(() => s.end(line.subarray(cut)), 60);
+  };
+  assert.equal(await answering(reply, askTd), '{"title":"é"}');
+});
+
 // ─── transcript fixtures ───────────────────────────────────────────────────
 
 let clock = 0;
 const ts = () => new Date((clock += 30_000)).toISOString();
 
-function assistant({ ctx = 0, created = 0, out = 100, model = "claude-opus-5", calls = [] }) {
+// A 200k model unless a test says otherwise, so the arithmetic below stays small.
+function assistant({ ctx = 0, created = 0, out = 100, model = "claude-opus-4-1", calls = [] }) {
   return {
     type: "assistant",
     timestamp: ts(),
@@ -212,8 +260,11 @@ test("a window that HELD more than the nominal limit is not the nominal limit", 
   assert.equal(contextLimit({ model: "claude-opus-5", cost: null }, 549_905), 1_000_000);
 });
 
-test("an ordinary session keeps the nominal limit", () => {
-  assert.equal(contextLimit({ model: "claude-opus-5", cost: null }, 120_000), 200_000);
+test("an ordinary session keeps its model's nominal limit", () => {
+  assert.equal(contextLimit({ model: "claude-opus-4-1", cost: null }, 120_000), 200_000);
+  // From Opus 4.7 on the 1M context is the ordinary one, with no suffix to say so.
+  assert.equal(contextLimit({ model: "claude-opus-4-7", cost: null }, 120_000), 1_000_000);
+  assert.equal(contextLimit({ model: "claude-opus-5", cost: null }, 120_000), 1_000_000);
 });
 
 // ─── window ────────────────────────────────────────────────────────────────

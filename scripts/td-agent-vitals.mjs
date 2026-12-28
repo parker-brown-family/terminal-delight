@@ -1026,12 +1026,15 @@ function askTd(path) {
     };
     // `mcp rpc` waits on the gpui main thread, so this is the server's snapshot
     // budget plus slack, not a network-shaped timeout.
+    s.setEncoding("utf8"); // a title's letter can fall across two chunks
     s.setTimeout(5000, () => finish(buf || null));
     s.on("data", (d) => {
       buf += d;
       if (buf.includes("\n")) finish(buf.trim());
     });
     s.on("error", () => done(null));
+    // Hung up without a whole line: nothing else would ever settle this.
+    s.on("close", () => done(buf.trim() || null));
   });
 }
 
@@ -1158,6 +1161,12 @@ function firstStamp(lines) {
   return null;
 }
 
+// The folder Claude Code keeps a directory's transcripts in: every character
+// that is not a letter or a digit becomes a dash, a dot and an underscore too.
+function projectSlug(cwd) {
+  return resolve(cwd).replace(/[^A-Za-z0-9]/g, "-");
+}
+
 // Bind panes to transcripts one-to-one. A pane whose agent named its own
 // session takes that one outright; the rest are matched to the unclaimed
 // transcript in their own project directory that began nearest to when their
@@ -1184,7 +1193,7 @@ function bindSessions(panes, transcripts) {
   }
 
   const scored = deferred.map((p) => {
-    const slug = p.cwd ? resolve(p.cwd).replace(/\//g, "-") : null;
+    const slug = p.cwd ? projectSlug(p.cwd) : null;
     const pool = (slug ? bySlug.get(slug) || [] : []).map((t) => {
       if (t.edges === undefined) t.edges = edgeTimestamps(t.path);
       return t;
@@ -1421,7 +1430,7 @@ function transcriptFor(target) {
 }
 
 function newestForCwd(cwd) {
-  const slug = resolve(cwd).replace(/\//g, "-");
+  const slug = projectSlug(cwd);
   return allTranscripts().find((t) => t.slug === slug) || null;
 }
 
@@ -1625,6 +1634,7 @@ async function main() {
 // wrong once in a way that printed a plausible number rather than failing, so
 // they are tested against transcripts built to have a known answer.
 export {
+  askTd,
   attributeTokens,
   bindSessions,
   buildModel,
