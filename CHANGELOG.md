@@ -134,6 +134,15 @@ reaches 1.0. Until then, `0.x` minor bumps may include breaking changes.
 - **Taking back a closed tab brings its group back.** Closing the only tab of a group
   or a project and pressing Ctrl+Shift+Z returned the tab without them. A pane taken
   back goes to the tab it left, not to the first tab without a name.
+- **"Remove from group" and "ungroup" leave a tab in its project.** It used to drop
+  out of both.
+- **Moving a tab with the keyboard moves it one place each press.** With tabs of
+  another project between it and its neighbour, some presses did nothing to be seen.
+- **Many agents finishing at once no longer hold the window up.** Every notification
+  kept one of its few worker threads until it was dismissed, which some desktops
+  leave to you.
+- **Harvesting an agent and reading the savings card never freeze the window**, however
+  slow the plugin is.
 - **A host that is slow to save its session is waited for** when it is asked to stop
   after an update or an uninstall. The command used to say "Resource temporarily
   unavailable" and fail, though the host did stop.

@@ -5256,6 +5256,11 @@ struct Workspace {
     /// Why the savings fetch couldn't run (plugin missing / error), shown in the
     /// overlay instead of the card.
     savings_status: Option<String>,
+    /// The plugin has been asked and has not answered yet.
+    savings_reading: bool,
+    /// How many times it has been asked, so a slow answer to an earlier question
+    /// does not replace the answer to a later one.
+    savings_asked: u64,
     /// Which face of the </> card is showing. One card, two ledgers: what
     /// lean-ctx saved on the way in, and what the subscriptions spent on the way
     /// out. They answer the same question from opposite ends, so they share a
@@ -7362,6 +7367,8 @@ impl Workspace {
             savings_menu: false,
             savings_view: None,
             savings_status: None,
+            savings_reading: false,
+            savings_asked: 0,
             savings_tab: OverlayTab::Savings,
             // Filled immediately below by `adopt_usage_records`, which cannot
             // run until `ws` exists. Read at construction rather than on the
@@ -8394,11 +8401,7 @@ impl Workspace {
                     let body = format!(
                         "{reason}. Closing this window now would lose where those tabs are filed."
                     );
-                    std::thread::spawn(move || {
-                        let _ = std::process::Command::new("notify-send")
-                            .args(notify::notify_args(&title, &body))
-                            .output();
-                    });
+                    notify::tell(&title, &body);
                 }
             }
             SaveWatch::Recovered => {
@@ -11088,15 +11091,16 @@ impl Workspace {
     /// `.cdx` via the context-delight plugin, over MCP. Sets [`Self::harvest_status`]
     /// with the result (or the reason it couldn't run) for the panel to show.
     ///
-    /// The whole thing is bounded by the plugin client's per-request deadline, so
-    /// a wedged plugin can never freeze the UI — it just reports a timeout.
+    /// The plugin runs off the window's thread. Its client waits up to ten seconds
+    /// for each reply, and a window frozen for that long is a window that looks
+    /// crashed; a wedged plugin ends as a timeout in the same line.
     fn harvest_agent(&mut self, session_id: String, cx: &mut Context<Self>) {
         let home = session::home_dir();
         let plugins = plugins::discover(&home);
         // The status is stored finished, in the language of the moment it was
         // set; a language switch shows the next result in the new one.
         let ui = self.lang.strings().ui;
-        let Some(cdx) = plugins.iter().find(|m| m.name == "context-delight") else {
+        let Some(cdx) = plugins.into_iter().find(|m| m.name == "context-delight") else {
             self.harvest_status = Some(ui.plg_cdx_missing.into());
             cx.notify();
             return;
@@ -11114,21 +11118,29 @@ impl Workspace {
             return;
         }
         let out = dir.join(format!("{session_id}.cdx"));
-        self.harvest_status = match plugins::harvest(cdx, &session_id, &out) {
-            Ok(msg) => Some(msg),
-            Err(e) => Some(lang::fill(
-                ui.plg_harvest_failed,
-                &[("error", &e.to_string())],
-            )),
-        };
+        self.harvest_status = Some(ui.use_collecting.into());
         cx.notify();
+        cx.spawn(async move |this, cx| {
+            let got = cx
+                .background_executor()
+                .spawn(async move { plugins::harvest(&cdx, &session_id, &out) })
+                .await;
+            let _ = this.update(cx, |ws, cx| {
+                ws.harvest_status = Some(got.unwrap_or_else(|e| {
+                    lang::fill(ui.plg_harvest_failed, &[("error", &e.to_string())])
+                }));
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     /// Fetch lean-ctx's token-savings rollup via the leanctx-savings plugin and
     /// open the </> overlay with it. `agent_id` focuses one agent (the per-agent
-    /// button); `None` is the whole-fleet total. Synchronous but bounded by the
-    /// plugin client's deadline — lean-ctx's `gain` returns in ~180ms — and the
-    /// numbers are precomputed, so this never tokenizes anything itself.
+    /// button); `None` is the whole-fleet total. The numbers are precomputed, so
+    /// this never tokenizes anything itself; the plugin still runs off the
+    /// window's thread, for [`Self::harvest_agent`]'s reason. The last reading
+    /// stays up until the new one is in, and of two asked for the later wins.
     fn fetch_savings(&mut self, agent_id: Option<String>, cx: &mut Context<Self>) {
         // Owns the face it fills, the way `open_usage` owns the other one.
         // Every caller used to set the tab itself, and the one that forgot is
@@ -11137,34 +11149,49 @@ impl Workspace {
         let home = session::home_dir();
         let plugins = plugins::discover(&home);
         let ui = self.lang.strings().ui;
-        let Some(lc) = plugins.iter().find(|m| m.name == "leanctx-savings") else {
+        self.savings_menu = true;
+        self.savings_asked += 1;
+        self.savings_reading = false;
+        let Some(lc) = plugins.into_iter().find(|m| m.name == "leanctx-savings") else {
             self.savings_status = Some(ui.plg_leanctx_missing.into());
             self.savings_view = None;
-            self.savings_menu = true;
             cx.notify();
             return;
         };
-        match plugins::savings(lc, agent_id.as_deref()) {
+        self.savings_reading = true;
+        cx.notify();
+        let asked = self.savings_asked;
+        cx.spawn(async move |this, cx| {
+            let got = cx
+                .background_executor()
+                .spawn(async move { plugins::savings(&lc, agent_id.as_deref()) })
+                .await;
+            let _ = this.update(cx, |ws, cx| {
+                if ws.savings_asked == asked {
+                    ws.take_savings(got);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// What the savings plugin answered, for the card to draw.
+    fn take_savings(&mut self, got: Result<String, String>) {
+        self.savings_reading = false;
+        let (view, status) = match got {
             Ok(text) => match SavingsView::from_json(&text) {
-                Some(v) => {
-                    self.savings_view = Some(v);
-                    self.savings_status = None;
-                }
-                None => {
-                    self.savings_view = None;
-                    self.savings_status = Some(text);
-                }
+                Some(v) => (Some(v), None),
+                None => (None, Some(text)),
             },
             Err(e) => {
-                self.savings_view = None;
-                self.savings_status = Some(lang::fill(
-                    ui.plg_savings_failed,
-                    &[("error", &e.to_string())],
-                ));
+                let ui = self.lang.strings().ui;
+                let why = lang::fill(ui.plg_savings_failed, &[("error", &e)]);
+                (None, Some(why))
             }
-        }
-        self.savings_menu = true;
-        cx.notify();
+        };
+        self.savings_view = view;
+        self.savings_status = status;
     }
 
     /// Open the </> card on its usage face: every AI coding subscription on this
@@ -13437,6 +13464,13 @@ impl Workspace {
                     .text_size(sk.text_px(8.))
                     .text_color(th.text.alpha(0.45))
                     .child(v.note.clone()),
+            );
+        } else if self.savings_reading {
+            body = body.child(
+                div()
+                    .text_size(sk.text_px(10.5))
+                    .text_color(th.text.alpha(0.6))
+                    .child(ui.use_collecting),
             );
         } else if let Some(err) = &self.savings_status {
             body = body.child(
@@ -15831,11 +15865,20 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Remove tab `i` from its group and drop the group if it's now empty.
-    fn remove_from_group(&mut self, i: usize, cx: &mut Context<Self>) {
+    /// Take tab `i` out of its group and leave it in the group's project. A
+    /// grouped tab's project is its group's to say, so without this it would
+    /// leave both.
+    fn leave_group(&mut self, i: usize) {
+        let project = self.group_of(i).and_then(|g| g.project);
         if let Some(t) = self.tabs.get_mut(i) {
             t.group = None;
+            t.project = project.or(t.project);
         }
+    }
+
+    /// Remove tab `i` from its group and drop the group if it's now empty.
+    fn remove_from_group(&mut self, i: usize, cx: &mut Context<Self>) {
+        self.leave_group(i);
         self.prune_groups();
         self.tab_scope = TabScope::ThisTab;
         self.save(cx);
@@ -16505,16 +16548,18 @@ impl Workspace {
     /// the active one (the bar cursor's, say) without disturbing which tab
     /// is open. Same clamp: a grouped task can't be shoved past its group's
     /// edge, nor an ungrouped one pulled into a neighbour's.
+    ///
+    /// The neighbour is the next task of its own branch, which is what the strip
+    /// and the tree draw it among. The list may hold another branch's between
+    /// them, and trading places with one of those moves nothing anybody can see.
     fn nudge_tab_at(&mut self, task: usize, dir: i32, cx: &mut Context<Self>) -> Option<usize> {
-        let n = self.tabs.len();
-        let nb = match dir {
-            d if d < 0 && task > 0 => task - 1,
-            d if d > 0 && task + 1 < n => task + 1,
-            _ => return None,
-        };
-        if self.tabs[task].group != self.tabs[nb].group {
-            return None;
-        }
+        let place = self.place_of(task);
+        let sibling = |i: &usize| tree::same_branch(&self.place_of(*i), &place);
+        let nb = if dir < 0 {
+            (0..task).rev().find(sibling)
+        } else {
+            (task + 1..self.tabs.len()).find(sibling)
+        }?;
         self.tabs.swap(task, nb);
         if self.active == task {
             self.active = nb;
@@ -17683,12 +17728,11 @@ impl Workspace {
         }
         let pane_id = pane.entity_id();
         cx.spawn(async move |this, cx| {
-            // One background task end-to-end: resolve the transcript, build the
-            // body, post the notification, and WAIT on notify-send — it exits
-            // when the toast is clicked (printing `default`), dismissed, or
-            // expires. Blocking one pool thread for its 12s lifetime is the
-            // same trade the old zenity import made.
-            let clicked = cx
+            // Resolve the transcript, build the body and post the notification on
+            // the pool; wait for the click off it. notify-send exits when the
+            // toast is clicked (printing `default`), dismissed or expired, which
+            // on some desktops is never, and the pool has one thread a processor.
+            let asked = cx
                 .background_executor()
                 .spawn(async move {
                     let home = std::path::PathBuf::from(std::env::var("HOME").unwrap_or_default());
@@ -17698,20 +17742,18 @@ impl Workspace {
                         .as_deref()
                         .and_then(notify::recap_from_transcript)
                         .unwrap_or(fallback);
-                    let out = std::process::Command::new("notify-send")
-                        .args(notify::notify_args(&title, &body))
-                        .output();
-                    let clicked = matches!(
-                        out,
-                        Ok(ref o) if String::from_utf8_lossy(&o.stdout).contains("default")
-                    );
-                    if clicked {
-                        // compositor-side: raise + focus THIS TD window first
-                        crate::ctl::focus_this_window();
-                    }
-                    clicked
+                    let args = notify::notify_args(&title, &body, notify::Click::Jumps);
+                    notify::WAITING.ask(std::process::Command::new("notify-send").args(args))
                 })
                 .await;
+            let Some(asked) = asked else { return };
+            let clicked = asked.await.unwrap_or(false);
+            if clicked {
+                // our own window, by our own pid — works from any workspace
+                cx.background_executor()
+                    .spawn(async { crate::ctl::focus_this_window() })
+                    .await;
+            }
             if clicked {
                 let _ = this.update(cx, |ws, cx| {
                     ws.pending_jump = Some(pane_id);
@@ -27010,9 +27052,9 @@ impl Workspace {
     /// Disband a group: clear every member's membership, prune the now-empty
     /// group, and close the menu.
     fn ungroup(&mut self, gid: u32, cx: &mut Context<Self>) {
-        for t in self.tabs.iter_mut() {
-            if t.group == Some(gid) {
-                t.group = None;
+        for i in 0..self.tabs.len() {
+            if self.tabs[i].group == Some(gid) {
+                self.leave_group(i);
             }
         }
         self.prune_groups();
@@ -44571,6 +44613,74 @@ mod tests {
         }
     }
 
+    /// A tab taken out of its group stays in the group's project, one at a time
+    /// or all of them at once.
+    #[gpui::test]
+    fn a_tab_leaves_its_group_and_not_its_project(cx: &mut gpui::TestAppContext) {
+        let _warp = crate::warp::WARP_SERIAL
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let (ws, cx) = window_of_tabs(3, cx);
+        ws.update(cx, |ws, cx| {
+            let atlas = ws.new_project(None, cx);
+            ws.new_group_from(0, cx);
+            let group = ws.tabs[0].group.expect("a group");
+            ws.file_initiative(group, BarBranch::Project(atlas));
+            for i in 1..3 {
+                ws.file_task(i, BarBranch::Initiative(group));
+            }
+            let place = |ws: &Workspace, i: usize| {
+                let p = ws.place_of(i);
+                (p.initiative, p.project)
+            };
+            assert_eq!(place(ws, 2), (Some(group), Some(atlas)));
+            ws.remove_from_group(2, cx);
+            assert_eq!(place(ws, 2), (None, Some(atlas)), "removed from the group");
+            ws.ungroup(group, cx);
+            for i in 0..2 {
+                assert_eq!(place(ws, i), (None, Some(atlas)), "the group disbanded");
+            }
+        });
+    }
+
+    /// One press moves a task one place among the tasks of its branch, whatever
+    /// lies between them in the list; and a task being carried past the end of
+    /// its project goes into the next one on that press.
+    #[gpui::test]
+    fn a_nudge_always_moves_something_a_person_can_see(cx: &mut gpui::TestAppContext) {
+        let _warp = crate::warp::WARP_SERIAL
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let (ws, cx) = window_of_tabs(4, cx);
+        ws.update(cx, |ws, cx| {
+            let ids: Vec<TabId> = ws.tabs.iter().map(|t| t.id).collect();
+            let (a, b) = (ws.new_project(None, cx), ws.new_project(None, cx));
+            for (i, project) in [a, b, a, b].into_iter().enumerate() {
+                ws.file_task(i, BarBranch::Project(project));
+            }
+            let under = |ws: &Workspace, project: u32| {
+                ws.tabs_under(BarBranch::Project(project))
+                    .into_iter()
+                    .map(|i| ws.tabs[i].id)
+                    .collect::<Vec<_>>()
+            };
+            ws.active = 0;
+            ws.nudge_active_tab(1, cx);
+            assert_eq!(under(ws, a), [ids[2], ids[0]], "one press, one place");
+            assert_eq!(under(ws, b), [ids[1], ids[3]], "and nobody else moved");
+            assert_eq!(ws.tabs[ws.active].id, ids[0], "the same tab is on screen");
+
+            // Carried on down from the end of its project.
+            ws.bar_carry = Some(BarCarry {
+                task: ws.active,
+                depth: CarryDepth::Task,
+            });
+            ws.bar_carry_move(true, cx);
+            assert_eq!(under(ws, a), [ids[2]]);
+            assert!(under(ws, b).contains(&ids[0]), "into the next project");
+        });
+    }
+
     /// A pane taken back after its split has changed goes to the tab it left,
     /// which need not be the first tab without a name; and if that tab has gone,
     /// to a tab of its own in the same group.
@@ -52798,6 +52908,47 @@ mod tests {
             "an unread savings face must say so — a blank card under a \
              \"token savings\" wordmark reads as zero saved"
         );
+    }
+
+    /// A plugin is a program that may take ten seconds over each answer, so the
+    /// window never waits for one itself.
+    #[test]
+    fn a_plugin_is_never_waited_for_on_the_windows_thread() {
+        for (door, call) in [
+            ("fn harvest_agent(", "plugins::harvest("),
+            ("fn fetch_savings(", "plugins::savings("),
+        ] {
+            let body = live_fn(door);
+            let off = body
+                .find(".background_executor()")
+                .unwrap_or_else(|| panic!("{door} leaves the window's thread"));
+            let asked = body.find(call).expect(call);
+            assert!(off < asked, "{door} asks before it leaves the thread");
+            assert_eq!(body.matches(call).count(), 1, "{door} asks once");
+        }
+    }
+
+    /// A reading replaces the last one; a refusal says why in its place; and an
+    /// answer that is not a reading is shown as it came.
+    #[gpui::test]
+    fn the_savings_card_shows_what_the_plugin_answered(cx: &mut gpui::TestAppContext) {
+        let _warp = crate::warp::WARP_SERIAL
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let (ws, cx) = window_of_tabs(1, cx);
+        ws.update(cx, |ws, _| {
+            ws.savings_reading = true;
+            ws.take_savings(Ok(r#"{"tokens_saved": 42}"#.into()));
+            assert!(!ws.savings_reading);
+            assert_eq!(ws.savings_view.as_ref().map(|v| v.tokens_saved), Some(42));
+            assert_eq!(ws.savings_status, None);
+            ws.take_savings(Err("no answer in 10s".into()));
+            assert!(ws.savings_view.is_none());
+            let why = ws.savings_status.take().expect("why");
+            assert!(why.contains("no answer in 10s"), "{why}");
+            ws.take_savings(Ok("lean-ctx is not set up".into()));
+            assert_eq!(ws.savings_status.as_deref(), Some("lean-ctx is not set up"));
+        });
     }
 
     #[test]
