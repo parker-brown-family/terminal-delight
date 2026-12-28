@@ -1787,6 +1787,7 @@ impl Workspace {
                 .map(|(k, n)| {
                     let word = match k {
                         wtclean::Keep::Changes => s.wt_keep_changes,
+                        wtclean::Keep::Commits => s.wt_keep_commits,
                         wtclean::Keep::Occupied => s.wt_keep_occupied,
                         wtclean::Keep::Locked => s.wt_keep_locked,
                         wtclean::Keep::Unread => s.wt_keep_unread,
