@@ -372,7 +372,13 @@ impl McpProcess {
             "tools/call",
             json!({ "name": name, "arguments": arguments }),
         )?;
-        Ok(content_text(&res))
+        let said = content_text(&res);
+        // A tool that could not do its work answers all the same, and marks
+        // the answer: its words are the reason, never the result.
+        if res.get("isError").and_then(Value::as_bool) == Some(true) {
+            return Err(said);
+        }
+        Ok(said)
     }
 }
 
@@ -524,6 +530,31 @@ mod tests {
     fn content_text_flattens() {
         let r = json!({ "content": [{ "type": "text", "text": "hello" }, { "type": "text", "text": "world" }] });
         assert_eq!(content_text(&r), "hello\nworld");
+    }
+
+    /// A plugin that could not save a session said so, and the window showed
+    /// its words as the thing it had saved.
+    #[test]
+    fn a_tool_that_says_it_failed_is_a_failure() {
+        let dir = crate::testsync::Scratch::new("plugin-error");
+        let ask = |flag: &str| {
+            let program = dir.path().join("plugin");
+            crate::testsync::write_program(
+                &program,
+                &format!(
+                    "#!/bin/sh\n\
+                     read -r hello\n\
+                     echo '{{\"id\":1,\"result\":{{}}}}'\n\
+                     read -r ready; read -r call\n\
+                     echo '{{\"id\":2,\"result\":{{{flag}\"content\":[{{\"type\":\"text\",\"text\":\"no such session\"}}]}}}}'\n"
+                ),
+            );
+            let plugin = builtin_context_delight(program.to_string_lossy().into_owned());
+            run_action(&plugin, "write_package", json!({}))
+        };
+        assert_eq!(ask("\"isError\":true,"), Err("no such session".into()));
+        assert_eq!(ask("\"isError\":false,"), Ok("no such session".into()));
+        assert_eq!(ask(""), Ok("no such session".into()));
     }
 
     /// Live end-to-end against the real cdx-mcp binary, when it's present in the
