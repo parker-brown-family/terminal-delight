@@ -891,7 +891,13 @@ pub fn append(root_dir: &Path, root: &str, rec: &Rec) -> io::Result<()> {
     let path = transcript_path(root_dir, root)
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "unsafe conversation root"))?;
     fs::create_dir_all(root_dir)?;
-    let mut line = format!("{}\n", rec.to_json());
+    append_line(&path, &rec.to_json().to_string())
+}
+
+/// Add one line to a file of JSON lines, on a line of its own even when the
+/// last writer died in the middle of theirs.
+pub(crate) fn append_line(path: &Path, line: &str) -> io::Result<()> {
+    let mut line = format!("{line}\n");
     use std::io::{Read, Seek, SeekFrom, Write};
     let mut f = fs::OpenOptions::new()
         .create(true)

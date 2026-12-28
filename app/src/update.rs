@@ -932,8 +932,10 @@ fn newest_dev_branch() -> Option<String> {
 }
 
 pub(crate) fn source_build_lines(branch: Option<&str>, sha: Option<&str>) -> String {
-    let branch = branch.unwrap_or("dev/0.5.1");
-    let mut s = format!("git clone -b {branch} https://github.com/{REPO}\ncd terminal-delight");
+    // No branch known: the repository's own default, never one named here,
+    // which would go stale.
+    let on = branch.map_or(String::new(), |b| format!("-b {b} "));
+    let mut s = format!("git clone {on}https://github.com/{REPO}\ncd terminal-delight");
     if let Some(sha) = sha {
         s.push_str(&format!(" && git checkout {sha}"));
     }
@@ -2273,6 +2275,18 @@ pub(crate) fn refusal(i: &Install) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The lines name the branch and commit they were given, and with none given
+    /// leave the choice to the repository.
+    #[test]
+    fn a_source_build_with_no_branch_known_takes_the_default_one() {
+        let plain = source_build_lines(None, None);
+        assert!(plain.starts_with(&format!("git clone https://github.com/{REPO}\n")));
+        assert!(!plain.contains("checkout"));
+        let named = source_build_lines(Some("dev/9.9.9"), Some("abc123"));
+        assert!(named.starts_with("git clone -b dev/9.9.9 https://"));
+        assert!(named.contains("&& git checkout abc123\n"));
+    }
 
     fn roots(home: &Path) -> Roots {
         let h = home.to_path_buf();
