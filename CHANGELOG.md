@@ -151,6 +151,15 @@ reaches 1.0. Until then, `0.x` minor bumps may include breaking changes.
 - **`y` and `n` answer the request you were reading.** The cursor stays on its row when a
   row above leaves the queue. A request that slides under the cursor by itself is not
   answered for half a second, or by a key held down.
+- **Lowering what one agent may do to another lowers it.** On the Threshing Floor two agents
+  in different orgs could end up with two lines, one drawn from an org and one from the
+  System Map, and the stronger one counted. They have one line now, the last one drawn, and
+  a question asked under the old one is dropped with it.
+- **Asks you grant an agent for a while no longer cost it the line it had.** When the three
+  asks are used up, an agent you had let read a pane can read it again.
+- **Moving an agent to another org says when it loses a line to a whole org**, and deleting
+  an org counts those lines too. Escape on "Delete this org?" closes the question and leaves
+  the Threshing Floor open.
 - **A result in find (Ctrl+Shift+F) or lookup (Alt+L) opens the tab it names**, though a
   tab before it has closed while the panel was open. Shift+Tab goes back up the list.
 - **Undo leaves a key where it is now.** A tab brought back no longer shares its

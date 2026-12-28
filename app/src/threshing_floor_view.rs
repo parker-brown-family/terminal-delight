@@ -2823,8 +2823,8 @@ impl Workspace {
             }
             if self.floor_drop.take().is_some()
                 || self.floor_move.take().is_some()
+                || self.floor_delete_org.take().is_some()
                 || self.floor_org_edit.take().is_some()
-                || self.floor_relation.take().is_some()
             {
             } else if !self.threshing_floor_query.text().is_empty() {
                 self.threshing_floor_query = EditBuffer::seeded("");
@@ -3112,18 +3112,9 @@ impl Workspace {
     /// line touching a member, plus every org line that names the org. This is
     /// the count the confirm shows before anything is removed.
     fn threshing_floor_org_relationship_count(&self, org: threshing_floor::OrgId) -> usize {
-        let members: std::collections::HashSet<threshing_floor::SeatId> = self
-            .floor_orgs
-            .get(org)
-            .map(|o| o.seats.iter().copied().collect())
-            .unwrap_or_default();
-        let seat_lines = self
-            .chart
-            .saved()
-            .iter()
-            .filter(|l| members.contains(&l.from) || members.contains(&l.to))
-            .count();
-        seat_lines + self.chart.org_lines_touching(org)
+        let members = self.floor_orgs.get(org).map(|o| o.seats.iter().copied());
+        self.chart
+            .lines_lost_with(&members.into_iter().flatten().collect(), Some(org))
     }
 
     /// Hold an org's delete until the person confirms the count. The name editor
@@ -3238,9 +3229,9 @@ impl Workspace {
         let count = pairs.len();
         for (from, to, rung) in pairs {
             if let (threshing_floor::End::Seat(a), threshing_floor::End::Seat(b)) = (from, to) {
+                self.threshing_floor_forget_pair(a, b, cx);
                 if self.floor_orgs.owner(a) == self.floor_orgs.owner(b) {
                     self.chart.draw(a, b, rung);
-                    self.threshing_floor_forget_pair(a, b, cx);
                     continue;
                 }
             }
@@ -3893,6 +3884,13 @@ impl Workspace {
         controls
     }
 
+    /// How many of its lines an agent loses by going to another org.
+    fn floor_move_loses(&self, leaf: &Entity<TerminalView>, cx: &App) -> usize {
+        let seat = leaf.read(cx).seat;
+        self.chart
+            .lines_lost_with(&seat.into_iter().collect(), None)
+    }
+
     fn threshing_floor_assign(
         &mut self,
         leaf: &Entity<TerminalView>,
@@ -3908,13 +3906,7 @@ impl Workspace {
             self.threshing_floor_set_org(org, cx);
             return;
         }
-        let connected = old.is_some_and(|seat| {
-            self.chart
-                .saved()
-                .iter()
-                .any(|l| l.from == seat || l.to == seat)
-        });
-        if connected && !confirmed {
+        if self.floor_move_loses(leaf, cx) > 0 && !confirmed {
             self.floor_move = Some((leaf.clone(), org));
             cx.notify();
             return;
@@ -4121,30 +4113,43 @@ impl Workspace {
 
     /// Draw the relationship the drop popup composed: a whole-org line from the
     /// agent to the target org, or a seat-to-seat line to a chosen member. The
-    /// agent stays where it is — relating is not moving. Same two Chart calls
-    /// the System Map makes, so the grant is identical however it was drawn.
+    /// agent stays where it is — relating is not moving. What it grants is what
+    /// the System Map would, and so is what it cancels. The popup can stand open
+    /// while an agent closes or an org changes: a line to something that is no
+    /// longer there is not drawn, and the person is told.
     fn floor_drop_draw(&mut self, cx: &mut Context<Self>) {
+        use threshing_floor::End;
         let Some(drop) = self.floor_drop.as_ref() else {
             return;
         };
-        let from = drop.seat;
-        match &drop.stage {
+        let (from, org) = (drop.seat, drop.org);
+        let here = self.threshing_floor_seat_leaf(from, cx).as_ref() == Some(&drop.leaf);
+        let drawn = match &drop.stage {
             DropStage::RelateOrg { rung: Some(rung) } => {
-                self.chart.draw_org(
-                    threshing_floor::End::Seat(from),
-                    threshing_floor::End::Org { org: drop.org },
-                    *rung,
-                );
+                let rung = *rung;
+                let there = here && self.floor_orgs.get(org).is_some();
+                if there {
+                    self.chart.draw_org(End::Seat(from), End::Org { org }, rung);
+                }
+                there
             }
             DropStage::RelateMember {
                 member: Some(to),
                 rung: Some(rung),
             } if *to != from => {
-                self.chart.draw(from, *to, *rung);
+                let (to, rung) = (*to, *rung);
+                let there = here && self.floor_orgs.owner(to) == Some(org);
+                if there {
+                    self.threshing_floor_forget_pair(from, to, cx);
+                    self.chart.draw(from, to, rung);
+                }
+                there
             }
             _ => return,
-        }
+        };
         self.floor_drop = None;
+        self.floor_feedback =
+            (!drawn).then(|| self.lang.strings().ui.floor_rel_invalid.to_string());
         self.save(cx);
         cx.notify();
     }
@@ -5291,17 +5296,7 @@ impl Workspace {
         if let Some((leaf, org)) = &self.floor_move {
             let leaf = leaf.clone();
             let org = *org;
-            let n = leaf
-                .read(cx)
-                .seat
-                .map(|s| {
-                    self.chart
-                        .saved()
-                        .iter()
-                        .filter(|l| l.from == s || l.to == s)
-                        .count()
-                })
-                .unwrap_or(0);
+            let n = self.floor_move_loses(&leaf, cx);
             let text = lang::fill(
                 ui.floor_move_hint,
                 &[
@@ -5379,7 +5374,8 @@ impl Workspace {
             .saved()
             .iter()
             .filter(|l| {
-                !l.is_bypass() && self.floor_orgs.owner(l.from) != self.floor_orgs.owner(l.to)
+                l.standing().is_some()
+                    && self.floor_orgs.owner(l.from) != self.floor_orgs.owner(l.to)
             })
             .cloned()
             .collect();
@@ -5394,7 +5390,8 @@ impl Workspace {
         }
         for l in &cross {
             let (from, to) = (l.from, l.to);
-            let word = l.rung.known().map(rung_word).unwrap_or("?");
+            let rung = l.standing().and_then(|r| r.known());
+            let word = rung.map(rung_word).unwrap_or("?");
             let sentence = lang::fill(
                 ui.floor_rel_sentence,
                 &[
@@ -5452,6 +5449,9 @@ impl Workspace {
                             .on_click(cx.listener(move |ws, _, _, cx| {
                                 cx.stop_propagation();
                                 ws.chart.erase_org(from, to);
+                                if let (Some(a), Some(b)) = (from.seat(), to.seat()) {
+                                    ws.threshing_floor_forget_pair(a, b, cx);
+                                }
                                 ws.save(cx);
                                 cx.notify();
                             })),
@@ -8683,6 +8683,138 @@ mod tests {
             w.draw(cx).clear();
         });
         bounds(cx, "floor-org-delete-go");
+    }
+
+    /// An agent whose only line runs to a whole org of others: moving it erases
+    /// that line, so the move asks first and says how many go. Deleting its org
+    /// counts the same line, and Escape puts that question away alone.
+    #[gpui::test]
+    fn a_line_to_another_org_is_counted_before_it_is_erased(cx: &mut gpui::TestAppContext) {
+        use threshing_floor::{End, Rung, SeatId};
+        let _warp = crate::warp::WARP_SERIAL
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let (ws, cx, other) = fixture(cx);
+        let home = ws.read_with(cx, |ws, _| ws.floor_org.unwrap());
+        let third = ws.update(cx, |ws, _| ws.floor_orgs.create("Third crew").unwrap());
+        ws.update(cx, |ws, cx| {
+            ws.chart
+                .draw_org(End::Seat(SeatId(100)), End::Org { org: other }, Rung::Read);
+            assert_eq!(ws.threshing_floor_org_relationship_count(home), 1);
+            assert_eq!(ws.threshing_floor_org_relationship_count(other), 1);
+            assert_eq!(ws.threshing_floor_org_relationship_count(third), 0);
+            let leaf = ws.threshing_floor_seat_leaf(SeatId(100), cx).unwrap();
+            ws.threshing_floor_assign(&leaf, third, false, cx);
+            assert_eq!(ws.floor_orgs.owner(SeatId(100)), Some(home), "it asks");
+            assert!(ws.floor_move.is_some());
+            assert_eq!(ws.floor_move_loses(&leaf, cx), 1);
+            assert_eq!(ws.chart.org_lines().len(), 1, "and nothing went before");
+            ws.threshing_floor_assign(&leaf, third, true, cx);
+            assert_eq!(ws.floor_orgs.owner(SeatId(100)), Some(third));
+            assert!(ws.chart.org_lines().is_empty());
+            assert!(ws.floor_move.is_none());
+            ws.threshing_floor_ask_delete_org(third, cx);
+        });
+        cx.update(|w, cx| ws.update(cx, |ws, cx| w.focus(&ws.focus_handle, cx)));
+        cx.simulate_keystrokes("escape");
+        ws.read_with(cx, |ws, _| {
+            assert_eq!(ws.floor_delete_org, None);
+            assert!(ws.threshing_floor, "the question went, the Floor did not");
+        });
+    }
+
+    /// A person lowers what one agent may do to an agent in another org, from
+    /// the popup a drop opens and from the System Map. It is lowered: no older
+    /// line outlasts it and no question asked under the old one is answered.
+    /// A popup left open over something that has gone draws nothing.
+    #[gpui::test]
+    fn a_weaker_line_drawn_from_either_screen_is_the_one_that_counts(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use threshing_floor::{CopyStage, Rung, SeatId};
+        let _warp = crate::warp::WARP_SERIAL
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let (ws, cx, other) = fixture(cx);
+        let (a, b) = (SeatId(100), SeatId(101));
+        ws.update(cx, |ws, cx| {
+            ws.mcp.enabled = true;
+            ws.floor_orgs.assign(b, other);
+            let party = |ws: &Workspace, seat, cx: &App| {
+                ws.threshing_floor_seat_leaf(seat, cx)
+                    .unwrap()
+                    .read(cx)
+                    .party()
+            };
+            let reach = |ws: &Workspace, cx: &App| {
+                threshing_floor::reach(
+                    &ws.mcp,
+                    &ws.chart,
+                    &ws.floor_orgs,
+                    Some(&party(ws, a, cx)),
+                    &party(ws, b, cx),
+                    false,
+                )
+            };
+            let by_drop = |ws: &mut Workspace, rung, cx: &mut Context<Workspace>| {
+                ws.floor_drop = Some(DropChoice {
+                    leaf: ws.threshing_floor_seat_leaf(a, cx).unwrap(),
+                    seat: a,
+                    org: other,
+                    stage: DropStage::RelateMember {
+                        member: Some(b),
+                        rung: Some(rung),
+                    },
+                });
+                ws.floor_drop_draw(cx);
+            };
+            let by_map = |ws: &mut Workspace, rung, cx: &mut Context<Workspace>| {
+                ws.floor_map = Some(SystemMap::default());
+                ws.floor_relation = Some(RelationEditor {
+                    actor: Some(RelationMember::Seat(a)),
+                    targets: vec![Some(RelationMember::Seat(b))],
+                    rung: Some(rung),
+                    ..Default::default()
+                });
+                ws.floor_map_save_relation(cx);
+                assert!(ws.floor_relation.is_none(), "it was drawn");
+                ws.floor_map = None;
+            };
+            let id = threshing_floor::AskId(7);
+            by_drop(ws, Rung::Prompt, cx);
+            let strong = reach(ws, cx);
+            let ask = pending_copy(ws, cx, CopyStage::Running);
+            ws.asks.open(id, ask.clone());
+            by_map(ws, Rung::See, cx);
+            let weak = reach(ws, cx);
+            assert!(weak < strong, "lowered from the map: {weak:?} {strong:?}");
+            assert!(ws.asks.get(id).is_none(), "asked under the old line");
+            by_map(ws, Rung::Prompt, cx);
+            assert_eq!(reach(ws, cx), strong);
+            ws.asks.open(id, ask);
+            by_drop(ws, Rung::See, cx);
+            assert_eq!(reach(ws, cx), weak, "lowered from the drop");
+            assert!(ws.asks.get(id).is_none(), "asked under the old line");
+
+            // The other agent leaves that org while the popup is open.
+            ws.chart.erase(a, b);
+            ws.floor_orgs.assign(b, ws.floor_orgs.owner(a).unwrap());
+            by_drop(ws, Rung::Prompt, cx);
+            assert!(ws.chart.line(a, b).is_none(), "nothing was drawn");
+            assert!(ws.floor_feedback.is_some(), "and the person is told");
+            // The org goes.
+            ws.floor_orgs.delete(other);
+            ws.floor_drop = Some(DropChoice {
+                leaf: ws.threshing_floor_seat_leaf(a, cx).unwrap(),
+                seat: a,
+                org: other,
+                stage: DropStage::RelateOrg {
+                    rung: Some(Rung::Read),
+                },
+            });
+            ws.floor_drop_draw(cx);
+            assert!(ws.chart.org_lines().is_empty());
+        });
     }
 
     #[gpui::test]
