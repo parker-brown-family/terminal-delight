@@ -695,10 +695,10 @@ impl Host {
         // And the tag the window's bench signs its typed lines with, so what
         // runs here can tell an operator's line from one it merely read.
         // Minted on first use by whichever side asks first — see
-        // [`crate::hostproto::session_tag`].
+        // [`crate::surfacefeed::session_tag`].
         options.env.insert(
             ENV_TAG.to_string(),
-            crate::hostproto::session_tag(&self.key),
+            crate::surfacefeed::session_tag(&self.key),
         );
         for (key, value) in desktop.into_iter().flatten() {
             if DESKTOP_KEYS.contains(&key.as_str()) && !value.is_empty() && !value.contains('\0') {
@@ -2052,7 +2052,11 @@ pub fn run_cli(args: &[String]) -> i32 {
         if host.shutdown.load(Ordering::SeqCst) {
             break;
         }
-        let Ok(stream) = stream else { continue };
+        let Ok(stream) = stream else {
+            // Out of file descriptors, the next try fails at once too.
+            std::thread::sleep(crate::ctl::ACCEPT_PAUSE);
+            continue;
+        };
         let serving = host.clone();
         std::thread::spawn(move || serve_connection(&serving, stream));
     }

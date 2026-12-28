@@ -222,7 +222,7 @@ pub const ASKED_LINES: usize = 6;
 /// Walks UP to the last row that reads as human input and carries text, then
 /// takes the lines under it until the agent starts talking. Everything about
 /// which rows those are lives in [`is_human_input_line`].
-pub fn human_message(rows: &[String], max_lines: usize) -> Vec<String> {
+pub fn human_message<S: AsRef<str>>(rows: &[S], max_lines: usize) -> Vec<String> {
     let strip = |t: &str| -> String {
         t.trim_start()
             .trim_start_matches(['❯', '›', '»', '>', '▌', '·', ' '])
@@ -232,14 +232,12 @@ pub fn human_message(rows: &[String], max_lines: usize) -> Vec<String> {
     // EMPTY means "no turn of theirs is in these rows", which is a different
     // fact from an empty message and the caller acts on the difference: it
     // keeps whatever it last saw rather than replacing it with nothing.
-    let Some(start) = rows
-        .iter()
-        .rposition(|r| is_human_input_line(r) && !strip(r).is_empty())
-    else {
+    let rows = || rows.iter().map(AsRef::as_ref);
+    let Some(start) = rows().rposition(|r| is_human_input_line(r) && !strip(r).is_empty()) else {
         return Vec::new();
     };
-    let mut out = vec![strip(&rows[start])];
-    for row in rows.iter().skip(start + 1) {
+    let mut out: Vec<String> = rows().nth(start).map(strip).into_iter().collect();
+    for row in rows().skip(start + 1) {
         let t = row.trim();
         // The agent's own first line, the next turn's prompt, or the footer
         // — any of them ends the message, and an empty row ends it too

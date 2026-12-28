@@ -4106,8 +4106,10 @@ struct FindHit {
     title: String,
     line: i32,
     snippet: String,
-    /// Char indices into `snippet` that matched (also column indices).
+    /// Which letters of `snippet` matched, for the highlight.
     positions: Vec<usize>,
+    /// The first and last column they cover, for the selection a jump makes.
+    columns: (usize, usize),
     score: i64,
     /// Global scope only: how many lines matched in this pane (the row shows one).
     same_pane_count: usize,
@@ -8586,6 +8588,7 @@ impl Workspace {
                 stage,
                 look,
                 cpu_prev: v.rest.cpu_prev,
+                jobs_read: v.rest.jobs_read.clone(),
                 thresholds,
                 rest_on: prefs.rest_on(),
                 sleep_on: prefs.sleep_on(),
@@ -8635,6 +8638,9 @@ impl Workspace {
                 v.rest.usage = o.usage;
                 if o.cpu.is_some() {
                     v.rest.cpu_prev = o.cpu;
+                }
+                if o.jobs_read.is_some() {
+                    v.rest.jobs_read = o.jobs_read.clone();
                 }
                 let mut gave_up = false;
                 // A pending stop is answered by every outcome: `Stopping` puts
@@ -9934,7 +9940,7 @@ impl Workspace {
                 Ok(())
             });
         }
-        let _ = cmd.spawn();
+        let _ = session::spawn_and_reap(&mut cmd);
     }
 
     /// Build the read-only snapshot the MCP control surface would expose: every
@@ -10155,7 +10161,7 @@ impl Workspace {
                         .into_iter()
                         .map(|h| mcp::GrepMatch {
                             line: h.line,
-                            col: h.positions.first().copied().unwrap_or(0),
+                            col: h.columns.0,
                             text: h.text,
                         })
                         .collect(),
@@ -11569,7 +11575,7 @@ impl Workspace {
                 // for a turn the fast clock never saw, because this window
                 // was not open when it was sent. See
                 // [`TerminalView::latch_asked`].
-                view.latch_asked(None);
+                view.latch_asked(true);
                 // A `Deliverable:` line on the screen, on the same slow clock:
                 // Claude draws on the alternate screen, so a link the reply
                 // handed over is only ever readable while it is on screen.
@@ -12713,9 +12719,9 @@ impl Workspace {
             lang::fill(
                 ui.use_today_full,
                 &[
-                    ("tokens", &hud::fmt_tokens(rec.today_tokens)),
-                    ("prompts", &rec.today_prompts.to_string()),
-                    ("sessions", &rec.today_sessions.to_string()),
+                    ("tokens", &hud::fmt_turn_tokens(rec.today_tokens)),
+                    ("prompts", &usage::count(rec.today_prompts)),
+                    ("sessions", &usage::count(rec.today_sessions)),
                 ],
             )
         } else {
@@ -12723,7 +12729,7 @@ impl Workspace {
             // for prompts would be a number the collector never had.
             lang::fill(
                 ui.use_today_tokens,
-                &[("tokens", &hud::fmt_tokens(rec.today_tokens))],
+                &[("tokens", &hud::fmt_turn_tokens(rec.today_tokens))],
             )
         };
         detail = detail.child(
@@ -12747,13 +12753,15 @@ impl Workspace {
         );
 
         // ---- the week behind it ---------------------------------------------
-        let peak = rec.recent_days.iter().map(|d| d.tokens).max().unwrap_or(0);
-        if peak > 0 {
+        // A day nobody counted is drawn as a gap: the meter's unknown rail and a
+        // dash. A week with no counted use at all is not drawn.
+        let peak = rec.recent_days.iter().filter_map(|d| d.tokens).max();
+        if let Some(peak) = peak.filter(|p| *p > 0) {
             let last = rec.recent_days.len().saturating_sub(1);
             let mut list = div().flex().flex_col().gap_0p5();
             for (i, d) in rec.recent_days.iter().enumerate() {
                 let is_today = i == last;
-                let frac = d.tokens as f32 / peak as f32;
+                let frac = d.tokens.map(|t| t as f32 / peak as f32);
                 let col = if is_today {
                     th.accent
                 } else {
@@ -12773,19 +12781,14 @@ impl Workspace {
                                 .text_color(th.text.alpha(if is_today { 0.9 } else { 0.5 }))
                                 .child(usage::weekday_in(&d.date, self.lang)),
                         )
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w(px(0.))
-                                .child(meter(Some(frac), col, 5.)),
-                        )
+                        .child(div().flex_1().min_w(px(0.)).child(meter(frac, col, 5.)))
                         .child(
                             div()
                                 .w(px(58.))
                                 .flex_none()
                                 .text_color(th.text.alpha(if is_today { 0.95 } else { 0.6 }))
                                 .when(is_today, |x| x.font_weight(gpui::FontWeight::BOLD))
-                                .child(hud::fmt_tokens(d.tokens)),
+                                .child(hud::fmt_turn_tokens(d.tokens)),
                         ),
                 );
             }
@@ -12806,10 +12809,10 @@ impl Workspace {
 
         // ---- where the tokens went ------------------------------------------
         if !rec.models.is_empty() {
-            let top = rec.models[0].total().max(1);
+            let top = rec.models[0].total().unwrap_or(0).max(1);
             let mut list = div().flex().flex_col().gap_0p5();
             for m in rec.models.iter().take(6) {
-                let frac = m.total() as f32 / top as f32;
+                let frac = m.total().map(|t| t as f32 / top as f32);
                 list = list.child(
                     div()
                         .flex()
@@ -12826,7 +12829,7 @@ impl Workspace {
                                 .child(m.model.clone()),
                         )
                         .child(div().flex_1().min_w(px(0.)).child(meter(
-                            Some(frac),
+                            frac,
                             th.complement.alpha(0.75),
                             5.,
                         )))
@@ -12835,17 +12838,13 @@ impl Workspace {
                                 .w(px(58.))
                                 .flex_none()
                                 .text_color(th.text.alpha(0.7))
-                                .child(hud::fmt_tokens(m.total())),
+                                .child(hud::fmt_turn_tokens(m.total())),
                         ),
                 );
             }
-            let (mut i, mut o, mut cr, mut cw) = (0u64, 0u64, 0u64, 0u64);
-            for m in &rec.models {
-                i = i.saturating_add(m.input);
-                o = o.saturating_add(m.output);
-                cr = cr.saturating_add(m.cache_read);
-                cw = cw.saturating_add(m.cache_create);
-            }
+            let part = |of: fn(&usage::ModelUse) -> Option<u64>| {
+                hud::fmt_turn_tokens(usage::sum_known(rec.models.iter().map(of)))
+            };
             detail = detail.child(
                 div()
                     .flex()
@@ -12865,10 +12864,10 @@ impl Workspace {
                             .child(lang::fill(
                                 ui.use_token_split,
                                 &[
-                                    ("input", &hud::fmt_tokens(i)),
-                                    ("output", &hud::fmt_tokens(o)),
-                                    ("cache_read", &hud::fmt_tokens(cr)),
-                                    ("cache_write", &hud::fmt_tokens(cw)),
+                                    ("input", &part(|m| m.input)),
+                                    ("output", &part(|m| m.output)),
+                                    ("cache_read", &part(|m| m.cache_read)),
+                                    ("cache_write", &part(|m| m.cache_create)),
                                 ],
                             )),
                     ),
@@ -12881,13 +12880,13 @@ impl Workspace {
         if let Some(t) = usage::since_in(&rec.updated_at, usage::now_epoch(), self.lang) {
             prov.push(lang::fill(ui.use_collected_ago, &[("ago", &t)]));
         }
-        if rec.total_prompts > 0 {
+        if rec.total_prompts.is_some_and(|n| n > 0) {
             prov.push(lang::fill(
                 ui.use_totals,
                 &[
-                    ("prompts", &rec.total_prompts.to_string()),
-                    ("sessions", &rec.total_sessions.to_string()),
-                    ("days", &rec.active_days.to_string()),
+                    ("prompts", &usage::count(rec.total_prompts)),
+                    ("sessions", &usage::count(rec.total_sessions)),
+                    ("days", &usage::count(rec.active_days)),
                 ],
             ));
         }
@@ -18226,7 +18225,7 @@ impl Workspace {
     /// each matching pane contributes one row (its best line + a match count),
     /// ranked by score. Empty query → no results.
     fn compute_find(&self, query: &str, scope: &FindScope, cx: &App) -> Vec<FindHit> {
-        let needle = query.trim().to_ascii_lowercase();
+        let needle = query.trim();
         if needle.is_empty() {
             return Vec::new();
         }
@@ -18253,7 +18252,7 @@ impl Workspace {
                     .filter(|n| !n.is_empty())
                     .or_else(|| (!p.title.is_empty()).then(|| p.shown_title()))
                     .unwrap_or_else(|| mode.clone());
-                let gh = p.search_grid(&needle, CAP);
+                let gh = p.search_grid(needle, CAP);
                 if gh.is_empty() {
                     continue;
                 }
@@ -18270,6 +18269,7 @@ impl Workspace {
                                 line: h.line,
                                 snippet: h.text,
                                 positions: h.positions,
+                                columns: h.columns,
                                 score: h.score,
                                 same_pane_count: 0,
                             });
@@ -18288,6 +18288,7 @@ impl Workspace {
                             line: best.line,
                             snippet: best.text,
                             positions: best.positions,
+                            columns: best.columns,
                             score: best.score,
                             same_pane_count: count,
                         });
@@ -18314,12 +18315,9 @@ impl Workspace {
             return;
         };
         let (tab, line, pane_id) = (hit.tab, hit.line, hit.pane_id);
-        let sel = match (hit.positions.first(), hit.positions.last()) {
-            (Some(&a), Some(&b)) => Some((a, b)),
-            _ => None,
-        };
+        let columns = hit.columns;
         if let Some(p) = hit.pane.upgrade() {
-            p.update(cx, |v, cx| v.scroll_to_line(line, sel, cx));
+            p.update(cx, |v, cx| v.scroll_to_line(line, Some(columns), cx));
         }
         if let Some(t) = self.tabs.get_mut(tab) {
             t.focused = Some(pane_id);
@@ -22228,8 +22226,9 @@ impl Workspace {
         let vrow = ((content_y / map.line_h).max(0.0) as usize).min(map.vrows.len() - 1);
         let vr = &map.vrows[vrow];
         let content_x = (lu * bw - map.pad).max(0.0);
-        let col_in = (content_x / map.glyph_w.max(0.1)).floor() as usize;
-        Some((vr.doc_line, vr.doc_col0 + col_in.min(vr.cols)))
+        let column = (content_x / map.glyph_w.max(0.1)).floor() as usize;
+        let letter = doc::letter_at(&vr.text, column).min(vr.cols);
+        Some((vr.doc_line, vr.doc_col0 + letter))
     }
 
     /// A modified press on a link in the FOCUS reader — the Alt+R reader, and
@@ -34760,14 +34759,14 @@ impl Render for Workspace {
             let stamped = "2026-06-22T07:20:00+00:00";
             let day = |d: &str, t: u64| usage::Day {
                 date: d.into(),
-                tokens: t,
+                tokens: Some(t),
             };
             let model = |m: &str, i: u64, o: u64, cr: u64, cw: u64| usage::ModelUse {
                 model: m.into(),
-                input: i,
-                output: o,
-                cache_read: cr,
-                cache_create: cw,
+                input: Some(i),
+                output: Some(o),
+                cache_read: Some(cr),
+                cache_create: Some(cw),
             };
             // Through the same door as every real set, so the capture shows
             // the marks a real one would.
@@ -34791,9 +34790,9 @@ impl Render for Workspace {
                             resets_at: String::new(),
                         },
                     ],
-                    today_prompts: 412,
-                    today_sessions: 9,
-                    today_tokens: 96_400_000,
+                    today_prompts: Some(412),
+                    today_sessions: Some(9),
+                    today_tokens: Some(96_400_000),
                     recent_days: vec![
                         day("2026-06-16", 41_200_000),
                         day("2026-06-17", 78_900_000),
@@ -34807,9 +34806,9 @@ impl Render for Workspace {
                         model("claude-opus-5", 9_100, 1_940_000, 402_100_000, 11_300_000),
                         model("claude-sonnet-5", 2_400, 310_000, 61_800_000, 2_100_000),
                     ],
-                    total_prompts: 3_180,
-                    total_sessions: 44,
-                    active_days: 21,
+                    total_prompts: Some(3_180),
+                    total_sessions: Some(44),
+                    active_days: Some(21),
                     ..Default::default()
                 },
                 usage::Record {
@@ -34821,18 +34820,18 @@ impl Render for Workspace {
                     has_prompt_stats: true,
                     status_text: "Codex limits unavailable".into(),
                     auth_help: "Sign in with `codex login` to read the plan's windows.".into(),
-                    today_prompts: 38,
-                    today_sessions: 2,
-                    today_tokens: 3_910_000,
+                    today_prompts: Some(38),
+                    today_sessions: Some(2),
+                    today_tokens: Some(3_910_000),
                     recent_days: vec![
                         day("2026-06-20", 1_100_000),
                         day("2026-06-21", 640_000),
                         day("2026-06-22", 3_910_000),
                     ],
                     models: vec![model("gpt-5.6-sol", 118_000, 21_400, 2_940_000, 0)],
-                    total_prompts: 96,
-                    total_sessions: 11,
-                    active_days: 6,
+                    total_prompts: Some(96),
+                    total_sessions: Some(11),
+                    active_days: Some(6),
                     ..Default::default()
                 },
                 usage::Record {
@@ -34849,7 +34848,7 @@ impl Render for Workspace {
                         currency: "USD".into(),
                         estimated: true,
                     }),
-                    today_tokens: 1_240_000,
+                    today_tokens: Some(1_240_000),
                     recent_days: vec![day("2026-06-21", 810_000), day("2026-06-22", 1_240_000)],
                     models: vec![model("kimi-k2-instruct", 640_000, 92_000, 0, 0)],
                     ..Default::default()
@@ -54847,6 +54846,9 @@ node = "Leaf"
         // a basename substring (3+ chars, no loc) ranks its candidate first
         assert_eq!(filter_logo_two_field(&cands, "acme", "").first(), Some(&0));
         assert_eq!(filter_logo_two_field(&cands, "icon", "").first(), Some(&2));
+        // A capital letter typed is the same letter.
+        assert_eq!(filter_logo_two_field(&cands, "ICON", "").first(), Some(&2));
+        assert!(filter_logo_two_field(&cands, "", "BRAND").contains(&2));
         // directory text is searched via the IN field, NOT the NAME field now
         assert!(filter_logo_two_field(&cands, "", "brand").contains(&2));
         assert!(!filter_logo_two_field(&cands, "brand", "").contains(&2));
@@ -55490,7 +55492,7 @@ fn spawn_seeded_window(rt: &session::PaneRuntime) {
             Ok(())
         });
     }
-    let _ = cmd.spawn();
+    let _ = session::spawn_and_reap(&mut cmd);
 }
 
 /// `terminal-delight probe <pid>` — the td-send forensics verb (see main()).
@@ -56314,6 +56316,12 @@ fn main() {
     if prints_and_exits(&launch) {
         quiet_on_a_closed_pipe();
     }
+    if !matches!(launch, Launch::Reply { .. }) {
+        if let Err(why) = ctl::own_fallback_dir() {
+            eprintln!("terminal-delight: {why}. Set XDG_RUNTIME_DIR to a folder of your own.");
+            std::process::exit(1);
+        }
+    }
     let (open_here, contract) = match launch {
         Launch::Verb(verb) => {
             let code = match verb {
@@ -56532,8 +56540,8 @@ fn main() {
     // window, which is usually a different one.
     surfacefeed::adopt_session(&key);
     // And the tag its bench signs with, minted beside the host's socket by
-    // whichever side asked first — see [`crate::hostproto::session_tag`].
-    surfacefeed::adopt_tag(crate::hostproto::session_tag(&key));
+    // whichever side asked first — see [`surfacefeed::session_tag`].
+    surfacefeed::adopt_tag(surfacefeed::session_tag(&key));
     // Bind the key either way: a scratch window still reads the workspace's
     // theme so it looks like the rest of the session — it just never writes.
     instance::bind(key.clone(), claim.lock);

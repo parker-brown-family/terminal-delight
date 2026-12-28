@@ -136,6 +136,121 @@ fn human_turn_chords_keep_shell_bytes_and_never_leak_from_agents(cx: &mut TestAp
 /// Both CLI carets must lead to the human's turns, skipping replies and the
 /// empty composer. The window's key dispatch is held in main.rs beside its
 /// other chord wiring tests.
+/// A double-width letter fills two cells and is one letter: to a search, to a
+/// copy and to the name of a file.
+#[gpui::test]
+fn double_width_letters_are_found_copied_and_opened_whole(cx: &mut TestAppContext) {
+    let scratch = Scratch::new("wide");
+    let file = scratch.join("日本.md");
+    std::fs::write(&file, "x").unwrap();
+    let shown = file.display().to_string();
+    let mut pane = Pane::running(
+        cx,
+        &format!(
+            "echo 'git commit -m \"日本語 ✅ done\"'; echo; echo '{shown}'; echo ready; exec cat"
+        ),
+    );
+    pane.wait_for("ready");
+
+    let hits = pane.read(|v| v.grep_grid("日本語 ✅ DONE", 200));
+    assert_eq!(hits.len(), 1, "an exact search finds the words as written");
+    assert_eq!(hits[0].text, "git commit -m \"日本語 ✅ done\"");
+    assert_eq!(hits[0].positions, (15..=24).collect::<Vec<_>>());
+    assert_eq!(hits[0].columns, (15, 28), "and says which cells they fill");
+
+    let at = pane.point_at("commit");
+    let copied = pane.read(|v| v.alt_hint_at(at, None)).expect("a copy chip");
+    assert_eq!(copied.text, "git commit -m \"日本語 ✅ done\"");
+
+    let at = pane.point_at(".md");
+    let link = pane.read(|v| v.link_under(at));
+    assert_eq!(link.as_deref(), Some(shown.as_str()));
+}
+
+/// The keys a full-screen program reads, as the bytes that reach it. A program
+/// that turns application cursor keys on knows only that form of a plain arrow:
+/// sent the other, `less` beeps and a curses program reads Escape, `[`, `A`.
+#[gpui::test]
+fn keys_reach_a_program_in_the_form_it_asked_for(cx: &mut TestAppContext) {
+    use std::io::{Read, Write};
+    let mut attached = Pane::attached(cx);
+    attached
+        .host
+        .set_read_timeout(Some(std::time::Duration::from_secs(2)))
+        .unwrap();
+    // The startup input guard is 150 ms of wall time.
+    std::thread::sleep(std::time::Duration::from_millis(160));
+    let mut wrong = Vec::new();
+    for app in [false, true] {
+        attached
+            .host
+            .write_all(if app { b"\x1b[?1h" } else { b"\x1b[?1l" })
+            .unwrap();
+        let view = attached.pane.view.clone();
+        let cx = &mut *attached.pane.cx;
+        assert!(crate::testsync::soon(|| {
+            cx.run_until_parked();
+            view.read_with(cx, |v, _| {
+                let mode = v.session.term.lock().mode();
+                mode.contains(crate::vt::TermMode::APP_CURSOR) == app
+            })
+        }));
+        let plain = |a: &'static [u8], b: &'static [u8]| if app { b } else { a };
+        for (key, control, shift, want) in [
+            ("up", false, false, plain(b"\x1b[A", b"\x1bOA")),
+            ("down", false, false, plain(b"\x1b[B", b"\x1bOB")),
+            ("right", false, false, plain(b"\x1b[C", b"\x1bOC")),
+            ("left", false, false, plain(b"\x1b[D", b"\x1bOD")),
+            // Held with a modifier, an arrow has one form in both modes.
+            ("right", true, false, b"\x1b[1;5C"),
+            ("tab", false, false, b"\t"),
+            ("tab", false, true, b"\x1b[Z"),
+            ("delete", false, false, b"\x1b[3~"),
+            ("delete", true, false, b"\x1b[3;5~"),
+            ("space", true, false, b"\0"),
+            ("[", true, false, b"\x1b"),
+            ("\\", true, false, b"\x1c"),
+            ("]", true, false, b"\x1d"),
+            ("^", true, false, b"\x1e"),
+            ("6", true, false, b"\x1e"),
+            ("/", true, false, b"\x1f"),
+        ] {
+            attached.pane.keystroke(gpui::Keystroke {
+                modifiers: gpui::Modifiers {
+                    control,
+                    shift,
+                    ..Default::default()
+                },
+                key: key.into(),
+                key_char: None,
+            });
+            // A letter behind each key marks where its bytes end, so a key that
+            // sends nothing is a wrong answer here and not a wait.
+            attached.pane.keystroke(gpui::Keystroke {
+                modifiers: Default::default(),
+                key: "z".into(),
+                key_char: Some("z".into()),
+            });
+            let mut got = Vec::new();
+            while got.last() != Some(&b'z') {
+                let mut one = [0];
+                attached.host.read_exact(&mut one).unwrap();
+                got.push(one[0]);
+            }
+            got.pop();
+            if got != want {
+                wrong.push(format!(
+                    "{key} (control {control}, shift {shift}, application cursor {app}): \
+                     {:?}, want {:?}",
+                    String::from_utf8_lossy(&got),
+                    String::from_utf8_lossy(want)
+                ));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
 #[gpui::test]
 fn human_prompt_navigation_walks_claude_and_codex_turns(cx: &mut TestAppContext) {
     for (mode, caret) in [
@@ -5855,6 +5970,31 @@ fn ctrl_c_in_an_agent_prompt_copies_the_words_and_still_clears(cx: &mut TestAppC
     pane.keys("ctrl-c");
     pane.wait_for(" 03");
     assert_eq!(pane.clipboard().as_deref(), Some("fix the login bug"));
+}
+
+/// An agent's own hint in its empty prompt is not something the person asked
+/// (issue 1673). The rows are written as Codex writes them: an earlier turn
+/// behind a bold and dim mark with plain words, then the empty prompt behind a
+/// bold mark with dim ones. Both readers are asked, the slow walk over the
+/// scrollback and the fast one over the screen, and neither takes the agent's
+/// line under the message for more of it.
+#[gpui::test]
+fn an_agents_own_hint_is_never_the_last_thing_the_person_asked(cx: &mut TestAppContext) {
+    let mut pane = Pane::running(
+        cx,
+        "stty raw -echo; printf '\\033[1;2m› \\033[22mfix the login bug\\r\\n\\r\\n• Ran cargo test\\r\\n\\r\\n\\033[1m›\\033[22m \\033[2mAsk Codex to do anything\\033[22m\\r\\n\\r\\n  ? for shortcuts'; exec cat",
+    );
+    pane.wait_for("for shortcuts");
+    pane.settle();
+    pane.running_as(crate::pane::PaneMode::Codex);
+    let asked = vec!["fix the login bug".to_string()];
+    pane.view.update(pane.cx, |v, _| {
+        assert_eq!(v.last_human_message(3), asked);
+        v.latch_asked(true);
+        assert_eq!(v.asked_latched(), asked, "the slow walk");
+        v.latch_asked(false);
+        assert_eq!(v.asked_latched(), asked, "the fast one");
+    });
 }
 
 /// An empty prompt saves nothing. Both agents draw a dim placeholder there —

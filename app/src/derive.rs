@@ -345,7 +345,18 @@ fn answered_with(block: &Value, options: &[Choice_]) -> Answered {
 fn quoted_answer(text: &str) -> Option<String> {
     let at = text.find("\"=\"")?;
     let rest = &text[at + 3..];
-    let end = rest.find('"')?;
+    // What they typed may hold quotes of its own, so the answer ends at the
+    // first quote with the harness's own words after it, or with nothing.
+    let closes = |i: &usize| {
+        let after = &rest[i + 1..];
+        after.trim().is_empty()
+            || [".", ", \"", " user notes:", " selected "]
+                .iter()
+                .any(|next| after.starts_with(next))
+    };
+    let mut quotes = rest.match_indices('"').map(|(i, _)| i);
+    let first = quotes.clone().next()?;
+    let end = quotes.find(closes).unwrap_or(first);
     Some(rest[..end].to_string())
 }
 
@@ -886,6 +897,17 @@ mod tests {
             .collect();
         let quoted =
             |a: &str| json!({ "content": format!("The user answered: \"Remove it?\"=\"{a}\".") });
+        // Words with quotes of their own are kept whole.
+        for said in [
+            r#"call it "legacy" instead"#,
+            r#""none of these""#,
+            r#"the "old" one, not the "new" one"#,
+        ] {
+            assert_eq!(
+                answered_with(&quoted(said), &options),
+                Answered::Typed(said.to_string())
+            );
+        }
         assert_eq!(
             answered_with(&quoted("Yes, delete it"), &options),
             Answered::Chose(1)

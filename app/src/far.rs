@@ -685,22 +685,23 @@ fn write_private(path: &Path, bytes: &[u8]) -> Result<(), String> {
 /// a far session that would not open, from a launch nobody is watching a
 /// terminal for. Best effort; a desktop with no notifier loses nothing else.
 pub fn tell_desktop(title: &str, body: &str) {
-    let _ = Command::new("notify-send")
-        .args([
-            "-a",
-            "Terminal Delight",
-            "-i",
-            "utilities-terminal",
-            "-t",
-            "12000",
-            "--",
-        ])
-        .arg(title)
-        .arg(body)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn();
+    let _ = crate::session::spawn_and_reap(
+        Command::new("notify-send")
+            .args([
+                "-a",
+                "Terminal Delight",
+                "-i",
+                "utilities-terminal",
+                "-t",
+                "12000",
+                "--",
+            ])
+            .arg(title)
+            .arg(body)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null()),
+    );
 }
 
 // ---- the forward ----

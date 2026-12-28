@@ -10,7 +10,6 @@
 //! read back from it by [`numbers_for`], which also counts the file an older
 //! build kept under the record's earlier directory name.
 
-use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -96,13 +95,8 @@ pub fn append(path: &Path, entry: &Entry) -> std::io::Result<()> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
-    let mut line = serde_json::to_string(entry).map_err(std::io::Error::other)?;
-    line.push('\n');
-    let mut f = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(path)?;
-    f.write_all(line.as_bytes())
+    let line = serde_json::to_string(entry).map_err(std::io::Error::other)?;
+    crate::benchstore::append_line(path, &line)
 }
 
 /// The two numbers Gate 1 promised, read back from a record.
@@ -140,8 +134,9 @@ fn numbers(path: &Path) -> std::io::Result<Numbers> {
 fn numbers_in(paths: &[PathBuf]) -> std::io::Result<Numbers> {
     let mut text = String::new();
     for path in paths {
-        match std::fs::read_to_string(path) {
-            Ok(t) => text.push_str(&t),
+        // Bytes, so one that is not text costs its own line and no more.
+        match std::fs::read(path) {
+            Ok(t) => text.push_str(&String::from_utf8_lossy(&t)),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => return Err(e),
         }
@@ -177,6 +172,7 @@ fn numbers_in(paths: &[PathBuf]) -> std::io::Result<Numbers> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::Write as _;
 
     fn entry(stage: &str, via: &str, question: &str) -> Entry {
         Entry {
@@ -257,6 +253,26 @@ mod tests {
             append(&path, &entry(stage, "bypass", "q")).unwrap();
         }
         assert_eq!(std::fs::read_to_string(&path).unwrap().lines().count(), 4);
+    }
+
+    /// A writer that died in the middle of a line costs that line, not the
+    /// next one, and a byte that is not text costs its own line, not the count.
+    #[test]
+    fn a_torn_line_and_a_bad_byte_cost_only_themselves() {
+        let path = scratch("torn");
+        append(&path, &entry("cheap", "line", "a")).unwrap();
+        let tear = |bytes: &[u8]| {
+            let mut f = std::fs::OpenOptions::new()
+                .append(true)
+                .open(&path)
+                .unwrap();
+            f.write_all(bytes).unwrap();
+        };
+        tear(b"{\"id\":2,\"at_ms\":1,\"via\":\"li");
+        append(&path, &entry("cheap", "line", "b")).unwrap();
+        tear(b"\xff\xfe\n");
+        append(&path, &entry("cheap", "line", "c")).unwrap();
+        assert_eq!(numbers(&path).unwrap().cheap_answers, 3);
     }
 
     #[test]

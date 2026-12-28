@@ -383,6 +383,7 @@ pub fn read(store: &Path) -> Result<NoteMap, String> {
 /// write in this module, and it never touches the document.
 pub fn write(store: &Path, doc: &Path, notes: &NoteMap) -> Result<(), Words> {
     use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
     // Only the bar says these, after a note was written and not kept, and
     // the report carries them in English.
     let dir = store
@@ -406,6 +407,7 @@ pub fn write(store: &Path, doc: &Path, notes: &NoteMap) -> Result<(), Words> {
         let mut f = std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
+            .mode(0o600)
             .open(&tmp)?;
         f.write_all(out.as_bytes())?;
         f.sync_all()?;

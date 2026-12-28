@@ -18,7 +18,7 @@
 //!   shells, session grants, a self-paced loop — so it refuses wherever one of
 //!   those might exist. A self-paced loop says `idle` while it waits for its
 //!   own wakeup, so a Claude with a `ScheduleWakeup` still to come does not
-//!   rest at all ([`wakeup_pending`]): freezing it would stop its timer. A Codex sleeps only when it runs its own server: one
+//!   rest at all ([`wakeup_pending`], [`ScheduledJobs`]): freezing it would stop its timer. A Codex sleeps only when it runs its own server: one
 //!   attached to a shared Codex service would free almost nothing.
 //!
 //! This module is the part with no I/O: the thresholds, the reasons to refuse,
@@ -189,6 +189,96 @@ pub fn wakeup_pending(tail: &str, now_ms: u64) -> bool {
     last.is_some_and(|(_, due)| now_ms < due + grace)
 }
 
+/// How long a repeating job lives when its record does not say: the longest
+/// Claude Code gives one.
+const JOB_LIFE_MS: u64 = 30 * 24 * 3600 * 1000;
+
+/// How long past its life a repeating job may still have its last run to come.
+/// Claude Code runs an expired job once more, at its next time, and then drops
+/// it; that run is read off the conversation, so this only bounds a job whose
+/// last run was never written down.
+const JOB_LAST_RUN_MS: u64 = 7 * 24 * 3600 * 1000;
+
+/// A job a Claude scheduled in its own session (`CronCreate`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ScheduledJob {
+    id: String,
+    repeats: bool,
+    /// When it is next due, as told at its creation, in Unix milliseconds.
+    due_ms: Option<u64>,
+    /// When a repeating job's life is up.
+    ends_ms: Option<u64>,
+}
+
+/// The jobs a Claude scheduled in its session that have still to run, read
+/// forward through its conversation a line at a time (issue 1670).
+///
+/// Unlike a `ScheduleWakeup`, a job outlives the turn that made it: on this
+/// machine the last `CronCreate` of a live conversation sat as far as 19 MB
+/// from the end of the file, so the end alone cannot answer.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ScheduledJobs(Vec<ScheduledJob>);
+
+impl ScheduledJobs {
+    /// Take in one line of the conversation. A job begins at the result of the
+    /// call that made it, the only place its id is written. It ends at the
+    /// result of the call that cancels it, which names the id and nothing
+    /// else, or at its own run: a one-time job's only one, or a repeating
+    /// job's first after its life is up.
+    pub fn read_line(&mut self, line: &str) {
+        if !line.contains("\"nextFireAt\"") && !self.0.iter().any(|j| line.contains(&j.id)) {
+            return;
+        }
+        let Ok(v) = serde_json::from_str::<serde_json::Value>(line) else {
+            return;
+        };
+        let at = v
+            .get("timestamp")
+            .and_then(|t| t.as_str())
+            .and_then(crate::flyout::rfc3339_ms)
+            .and_then(|ms| u64::try_from(ms).ok());
+        if let Some(ran) = v.get("scheduledTaskId").and_then(|i| i.as_str()) {
+            self.0
+                .retain(|j| j.id != ran || j.repeats && !(j.ends_ms.is_some() && at >= j.ends_ms));
+            return;
+        }
+        let Some(result) = v.get("toolUseResult").and_then(|r| r.as_object()) else {
+            return;
+        };
+        let Some(id) = result.get("id").and_then(|i| i.as_str()) else {
+            return;
+        };
+        if let Some(due) = result.get("nextFireAt") {
+            let ms = |v: &serde_json::Value| v.as_f64().map(|ms| ms.max(0.) as u64);
+            let life = result.get("maxAgeMs").and_then(ms).unwrap_or(JOB_LIFE_MS);
+            self.0.retain(|j| j.id != id);
+            self.0.push(ScheduledJob {
+                id: id.to_owned(),
+                repeats: result.get("recurring").and_then(|r| r.as_bool()) != Some(false),
+                due_ms: ms(due),
+                ends_ms: at.map(|at| at + life),
+            });
+        } else if result.len() == 1 {
+            self.0.retain(|j| j.id != id);
+        }
+    }
+
+    /// Whether any of them has still to run at `now_ms`. A one-time job whose
+    /// time passed with no run on record was missed, and Claude Code does not
+    /// make it up. A time that cannot be read is not a time gone by.
+    pub fn pending(&self, now_ms: u64) -> bool {
+        let grace = WAKEUP_GRACE.as_millis() as u64;
+        self.0.iter().any(|j| {
+            let last = if j.repeats {
+                j.ends_ms.map(|ms| ms + JOB_LAST_RUN_MS)
+            } else {
+                j.due_ms.map(|ms| ms + grace)
+            };
+            last.is_none_or(|last| now_ms < last)
+        })
+    }
+}
+
 /// A process in a pane's group that is not the agent, one of its helpers, or
 /// the pane's shell — the thing rest would freeze along with the agent.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -343,8 +433,9 @@ pub struct Look {
     pub since_output: Option<Duration>,
     /// Claude: how long it has reported itself idle (see [`SelfReport::idle_for`]).
     pub said_idle_for: Option<Duration>,
-    /// Claude: whether a wakeup it scheduled for itself is still to come (see
-    /// [`wakeup_pending`]); `None` when its conversation could not be read.
+    /// Claude: whether a turn it scheduled for itself is still to come, by a
+    /// wakeup ([`wakeup_pending`]) or a job ([`ScheduledJobs`]); `None` when
+    /// its conversation could not be read.
     pub wakeup_pending: Option<bool>,
     /// Whether the screen shows the agent at its prompt: `Some(false)` when it
     /// shows it working, asking or failing; `None` when the screen could not be
@@ -665,6 +756,8 @@ pub struct PaneRest {
     pub rest_from: Option<u64>,
     /// The previous CPU reading, for a share over the window.
     pub cpu_prev: Option<(std::time::Instant, u64)>,
+    /// How far its conversation has been read for scheduled jobs.
+    pub jobs_read: Option<crate::agentrest_io::JobsRead>,
 }
 
 impl PaneRest {
@@ -685,6 +778,7 @@ impl PaneRest {
             usage: Default::default(),
             rest_from: None,
             cpu_prev: None,
+            jobs_read: None,
         }
     }
 
@@ -1620,6 +1714,70 @@ mod tests {
         // A delay it cannot read is taken as the longest the runtime allows.
         let unread = wakeup_lines(at, r#"{"reason":"?"}"#, false);
         assert!(wakeup_pending(&unread, call + 3_599_000));
+    }
+
+    /// The lines Claude Code writes for a scheduled job, cut down to what is
+    /// read: the result that makes one, a run of it, and its cancelling.
+    fn job_made(at: &str, id: &str, repeats: bool, due_ms: u64) -> String {
+        let life = if repeats {
+            ",\"maxAgeMs\":2592000000"
+        } else {
+            ""
+        };
+        format!(
+            "{{\"type\":\"user\",\"timestamp\":\"{at}\",\"toolUseResult\":{{\"id\":\"{id}\",\
+             \"humanSchedule\":\"17 */2 * * *\",\"recurring\":{repeats},\"durable\":false,\
+             \"nextFireAt\":{due_ms}{life}}}}}"
+        )
+    }
+    fn job_ran(at: &str, id: &str) -> String {
+        format!("{{\"type\":\"user\",\"timestamp\":\"{at}\",\"scheduledTaskId\":\"{id}\"}}")
+    }
+
+    /// Issue 1670: a Claude with a job of its own still to run says `idle`
+    /// between runs, and freezing it stops the job.
+    #[test]
+    fn a_scheduled_job_is_pending_until_it_is_cancelled_expires_or_has_run_its_one_time() {
+        const HOUR: u64 = 3_600_000;
+        const DAY: u64 = 24 * HOUR;
+        let at = "2026-12-04T18:11:06Z";
+        let made = crate::flyout::rfc3339_ms(at).unwrap() as u64;
+        let read = |lines: &[String]| {
+            let mut jobs = ScheduledJobs::default();
+            lines.iter().for_each(|l| jobs.read_line(l));
+            jobs
+        };
+        assert!(!read(&[]).pending(made), "no job, nothing pending");
+
+        // A repeating job: through its runs, to the end of its life.
+        let every = job_made(at, "ddebd4ee", true, made + HOUR);
+        let ran = job_ran("2026-12-05T18:17:00Z", "ddebd4ee");
+        let jobs = read(&[every.clone(), ran]);
+        assert!(jobs.pending(made + 2 * DAY), "it ran, and will again");
+        assert!(jobs.pending(made + 30 * DAY + HOUR), "one last run to come");
+        assert!(!jobs.pending(made + 38 * DAY), "long expired");
+        let last = job_ran("2027-01-03T20:17:00Z", "ddebd4ee");
+        assert!(!read(&[every.clone(), last]).pending(made + 30 * DAY + 3 * HOUR));
+        let cancel = format!(
+            "{{\"type\":\"user\",\"timestamp\":\"{at}\",\"toolUseResult\":{{\"id\":\"ddebd4ee\"}}}}"
+        );
+        assert!(!read(&[every.clone(), cancel.clone()]).pending(made + HOUR));
+
+        // A one-time job: until it runs, or its time passes without a run.
+        let once = job_made(at, "46bace2e", false, made + HOUR);
+        assert!(read(std::slice::from_ref(&once)).pending(made + HOUR - 1_000));
+        assert!(!read(std::slice::from_ref(&once)).pending(made + HOUR + 121_000));
+        let early = job_ran("2026-12-04T19:10:00Z", "46bace2e");
+        assert!(!read(&[once.clone(), early]).pending(made + HOUR - 1_000));
+
+        // Each job answers to its own id, and a line that only mentions one is
+        // not its end.
+        assert!(read(&[once, every.clone(), cancel]).pending(made));
+        let said = "{\"type\":\"user\",\"message\":{\"content\":\"cancel ddebd4ee\"}}".to_string();
+        assert!(read(&[every, said]).pending(made));
+        // A time nobody can read is not a time gone by.
+        let unread = job_made(at, "0badc0de", false, 0).replace(":0}", ":\"soon\"}");
+        assert!(read(&[unread]).pending(made + 300 * DAY));
     }
 
     /// What a Claude said at the look must still be what it says once frozen,

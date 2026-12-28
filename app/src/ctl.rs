@@ -396,6 +396,18 @@ impl TabOp {
     }
 }
 
+/// Every key a tab op can carry: [`TabOp`]'s own and [`TabAction`]'s.
+const TAB_OP_KEYS: [&str; 8] = [
+    "op",
+    "tab",
+    "pane",
+    "name",
+    "group",
+    "color",
+    "text_color",
+    "collapsed",
+];
+
 /// The `tabs` payload: a bare array of ops, or `{"ops":[…]}`. Both shapes exist
 /// because a one-op call reads better as an array of one than as a wrapper.
 #[derive(serde::Deserialize)]
@@ -414,6 +426,20 @@ fn parse_tabs(json: &str) -> Result<Vec<TabOp>, String> {
         Ok(TabsPayload::Bare(v)) | Ok(TabsPayload::Wrapped { ops: v }) => v,
         Err(e) => return Err(format!("tabs payload is not a valid op list: {e}")),
     };
+    // A key no op has is a slip of the keyboard, and a dangerous one: a `name`
+    // op whose name is spelled `nmae` reads as one that clears the label.
+    let raw: serde_json::Value = serde_json::from_str(json).map_err(|e| e.to_string())?;
+    let raw = raw.get("ops").unwrap_or(&raw);
+    for (i, op) in raw.as_array().into_iter().flatten().enumerate() {
+        for key in op.as_object().into_iter().flat_map(|o| o.keys()) {
+            if !TAB_OP_KEYS.contains(&key.as_str()) {
+                return Err(format!(
+                    "tabs: op {i}: no such key {key:?} (an op has {})",
+                    TAB_OP_KEYS.join(", ")
+                ));
+            }
+        }
+    }
     if ops.is_empty() {
         return Err("tabs: empty op list".into());
     }
@@ -597,6 +623,43 @@ fn ctl_dir_under(runtime: Option<std::ffi::OsString>) -> PathBuf {
             }))
         })
         .join("terminal-delight")
+}
+
+/// Make the folder every socket goes under when `XDG_RUNTIME_DIR` is not set,
+/// or say why the one there cannot be used.
+///
+/// Its name under `/tmp` is easily guessed, so another user of the machine
+/// could make it first, and with it the sockets a window sends what a person
+/// types to. The runtime directory the desktop gives needs no such check.
+pub(crate) fn own_fallback_dir() -> Result<(), String> {
+    match std::env::var_os("XDG_RUNTIME_DIR") {
+        Some(dir) if !dir.is_empty() => Ok(()),
+        _ => own_dir(
+            Path::new(&format!("/tmp/terminal-delight-{}", unsafe {
+                libc::getuid()
+            })),
+            unsafe { libc::getuid() },
+        ),
+    }
+}
+
+/// `dir` is a folder of `uid`'s own that nobody else can write in, made if it
+/// is not there.
+fn own_dir(dir: &Path, uid: u32) -> Result<(), String> {
+    use std::os::unix::fs::{DirBuilderExt, MetadataExt};
+    let refused = |why: &str| Err(format!("{} cannot be used: {why}", dir.display()));
+    match std::fs::DirBuilder::new().mode(0o700).create(dir) {
+        Ok(()) => return Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+        Err(e) => return refused(&e.to_string()),
+    }
+    match std::fs::symlink_metadata(dir) {
+        Ok(m) if !m.is_dir() => refused("it is not a folder"),
+        Ok(m) if m.uid() != uid => refused("it belongs to another user"),
+        Ok(m) if m.mode() & 0o022 != 0 => refused("other users can write in it"),
+        Ok(_) => Ok(()),
+        Err(e) => refused(&e.to_string()),
+    }
 }
 
 /// This process's socket path. Keyed by pid so `ctl --pid N` needs no lookup
@@ -1449,7 +1512,11 @@ pub fn start(cx: &mut Context<Workspace>) {
         let skin_mirror = Arc::clone(&skin_mirror);
         let _ = thread::Builder::new().name("td-ctl".into()).spawn(move || {
             for conn in listener.incoming() {
-                let Ok(stream) = conn else { continue };
+                let Ok(stream) = conn else {
+                    // Out of file descriptors, the next try fails at once too.
+                    thread::sleep(ACCEPT_PAUSE);
+                    continue;
+                };
                 handle_conn(
                     stream,
                     &mirror,
@@ -1798,6 +1865,9 @@ fn parse_cli(args: &[String]) -> Result<(String, Scope), String> {
     parse_line(&line)?;
     Ok((line, scope))
 }
+
+/// How long an accept loop waits after a connection it could not take.
+pub(crate) const ACCEPT_PAUSE: Duration = Duration::from_millis(50);
 
 /// Sockets currently present, as (pid, path).
 fn discover() -> Vec<(u32, PathBuf)> {
@@ -2764,19 +2834,26 @@ fn relay_target(args: &[String]) -> Result<u32, String> {
             return Ok(pid);
         }
     }
-    match discover().as_slice() {
+    sole_window(&live_windows())
+}
+
+/// The one window to talk to when nothing else named it. Only windows that
+/// answer are counted: a socket left behind by one that crashed is a file, and
+/// counting it made a single running window look like a choice between two.
+fn sole_window(live: &[(String, u32)]) -> Result<u32, String> {
+    match live {
         [] => Err(format!(
             "no terminal-delight control sockets in {:?} — is one running, and \
              new enough to have a control socket?",
             ctl_dir()
         )),
-        [(pid, _)] => Ok(*pid),
+        [(_, pid)] => Ok(*pid),
         many => Err(format!(
             "not launched from inside a terminal-delight window, and {} are \
              running — name one with --pid <N> (pids: {})",
             many.len(),
             many.iter()
-                .map(|(p, _)| p.to_string())
+                .map(|(_, p)| p.to_string())
                 .collect::<Vec<_>>()
                 .join(", ")
         )),
@@ -4615,6 +4692,77 @@ mod tests {
         assert_eq!(relay_target(&["--pid".into(), "4242".into()]), Ok(4242));
         assert!(relay_target(&["--pid".into()]).is_err());
         assert!(relay_target(&["--wat".into()]).is_err());
+    }
+
+    /// The folder under `/tmp` is used only when nobody else could have put
+    /// anything in it.
+    #[test]
+    fn a_runtime_folder_somebody_else_could_fill_is_refused() {
+        use std::os::unix::fs::PermissionsExt;
+        let me = unsafe { libc::getuid() };
+        let root = tmp("own-dir");
+        let dir = root.join("mine");
+        let mode = |m: u32| {
+            std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(m)).unwrap();
+        };
+        assert_eq!(own_dir(&dir, me), Ok(()), "made");
+        let made = std::fs::metadata(&dir).unwrap().permissions().mode();
+        assert_eq!(made & 0o777, 0o700);
+        mode(0o755);
+        assert_eq!(own_dir(&dir, me), Ok(()), "others may look");
+        assert!(own_dir(&dir, me + 1).unwrap_err().contains("another user"));
+        for open in [0o775, 0o757] {
+            mode(open);
+            assert!(own_dir(&dir, me).unwrap_err().contains("write"));
+        }
+        mode(0o700);
+        let link = root.join("link");
+        std::os::unix::fs::symlink(&dir, &link).unwrap();
+        assert!(own_dir(&link, me).unwrap_err().contains("not a folder"));
+        assert_eq!(
+            ctl_dir_under(None).parent(),
+            Some(Path::new(&format!("/tmp/terminal-delight-{me}")))
+        );
+    }
+
+    /// A crashed window's socket file is not a second window.
+    #[test]
+    fn a_socket_nobody_answers_is_not_a_window_to_choose_between() {
+        let dir = tmp("sole");
+        drop(UnixListener::bind(dir.join("ctl-7.sock")).unwrap());
+        let listener = UnixListener::bind(dir.join("ctl-42.sock")).unwrap();
+        let window = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut line = String::new();
+            BufReader::new(&stream).read_line(&mut line).unwrap();
+            writeln!(stream, "ok s 42").unwrap();
+        });
+        assert_eq!(discover_in(&dir).len(), 2, "two files");
+        assert_eq!(sole_window(&live_windows_in(&dir)), Ok(42));
+        window.join().unwrap();
+        assert!(sole_window(&[]).is_err());
+        let two = [("a".to_string(), 1), ("b".to_string(), 2)];
+        assert!(sole_window(&two).unwrap_err().contains("pids: 1, 2"));
+    }
+
+    /// `nmae` is not a request to clear the label.
+    #[test]
+    fn a_tab_op_with_a_misspelled_key_is_refused_by_name() {
+        for line in [
+            r#"tabs [{"op":"name","tab":3,"nmae":"X"}]"#,
+            r#"tabs {"ops":[{"op":"ungroup","tab":1},{"op":"name","tab":3,"nmae":"X"}]}"#,
+            r##"tabs [{"op":"color","tab":3,"colour":"#ff0000"}]"##,
+        ] {
+            let err = parse_line(line).expect_err(line);
+            assert!(err.contains("nmae") || err.contains("colour"), "{err}");
+        }
+        let clear = r#"tabs [{"op":"name","tab":3,"name":null}]"#;
+        assert!(
+            parse_line(clear).is_ok(),
+            "clearing is said, not slipped into"
+        );
+        let all = r##"tabs [{"op":"group","pane":9,"group":"G","color":"#ff0000","text_color":"#000000"},{"op":"collapse","group":"G","collapsed":true}]"##;
+        assert!(parse_line(all).is_ok());
     }
 
     #[test]

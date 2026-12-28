@@ -384,12 +384,44 @@ fn frame_ask(since: Duration, pending: bool) -> FrameAsk {
 
 /// A live-screen copy, keyed by the content generation, rows and columns it
 /// was read at. See `TerminalView::live_rows`.
-type LiveRowsMemo = ((u64, usize, usize), std::rc::Rc<Vec<String>>);
+type LiveRowsMemo = ((u64, usize, usize), std::rc::Rc<LiveRows>);
+
+/// The live screen's rows as text, and which of them are an agent's empty
+/// prompt with the agent's own hint in it ([`is_prompt_hint`]). Text alone
+/// cannot tell a hint from words a person sent.
+struct LiveRows {
+    rows: Vec<String>,
+    hints: Vec<usize>,
+}
+
+impl std::ops::Deref for LiveRows {
+    type Target = Vec<String>;
+    fn deref(&self) -> &Vec<String> {
+        &self.rows
+    }
+}
+
+/// Whether a screen row is an agent's empty prompt showing its hint: a prompt
+/// mark, then words that are every one of them dim. Codex writes `› ESC[2mAsk
+/// Codex to do anything`, Claude Code `❯ ESC[2mTry "fix typecheck errors"`.
+///
+/// The words decide it, never the mark: Codex draws the mark of an earlier
+/// turn dim as well, and that turn's words plain.
+fn is_prompt_hint<'a>(cells: impl IntoIterator<Item = &'a crate::vt::Cell>) -> bool {
+    let mut inked = cells
+        .into_iter()
+        .filter(|c| !matches!(c.c, ' ' | '\0' | '\u{a0}'));
+    if !matches!(inked.next().map(|c| c.c), Some('❯' | '›' | '»' | '▌' | '>')) {
+        return false;
+    }
+    let mut words = inked.peekable();
+    words.peek().is_some() && words.all(|c| c.flags.contains(Flags::DIM))
+}
 
 /// A status-line parse and the live-screen copy it was read from. The copy is
 /// its key: [`TerminalView::live_rows`] hands out the same one until the
 /// screen changes. See `TerminalView::agent_status`.
-type StatusMemo = (std::rc::Rc<Vec<String>>, crate::hud::AgentStatus);
+type StatusMemo = (std::rc::Rc<LiveRows>, crate::hud::AgentStatus);
 
 /// The blur an inactive pane's terminal takes at 100% INACTIVE TERMINALS blur,
 /// in logical px: a touch softer than the 7px backdrop behind a popup.
@@ -791,7 +823,7 @@ fn click_mods(m: gpui::Modifiers) -> crate::docopen::Mods {
 /// Peel wrapping brackets/quotes and trailing sentence punctuation off a token
 /// so `(https://x.com),` clicks as `https://x.com`.
 fn trim_link_delims(s: &str) -> String {
-    let mut s = s.trim().to_string();
+    let mut s: String = s.trim().chars().filter(|c| *c != FILLER).collect();
     loop {
         let before = s.clone();
         // a fully-wrapping pair: ( … ), " … ", etc.
@@ -934,6 +966,34 @@ fn continuation_start(rows: &[Vec<char>], wraps: &[bool], r: usize) -> Option<us
             .then_some(0);
     }
     next.iter().position(|c| !c.is_whitespace())
+}
+
+/// The second cell of a double-width letter, in a row read cell by cell. It
+/// keeps every column where it stands on the glass and is no part of the text:
+/// read as a space it would split the name `日本.md` in three.
+const FILLER: char = '\0';
+
+/// The blank a hidden cell is drawn as, as wide as the letter it hides.
+fn blank_for(cell: &crate::vt::Cell) -> &'static str {
+    if cell.flags.contains(Flags::WIDE_CHAR) {
+        "  "
+    } else {
+        " "
+    }
+}
+
+/// What stands in one cell of a row read cell by cell.
+fn cell_letter(cell: &crate::vt::Cell) -> char {
+    if cell
+        .flags
+        .intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER)
+    {
+        FILLER
+    } else if cell.c == '\0' {
+        ' '
+    } else {
+        cell.c
+    }
 }
 
 /// The whitespace-free run of `row` that holds column `col`, as `start..end`.
@@ -1436,13 +1496,13 @@ fn reflow_rows(rows: &[&str], soft: &[bool], cols: usize) -> Vec<LogicalLine> {
         return one_per_row(rows);
     }
     let mut out: Vec<LogicalLine> = Vec::new();
-    // The logical line under construction: its text, the char-width of the last
-    // raw row appended (the row the wrap test is applied against), that row's
+    // The logical line under construction: its text, the columns the last raw row
+    // filled (the row the wrap test is applied against), that row's
     // margin, and the span of input rows it has consumed so far.
     let mut cur: Option<(String, usize, usize, usize, usize)> = None;
     for (i, raw) in rows.iter().enumerate() {
         let raw = *raw;
-        let row_len = raw.chars().count();
+        let row_len = crate::doc::columns(raw);
         let indent = raw.len() - raw.trim_start_matches(' ').len();
         let continues = i > 0 && soft.get(i - 1).copied().unwrap_or(false);
         if continues {
@@ -1479,7 +1539,10 @@ fn reflow_rows(rows: &[&str], soft: &[bool], cols: usize) -> Vec<LogicalLine> {
                 } else {
                     0
                 };
-                let joined = wrap_join(&acc[m..], prev_len - m, &raw[m..], cols.saturating_sub(m));
+                // The row above can be shorter than the indent its line began
+                // with, where the terminal's own wrap left a few letters over.
+                let filled = prev_len.saturating_sub(m);
+                let joined = wrap_join(&acc[m..], filled, &raw[m..], cols.saturating_sub(m));
                 let raw = &raw[m..];
                 match joined {
                     WrapJoin::Glue => {
@@ -1672,7 +1735,7 @@ fn spawn_detached(program: &str, args: &[&str]) {
             Ok(())
         });
     }
-    let _ = cmd.spawn();
+    let _ = crate::session::spawn_and_reap(&mut cmd);
 }
 
 thread_local! {
@@ -1769,7 +1832,7 @@ fn reveal_target_on(target: &str, host: Option<&str>) -> Option<String> {
     let here = authority.is_empty()
         || authority.eq_ignore_ascii_case("localhost")
         || host.is_some_and(|h| authority.eq_ignore_ascii_case(h));
-    here.then(|| percent_decode(path))
+    here.then(|| crate::docview::percent_decode(path))
 }
 
 /// The name this machine goes by, read once: the kernel's, which is what
@@ -1785,26 +1848,6 @@ fn this_host() -> Option<&'static str> {
             .filter(|h| !h.is_empty())
     })
     .as_deref()
-}
-
-/// Decode `%XX` escapes in a URI path. Leaves a malformed escape as written —
-/// a literal `%` in a filename is likelier than a truncated escape.
-fn percent_decode(s: &str) -> String {
-    let b = s.as_bytes();
-    let mut out: Vec<u8> = Vec::with_capacity(b.len());
-    let mut i = 0;
-    while i < b.len() {
-        if b[i] == b'%' && i + 2 < b.len() {
-            if let Ok(v) = u8::from_str_radix(&s[i + 1..i + 3], 16) {
-                out.push(v);
-                i += 3;
-                continue;
-            }
-        }
-        out.push(b[i]);
-        i += 1;
-    }
-    String::from_utf8_lossy(&out).into_owned()
 }
 
 /// Encode an absolute path as a `file://` URI. Everything outside the URI
@@ -4113,10 +4156,14 @@ fn grid_row(cells: &[crate::vt::Cell], th: &Theme) -> GridRow {
         {
             continue;
         }
-        let ch = if cell.c == '\0' { ' ' } else { cell.c };
         let color = ansi_to_hsla(cell.fg, th, th.text);
-        let len = ch.len_utf8();
-        text.push(ch);
+        let before = text.len();
+        if cell.flags.contains(Flags::HIDDEN) {
+            text.push_str(blank_for(cell));
+        } else {
+            push_cell(&mut text, cell);
+        }
+        let len = text.len() - before;
         // coalesce identical adjacent styles so a row is a handful of runs
         match runs.last_mut() {
             Some(prev) if prev.color == color => prev.len += len,
@@ -4302,18 +4349,70 @@ fn agent_draft(rows: &[String], cursor: usize, cols: usize) -> Option<String> {
 }
 
 /// One matched line inside a pane's grid: its absolute grid line index, the line
-/// text (built from column 0 so a char index is also its column), and the fuzzy
-/// score + matched char positions — for the snippet highlight and the jump-time
-/// selection of the hit span.
+/// as it reads, the fuzzy score, which letters of it matched (for the snippet's
+/// highlight) and the first and last column they cover (for the selection a jump
+/// makes). A double-width letter fills two columns, so the last two differ.
 pub struct GridHit {
     pub line: i32,
     pub text: String,
     pub score: i64,
     pub positions: Vec<usize>,
+    pub columns: (usize, usize),
 }
 
-/// A lightweight fzf-style fuzzy subsequence match. `needle` must already be
-/// lowercased; `hay` is compared case-insensitively (ASCII fold). Returns `None`
+/// Write what a cell reads as onto `text`: its letter with the marks drawn over
+/// it, a space for a blank, and nothing for the second cell of a wide letter.
+fn push_cell(text: &mut String, cell: &crate::vt::Cell) {
+    if cell
+        .flags
+        .intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER)
+    {
+        return;
+    }
+    text.push(if cell.c == '\0' { ' ' } else { cell.c });
+    text.extend(cell.zerowidth().unwrap_or(&[]));
+}
+
+/// Read a row as text into `text`, and into `starts` the column each of its
+/// letters begins at. A mark begins where its letter does.
+fn read_row<'a>(
+    cells: impl Iterator<Item = &'a crate::vt::Cell>,
+    text: &mut String,
+    starts: &mut Vec<usize>,
+) {
+    text.clear();
+    starts.clear();
+    for (column, cell) in cells.enumerate() {
+        let before = text.len();
+        push_cell(text, cell);
+        starts.extend(text[before..].chars().map(|_| column));
+    }
+}
+
+/// Whether two letters are the same one, capital or not.
+fn same_letter(a: char, b: char) -> bool {
+    if a.is_ascii() && b.is_ascii() {
+        a.eq_ignore_ascii_case(&b)
+    } else {
+        a == b || a.to_lowercase().eq(b.to_lowercase())
+    }
+}
+
+/// Where `needle` first stands in `hay` letter for letter, capitals aside, in
+/// the shape [`fuzzy_match`] answers in. The score is unused.
+fn exact_match(hay: &str, needle: &str) -> Option<(i64, Vec<usize>)> {
+    let needle: Vec<char> = needle.chars().collect();
+    if needle.is_empty() {
+        return None;
+    }
+    let hay: Vec<char> = hay.chars().collect();
+    let at = hay
+        .windows(needle.len())
+        .position(|w| w.iter().zip(&needle).all(|(a, b)| same_letter(*a, *b)))?;
+    Some((0, (at..at + needle.len()).collect()))
+}
+
+/// A lightweight fzf-style fuzzy subsequence match, capitals aside. Returns `None`
 /// unless every needle char appears in order; otherwise `(score, positions)` —
 /// higher score is better (contiguous runs + word-start hits weigh more) and
 /// `positions` are the char indices in `hay` that matched, for highlighting. An
@@ -4332,7 +4431,7 @@ pub(crate) fn fuzzy_match(hay: &str, needle: &str) -> Option<(i64, Vec<usize>)> 
         if ni >= needle.len() {
             break;
         }
-        if hc.to_ascii_lowercase() == needle[ni] {
+        if same_letter(hc, needle[ni]) {
             score += 8;
             // contiguity bonus: adjacent to the previously matched char
             if prev_match == Some(hi.wrapping_sub(1)) {
@@ -5846,11 +5945,11 @@ impl TerminalView {
                             view.needs_input_line = needs
                                 .then(|| wants_human_row(&recent).and_then(clip_evidence))
                                 .flatten();
-                            // The person's own turn, off the rows already
-                            // read. Free, and eight times a second, which is
-                            // what catches a message that a fast turn scrolls
-                            // out of sight before the slow latch comes round.
-                            view.latch_asked(Some(&recent));
+                            // The person's own turn, off the screen copy already
+                            // made. Eight times a second, which is what catches
+                            // a message that a fast turn scrolls out of sight
+                            // before the slow latch comes round.
+                            view.latch_asked(false);
                             // One grid walk per pane per tick, not per frame.
                             // Inside the scroll gate with the rest of the
                             // screen-reading: a parse taken mid-scroll reads a
@@ -6228,7 +6327,7 @@ impl TerminalView {
     /// on Parker's window found the copy itself (`Term::row_into`, `live_rows`)
     /// taking about 30% of the main thread, nearly all of it re-reading screens
     /// that had not changed since the last read.
-    fn live_rows(&self) -> std::rc::Rc<Vec<String>> {
+    fn live_rows(&self) -> std::rc::Rc<LiveRows> {
         let key = {
             let term = self.session.term.lock();
             (
@@ -6248,14 +6347,18 @@ impl TerminalView {
     }
 
     /// The copy [`Self::live_rows`] shares: every cell of the live screen.
-    fn read_live_rows(&self) -> Vec<String> {
+    fn read_live_rows(&self) -> LiveRows {
         let term = self.session.term.lock();
         let grid = &*term;
         let rows = grid.screen_lines();
         let cols = grid.columns();
         let mut out = Vec::with_capacity(rows);
+        let mut hints = Vec::new();
         for line in 0..rows as i32 {
             let row = grid.row(Line(line));
+            if is_prompt_hint((0..cols).map(|col| &row[Column(col)])) {
+                hints.push(out.len());
+            }
             let mut s = String::with_capacity(cols);
             for col in 0..cols {
                 let cell = &row[Column(col)];
@@ -6266,7 +6369,26 @@ impl TerminalView {
             }
             out.push(s);
         }
-        out
+        LiveRows { rows: out, hints }
+    }
+
+    /// What the person last asked, off the live screen alone. Blank rows are
+    /// kept, since one ends a message ([`crate::screenread::human_message`]),
+    /// and an empty prompt with a hint in it reads as a blank row.
+    fn asked_on_screen(&self, max_lines: usize) -> Vec<String> {
+        let live = self.live_rows();
+        let rows: Vec<&str> = live
+            .iter()
+            .enumerate()
+            .map(|(i, r)| {
+                if live.hints.contains(&i) {
+                    ""
+                } else {
+                    r.as_str()
+                }
+            })
+            .collect();
+        crate::screenread::human_message(&rows, max_lines)
     }
 
     /// The last `n` non-blank rows of the live bottom screen, top→bottom — the
@@ -6286,7 +6408,8 @@ impl TerminalView {
 
     /// The most recent USER prompt visible in this pane — its first line (marker
     /// stripped) plus any wrapped continuation, up to `max_lines`. Empty if none.
-    /// Skips the empty live-input box (a prompt marker with no text). Used by the
+    /// Skips the empty live-input box: a prompt marker with no text, or with the
+    /// agent's own dim hint in it ([`is_prompt_hint`]). Used by the
     /// agent-wall card so an IDLE agent shows what you last ASKED it instead of a
     /// blank input window.
     pub fn last_human_message(&self, max_lines: usize) -> Vec<String> {
@@ -6307,6 +6430,9 @@ impl TerminalView {
         // visible screen (the whole point: an idle agent's last ask).
         let read = |line: i32| -> String {
             let row = grid.row(Line(line));
+            if is_prompt_hint((0..cols).map(|col| &row[Column(col)])) {
+                return String::new();
+            }
             let mut s = String::with_capacity(cols);
             for col in 0..cols {
                 let cell = &row[Column(col)];
@@ -6318,8 +6444,8 @@ impl TerminalView {
             s.trim_end().to_string()
         };
         // The rule for which rows are a turn of theirs lives ONCE, in
-        // `screenread`, because the pane's fast clock reads the same thing out
-        // of the fourteen rows it already has in hand. Two walks would be two
+        // `screenread`, because the pane's fast clock reads the same thing off
+        // the screen alone ([`Self::asked_on_screen`]). Two walks would be two
         // answers to one question.
         let rows: Vec<String> = (-hist..screen).map(read).collect();
         crate::screenread::human_message(&rows, max_lines)
@@ -6336,14 +6462,15 @@ impl TerminalView {
     /// important"*.
     ///
     /// Kept by whoever watched it rather than re-derived by whoever needs it.
-    /// Called from two clocks with two windows — the tail at 120ms, the deep
-    /// walk at one hertz — and an EMPTY read never overwrites a full one: not
+    /// Called from two clocks with two windows — the screen at 120ms, the `deep`
+    /// walk of the scrollback at one hertz — and an EMPTY read never overwrites a full one: not
     /// finding a message is not the same as there not being one, and this is
     /// the field where that difference is the whole feature.
-    pub fn latch_asked(&mut self, rows: Option<&[String]>) {
-        let seen = match rows {
-            Some(rows) => crate::screenread::human_message(rows, crate::screenread::ASKED_LINES),
-            None => self.last_human_message(crate::screenread::ASKED_LINES),
+    pub fn latch_asked(&mut self, deep: bool) {
+        let seen = if deep {
+            self.last_human_message(crate::screenread::ASKED_LINES)
+        } else {
+            self.asked_on_screen(crate::screenread::ASKED_LINES)
         };
         // Once the harness has handed this pane the person's exact words, a
         // screen reading of the same turn is the lesser record and never
@@ -6593,7 +6720,7 @@ impl TerminalView {
     pub(crate) fn fixture_screen_text(&self) -> String {
         let (rows, _) = self.grid_snapshot();
         rows.iter()
-            .map(|r| r.iter().collect::<String>())
+            .map(|r| r.iter().collect::<String>().replace(FILLER, " "))
             .collect::<Vec<_>>()
             .join("\n")
     }
@@ -7289,19 +7416,12 @@ impl TerminalView {
                 continue;
             }
             let r = r as usize;
-            if indexed.cell.flags.contains(Flags::WIDE_CHAR_SPACER) {
-                continue;
-            }
             if indexed.cell.flags.contains(Flags::WRAPLINE) {
                 wraps[r] = true;
             }
             let c = indexed.point.column.0;
             if c < cols {
-                grid[r][c] = if indexed.cell.c == '\0' {
-                    ' '
-                } else {
-                    indexed.cell.c
-                };
+                grid[r][c] = cell_letter(&indexed.cell);
             }
         }
         (grid, wraps)
@@ -7316,19 +7436,26 @@ impl TerminalView {
     /// reached the last column, and a space there is part of the line. Its
     /// flag goes along, so the reflow joins it exactly instead of guessing.
     fn grid_logical_lines(&self) -> Vec<LogicalLine> {
-        let (grid, wraps) = self.grid_snapshot();
-        let rows: Vec<String> = grid
-            .iter()
-            .enumerate()
-            .map(|(i, r)| {
-                let row: String = r.iter().collect();
-                if wraps[i] && i + 1 < grid.len() {
-                    row
-                } else {
-                    row.trim_end().to_string()
+        let count = self.grid.rows;
+        let mut rows = vec![String::new(); count];
+        let mut wraps = vec![false; count];
+        {
+            let term = self.session.term.lock();
+            let content = term.renderable_content();
+            let display_offset = content.display_offset as i32;
+            for indexed in content.display_iter {
+                let row = usize::try_from(indexed.point.line.0 + display_offset);
+                if let Some(row) = row.ok().filter(|row| *row < count) {
+                    push_cell(&mut rows[row], &indexed.cell);
+                    wraps[row] |= indexed.cell.flags.contains(Flags::WRAPLINE);
                 }
-            })
-            .collect();
+            }
+        }
+        for (i, row) in rows.iter_mut().enumerate() {
+            if !wraps[i] || i + 1 == count {
+                row.truncate(row.trim_end().len());
+            }
+        }
         let borrowed: Vec<&str> = rows.iter().map(String::as_str).collect();
         reflow_rows(&borrowed, &wraps, self.grid.cols)
     }
@@ -9188,7 +9315,11 @@ impl TerminalView {
         if k.key == "enter" && !k.control && !k.shift && !k.alt && self.mode.is_agent() {
             self.draft_images.borrow_mut().clear();
         }
-        if let Some(bytes) = keystroke_bytes(ks) {
+        let app_cursor = {
+            let term = self.session.term.lock();
+            term.mode().contains(TermMode::APP_CURSOR)
+        };
+        if let Some(bytes) = keystroke_bytes(ks, app_cursor) {
             self.send(bytes, cx);
         }
         Handled::Declined
@@ -9534,97 +9665,55 @@ impl TerminalView {
         }
     }
 
-    /// Fuzzy-search this pane's grid (scrollback history + visible screen) for
-    /// `needle` (already lowercased). Scans at most the most-recent `cap` lines so
-    /// a deep buffer can't stall the per-keystroke search across many panes. Each
-    /// line is built from column 0 (so a matched char index is also its column);
-    /// blank lines are skipped. Returns the matches newest-last (grid order).
-    pub fn search_grid(&self, needle: &str, cap: usize) -> Vec<GridHit> {
-        if needle.is_empty() {
-            return Vec::new();
-        }
+    /// The most recent `cap` lines of this pane's grid (scrollback and screen) that
+    /// `find` picks out, oldest first; blank lines are skipped. The cap is what
+    /// keeps a search over many deep panes, run on every key, from stalling.
+    fn matching_lines(
+        &self,
+        cap: usize,
+        find: impl Fn(&str) -> Option<(i64, Vec<usize>)>,
+    ) -> Vec<GridHit> {
         let term = self.session.term.lock();
-        let grid = &*term;
-        let cols = grid.columns();
-        let bot = grid.bottommost_line().0;
-        let start = (bot - cap as i32 + 1).max(grid.topmost_line().0);
+        let bot = term.bottommost_line().0;
+        let start = (bot - cap as i32 + 1).max(term.topmost_line().0);
         let mut hits = Vec::new();
-        let mut buf = String::with_capacity(cols);
-        for l in start..=bot {
-            buf.clear();
-            let row = grid.row(Line(l));
-            for c in 0..cols {
-                let ch = row[Column(c)].c;
-                buf.push(if ch == '\0' { ' ' } else { ch });
-            }
-            let trimmed = buf.trim_end();
-            if trimmed.is_empty() {
+        let (mut text, mut starts) = (String::new(), Vec::new());
+        for line in start..=bot {
+            read_row(term.row(Line(line)).iter(), &mut text, &mut starts);
+            let read = text.trim_end();
+            if read.is_empty() {
                 continue;
             }
-            if let Some((score, positions)) = fuzzy_match(trimmed, needle) {
-                hits.push(GridHit {
-                    line: l,
-                    text: trimmed.to_string(),
-                    score,
-                    positions,
-                });
-            }
+            let Some((score, positions)) = find(read) else {
+                continue;
+            };
+            let (Some(&first), Some(&last)) = (positions.first(), positions.last()) else {
+                continue;
+            };
+            // Up to where the next letter begins, so a wide one is taken whole.
+            let next = starts[last..].iter().find(|s| **s > starts[last]);
+            let end = next.map_or(starts[last], |next| next - 1);
+            hits.push(GridHit {
+                line,
+                text: read.to_string(),
+                score,
+                columns: (starts[first], end),
+                positions,
+            });
         }
         hits
     }
 
-    /// Like [`search_grid`](Self::search_grid) but EXACT (case-insensitive
-    /// substring) — for the MCP `grep` tool, where an agent wants precise matches
-    /// rather than the interactive fuzzy ranker. One hit per matching line, with
-    /// the FIRST match's char range in `positions` (`score` unused). Bounded to
-    /// the most-recent `cap` lines so a grep across a busy wall stays cheap.
+    /// Fuzzy-search this pane's grid for `needle`: the find panel's search.
+    pub fn search_grid(&self, needle: &str, cap: usize) -> Vec<GridHit> {
+        self.matching_lines(cap, |line| fuzzy_match(line, needle))
+    }
+
+    /// Search this pane's grid for exactly `needle`, capitals aside: the MCP `grep`
+    /// tool, where an agent wants the words it asked for. One hit per line, at the
+    /// first place it stands.
     pub fn grep_grid(&self, needle: &str, cap: usize) -> Vec<GridHit> {
-        if needle.is_empty() {
-            return Vec::new();
-        }
-        let ndl: Vec<char> = needle.chars().collect();
-        let term = self.session.term.lock();
-        let grid = &*term;
-        let cols = grid.columns();
-        let bot = grid.bottommost_line().0;
-        let start = (bot - cap as i32 + 1).max(grid.topmost_line().0);
-        let mut hits = Vec::new();
-        let mut buf = String::with_capacity(cols);
-        for l in start..=bot {
-            buf.clear();
-            let row = grid.row(Line(l));
-            for c in 0..cols {
-                let ch = row[Column(c)].c;
-                buf.push(if ch == '\0' { ' ' } else { ch });
-            }
-            let trimmed = buf.trim_end();
-            if trimmed.is_empty() {
-                continue;
-            }
-            let hay: Vec<char> = trimmed.chars().collect();
-            if ndl.len() > hay.len() {
-                continue;
-            }
-            let mut matched = None;
-            'outer: for i in 0..=(hay.len() - ndl.len()) {
-                for j in 0..ndl.len() {
-                    if !hay[i + j].eq_ignore_ascii_case(&ndl[j]) {
-                        continue 'outer;
-                    }
-                }
-                matched = Some(i);
-                break;
-            }
-            if let Some(i) = matched {
-                hits.push(GridHit {
-                    line: l,
-                    text: trimmed.to_string(),
-                    score: 0,
-                    positions: (i..i + ndl.len()).collect(),
-                });
-            }
-        }
-        hits
+        self.matching_lines(cap, |line| exact_match(line, needle))
     }
 
     /// Scroll this pane so grid line `line` sits at the top of the viewport, and
@@ -10024,8 +10113,9 @@ impl TerminalView {
     fn top_is_human(&self, coarse: bool) -> bool {
         let rows = self.live_rows();
         let depth = if coarse { (rows.len() / 2).max(1) } else { 2 };
-        rows.iter().take(depth).any(|r| {
+        rows.iter().enumerate().take(depth).any(|(i, r)| {
             is_human_input_line(r)
+                && !rows.hints.contains(&i)
                 && !r
                     .trim_start()
                     .trim_start_matches(|c| {
@@ -10104,22 +10194,15 @@ impl TerminalView {
             let range = term.selection_range()?;
             let content = term.renderable_content();
             let display_offset = content.display_offset;
-            let mut grid = vec![vec![' '; cols]; rows];
+            let mut grid = vec![vec![String::new(); cols]; rows];
             for indexed in content.display_iter {
                 let r = indexed.point.line.0 + display_offset as i32;
                 if r < 0 || r as usize >= rows {
                     continue;
                 }
-                if indexed.cell.flags.contains(Flags::WIDE_CHAR_SPACER) {
-                    continue;
-                }
                 let c = indexed.point.column.0;
                 if c < cols {
-                    grid[r as usize][c] = if indexed.cell.c == '\0' {
-                        ' '
-                    } else {
-                        indexed.cell.c
-                    };
+                    push_cell(&mut grid[r as usize][c], &indexed.cell);
                 }
             }
             (range.start, range.end, range.is_block, display_offset, grid)
@@ -10133,7 +10216,7 @@ impl TerminalView {
             if g >= rows {
                 continue;
             }
-            let line: String = (c_lo..=c_hi).map(|c| grid[g][c]).collect();
+            let line = grid[g][c_lo..=c_hi].concat();
             out.push_str(line.trim_end());
             out.push('\n');
         }
@@ -11059,6 +11142,13 @@ impl TerminalView {
         // `grade.apply(..)` is bit-identical to `graded(.., &th.grade, ..)` but
         // computes the gamma exponent and channel scalars once, not per cell.
         let grade = GradeCoeffs::new(&th.grade);
+        // The four faces a cell can ask for, by bold and by italic.
+        let faces = [FontWeight::NORMAL, FontWeight::BOLD].map(|weight| {
+            let upright = grid_font(th, weight);
+            let mut italic = upright.clone();
+            italic.style = FontStyle::Italic;
+            [upright, italic]
+        });
 
         for indexed in cells {
             let row = indexed.point.line.0 + display_offset as i32;
@@ -11174,33 +11264,47 @@ impl TerminalView {
                 }
             });
 
-            let weight = if flags.contains(Flags::BOLD) {
-                FontWeight::BOLD
-            } else {
-                FontWeight::NORMAL
-            };
-            let underline = flags.contains(Flags::UNDERLINE).then(|| UnderlineStyle {
-                thickness: px(1.),
-                color: Some(fg),
-                wavy: false,
-            });
+            let font = &faces[usize::from(flags.contains(Flags::BOLD))]
+                [usize::from(flags.contains(Flags::ITALIC))];
+            // gpui draws a line straight or wavy; the double, dotted and dashed
+            // ones are drawn straight.
+            let underline = flags
+                .intersects(Flags::ALL_UNDERLINES)
+                .then(|| UnderlineStyle {
+                    thickness: px(1.),
+                    color: Some(cell.underline_color().map_or(fg, |c| {
+                        grade.apply(ansi_to_hsla(c, th, th.text), Channel::Text)
+                    })),
+                    wavy: flags.contains(Flags::UNDERCURL),
+                });
+            let strikethrough =
+                flags
+                    .contains(Flags::STRIKEOUT)
+                    .then_some(gpui::StrikethroughStyle {
+                        thickness: px(1.),
+                        color: Some(fg),
+                    });
 
             let (text, runs) = &mut lines[row as usize];
-            let ch = if cell.c == '\0' { ' ' } else { cell.c };
-            let ch_len = ch.len_utf8();
-            text.push(ch);
+            let before = text.len();
+            if flags.intersects(Flags::HIDDEN | Flags::LEADING_WIDE_CHAR_SPACER) {
+                text.push_str(blank_for(cell));
+            } else {
+                push_cell(text, cell);
+            }
+            let ch_len = text.len() - before;
 
             let (glyph_text, glyph_runs) = &mut glyphs[row as usize];
-            glyph_text.push(ch);
+            glyph_text.push_str(&text[before..]);
             if let Some(last) = glyph_runs
                 .last_mut()
-                .filter(|r| r.color == glyph_fg && r.font.weight == weight)
+                .filter(|r| r.color == glyph_fg && r.font == *font)
             {
                 last.len += ch_len;
             } else {
                 glyph_runs.push(TextRun {
                     len: ch_len,
-                    font: grid_font(th, weight),
+                    font: font.clone(),
                     color: glyph_fg,
                     background_color: None,
                     underline: None,
@@ -11211,19 +11315,20 @@ impl TerminalView {
             let matches_last = runs.last().is_some_and(|r: &TextRun| {
                 r.color == fg
                     && r.background_color == bg
-                    && r.font.weight == weight
-                    && r.underline.is_some() == underline.is_some()
+                    && r.font == *font
+                    && r.underline == underline
+                    && r.strikethrough == strikethrough
             });
             if matches_last {
                 runs.last_mut().unwrap().len += ch_len;
             } else {
                 runs.push(TextRun {
                     len: ch_len,
-                    font: grid_font(th, weight),
+                    font: font.clone(),
                     color: fg,
                     background_color: bg,
                     underline,
-                    strikethrough: None,
+                    strikethrough,
                 });
             }
         }
@@ -11378,22 +11483,20 @@ fn visual_selection_spans(
     out
 }
 
-/// Flip INVERSE (swap fg/bg) on char columns `c_lo..=c_hi` of one already-built
-/// painted row, in place: expand the row's coalesced runs to per-cell styles, swap
-/// the selected cells (a cell with no background takes `default_bg`), then
-/// re-coalesce. Char column == cell here (one char pushed per non-spacer cell).
+/// Flip INVERSE (swap fg/bg) on columns `c_lo..=c_hi` of one already-built
+/// painted row, in place: expand the row's coalesced runs to per-letter styles,
+/// swap the ones standing in those columns (one with no background takes
+/// `default_bg`), then re-coalesce. A mark goes with the letter it is drawn on.
 /// This applies a selection highlight AFTER the inverted permutation, where rows
 /// are already in visual order, so the highlight is visually contiguous (#149).
 fn invert_run_range(row: &mut (String, Vec<TextRun>), c_lo: usize, c_hi: usize, default_bg: Hsla) {
     let (text, runs) = row;
-    let nchars = text.chars().count();
-    if nchars == 0 || c_lo >= nchars {
+    if c_lo >= crate::doc::columns(text) {
         return;
     }
-    let c_hi = c_hi.min(nchars - 1);
     // Expand coalesced runs → one TextRun per char (run.len is BYTES, so walk the
     // text slice each run covers and clone the style per char).
-    let mut cells: Vec<TextRun> = Vec::with_capacity(nchars);
+    let mut cells: Vec<TextRun> = Vec::with_capacity(text.len());
     let mut byte = 0usize;
     for run in runs.iter() {
         let end = (byte + run.len).min(text.len());
@@ -11409,8 +11512,13 @@ fn invert_run_range(row: &mut (String, Vec<TextRun>), c_lo: usize, c_hi: usize, 
         }
         byte = end;
     }
-    for (i, c) in cells.iter_mut().enumerate() {
-        if i >= c_lo && i <= c_hi {
+    let (mut from, mut to) = (0, 0);
+    for (c, ch) in cells.iter_mut().zip(text.chars()) {
+        let wide = crate::doc::letter_columns(ch);
+        if wide > 0 {
+            (from, to) = (to, to + wide);
+        }
+        if from <= c_hi && to > c_lo {
             let new_fg = c.background_color.unwrap_or(default_bg);
             c.background_color = Some(c.color);
             c.color = new_fg;
@@ -11422,8 +11530,9 @@ fn invert_run_range(row: &mut (String, Vec<TextRun>), c_lo: usize, c_hi: usize, 
         if let Some(last) = merged.last_mut() {
             if last.color == c.color
                 && last.background_color == c.background_color
-                && last.font.weight == c.font.weight
-                && last.underline.is_some() == c.underline.is_some()
+                && last.font == c.font
+                && last.underline == c.underline
+                && last.strikethrough == c.strikethrough
             {
                 last.len += c.len;
                 continue;
@@ -12092,9 +12201,12 @@ pub fn highlight_runs(
 }
 
 /// Cursor & nav keys carry modifiers in xterm's CSI 1;<mod> form, so ctrl+→/←
-/// skip by word, shift+→/← extend selection, and so on. Split out of
-/// `keystroke_bytes` so the workspace can re-encode a chord it declined.
-pub(crate) fn cursor_key_bytes(ks: &Keystroke) -> Option<Vec<u8>> {
+/// skip by word, shift+→/← extend selection, and so on.
+///
+/// Pressed plain they have two forms, and a program picks: one that turned
+/// application cursor keys on (`app_cursor`) reads `ESC O A` and takes
+/// `ESC [ A` for three keys. `less`, `man` and every curses program do.
+fn cursor_key_bytes(ks: &Keystroke, app_cursor: bool) -> Option<Vec<u8>> {
     let fin = match ks.key.as_str() {
         "up" => b'A',
         "down" => b'B',
@@ -12108,7 +12220,7 @@ pub(crate) fn cursor_key_bytes(ks: &Keystroke) -> Option<Vec<u8>> {
     // xterm modifier code: 1 + shift(1) + alt(2) + ctrl(4)
     let code = 1 + u8::from(m.shift) + u8::from(m.alt) * 2 + u8::from(m.control) * 4;
     Some(if code == 1 {
-        vec![0x1b, b'[', fin]
+        vec![0x1b, if app_cursor { b'O' } else { b'[' }, fin]
     } else {
         format!("\x1b[1;{code}{}", fin as char).into_bytes()
     })
@@ -12268,8 +12380,33 @@ fn function_key_bytes(key: &str, m: &gpui::Modifiers) -> Option<Vec<u8>> {
     Some(seq.into_bytes())
 }
 
-/// gpui Keystroke → PTY bytes.
-fn keystroke_bytes(ks: &Keystroke) -> Option<Vec<u8>> {
+/// The control character Ctrl makes of a key, as xterm sends it: a letter's
+/// place in the alphabet, the five marks that follow Z in ASCII, and the
+/// digits and `/` that stand in for marks a keyboard makes awkward to reach.
+fn control_byte(key: &str) -> Option<u8> {
+    if key == "space" {
+        return Some(0);
+    }
+    let mut chars = key.chars();
+    let (Some(c), None) = (chars.next(), chars.next()) else {
+        return None;
+    };
+    Some(match c.to_ascii_lowercase() {
+        c @ 'a'..='z' => c as u8 - b'a' + 1,
+        '@' | '2' => 0,
+        '[' | '3' => 0x1b,
+        '\\' | '4' => 0x1c,
+        ']' | '5' => 0x1d,
+        '^' | '6' => 0x1e,
+        '_' | '/' | '7' => 0x1f,
+        '?' | '8' => 0x7f,
+        _ => return None,
+    })
+}
+
+/// gpui Keystroke → PTY bytes. `app_cursor` is whether the program turned
+/// application cursor keys on.
+fn keystroke_bytes(ks: &Keystroke, app_cursor: bool) -> Option<Vec<u8>> {
     let m = &ks.modifiers;
     if let Some(bytes) = function_key_bytes(ks.key.as_str(), m) {
         return Some(bytes);
@@ -12315,11 +12452,8 @@ fn keystroke_bytes(ks: &Keystroke) -> Option<Vec<u8>> {
         out.extend(base);
         return Some(out);
     }
-    if m.control && ks.key.chars().count() == 1 {
-        let c = ks.key.chars().next().unwrap().to_ascii_lowercase();
-        if c.is_ascii_lowercase() {
-            return Some(vec![c as u8 - b'a' + 1]);
-        }
+    if let Some(byte) = control_byte(ks.key.as_str()).filter(|_| m.control) {
+        return Some(vec![byte]);
     }
     if m.control && matches!(ks.key.as_str(), "pageup" | "pagedown") {
         return None; // workspace: tab switching
@@ -12328,16 +12462,18 @@ fn keystroke_bytes(ks: &Keystroke) -> Option<Vec<u8>> {
     // `cursor_key_bytes` as CSI 1;5 so readline/zsh word-jump works in every
     // pane, split or not. Pane focus is alt+arrows, which costs the terminal
     // nothing it had a use for.
-    if let Some(bytes) = cursor_key_bytes(ks) {
+    if let Some(bytes) = cursor_key_bytes(ks, app_cursor) {
         return Some(bytes);
     }
     let seq: &[u8] = match ks.key.as_str() {
         "enter" => b"\r",
         "backspace" => &[0x7f],
+        "tab" if m.shift => b"\x1b[Z",
         "tab" => b"\t",
         "escape" => &[0x1b],
         "pageup" => b"\x1b[5~",
         "pagedown" => b"\x1b[6~",
+        "delete" if m.control => b"\x1b[3;5~",
         "delete" => b"\x1b[3~",
         "space" => b" ",
         _ => return ks.key_char.as_ref().map(|s| s.as_bytes().to_vec()),
@@ -16945,6 +17081,12 @@ mod tests {
         let (start, _) = fuzzy_match("build run", "run").unwrap();
         let (mid, _) = fuzzy_match("overrunner", "run").unwrap();
         assert!(start > mid, "word-start match ranks above mid-word");
+        // a capital on either side, accented or not, is the same letter
+        assert!(fuzzy_match("logo.png", "LOGO").is_some());
+        assert!(fuzzy_match("L'Équipe", "équipe").is_some());
+        assert_eq!(exact_match("un ÉTÉ long", "été").unwrap().1, vec![3, 4, 5]);
+        assert!(exact_match("short", "much longer than it").is_none());
+        assert!(exact_match("anything", "").is_none());
         // non-subsequence and empty needle never match
         assert!(fuzzy_match("hello world", "xyz").is_none());
         assert!(fuzzy_match("anything", "").is_none());
@@ -17082,6 +17224,12 @@ mod tests {
             Some("/home/parker/my file.md".into())
         );
         // nothing on this disk to show
+        // An escape cut short by a letter of more than one byte is kept as it is
+        // written, and no longer ends the window that was asked about it.
+        assert_eq!(
+            reveal_target("file:///tmp/%aé.md").as_deref(),
+            Some("/tmp/%aé.md")
+        );
         assert_eq!(reveal_target("https://example.com/x"), None);
         assert_eq!(reveal_target("mailto:a@b.c"), None);
         // someone else's disk
@@ -17219,7 +17367,7 @@ mod tests {
         // and a decode of our own encoding is the identity
         let p = "/home/parker/BROWN FAMILY/kf-aero (2026).pdf";
         assert_eq!(
-            percent_decode(path_to_file_uri(p).strip_prefix("file://").unwrap()),
+            crate::docview::percent_decode(path_to_file_uri(p).strip_prefix("file://").unwrap()),
             p
         );
     }
@@ -18131,6 +18279,16 @@ mod tests {
             ),
             ["$ cargo test --locked --package terminal-delight"]
         );
+        // An indented line whose last letters wrapped alone, and the next line
+        // at the same indent: two lines, however short the leftover is.
+        assert_eq!(
+            text(
+                &["    cargo test --lib", "s", "    git status"],
+                &[true, false, false],
+                20
+            ),
+            ["    cargo test --libs", "    git status"]
+        );
         // Cut on a space: the row keeps its last column, and so its space.
         assert_eq!(
             text(&["$ git log --oneline ", "status"], &[true, false], 20),
@@ -18521,6 +18679,13 @@ mod tests {
         assert_eq!(row.1[1].background_color, Some(fg)); // bg ← old fg
         assert_eq!(row.1[2].len, 1); // "E" untouched
         assert_eq!(row.1[2].color, fg);
+        // Columns, not letters: `日` stands in 1 and 2, and an accent is taken
+        // with the letter it is on.
+        let mut wide = ("a日e\u{301}z".to_string(), vec![mk("a日e\u{301}z")]);
+        invert_run_range(&mut wide, 2, 3, bg);
+        let lens: Vec<usize> = wide.1.iter().map(|r| r.len).collect();
+        assert_eq!(lens, ["a".len(), "日e\u{301}".len(), "z".len()]);
+        assert_eq!(wide.1[1].background_color, Some(fg));
         // A column range past the row end is a no-op (no panic, no change).
         let mut short = ("AB".to_string(), vec![mk("AB")]);
         invert_run_range(&mut short, 5, 9, bg);
@@ -20088,7 +20253,7 @@ mod tests {
             } else {
                 c.to_string()
             });
-            keystroke_bytes(&k)
+            keystroke_bytes(&k, false)
         };
         crate::keylayer::hold_tab_keys(crate::keylayer::TabKeys::default());
         assert_eq!(
@@ -20131,7 +20296,7 @@ mod tests {
 
     #[test]
     fn keystroke_bytes_encodes_the_pty_protocol() {
-        let bytes = |s: &str| keystroke_bytes(&Keystroke::parse(s).unwrap());
+        let bytes = |s: &str| keystroke_bytes(&Keystroke::parse(s).unwrap(), false);
         assert_eq!(bytes("ctrl-c"), Some(vec![3]));
         // Ctrl+U must stay readline's kill-line. Ctrl+SHIFT+U is TD's usage
         // panel, and the Shift guard on that chord is the only thing keeping the
@@ -20168,7 +20333,7 @@ mod tests {
         let alt_char = |c: &str| {
             let mut k = Keystroke::parse(&format!("alt-{c}")).unwrap();
             k.key_char = Some(c.to_string());
-            keystroke_bytes(&k)
+            keystroke_bytes(&k, false)
         };
         // alt+r opens the FOCUS reader now that the 👓 glyph is retired, so the
         // Workspace owns it — it must NOT reach the shell as readline's

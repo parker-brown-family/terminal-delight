@@ -103,6 +103,42 @@ pub fn tag() -> Option<&'static str> {
     TAG.get().map(String::as_str)
 }
 
+/// The session's tag, minted if nobody has asked yet. The window and the
+/// session host both ask through here as they start.
+pub fn session_tag(key: &str) -> String {
+    mint_tag(&crate::hostproto::tag_path(key));
+    crate::hostproto::session_tag(key)
+}
+
+/// Put a tag at `path`, whole, unless one is there.
+///
+/// [`crate::hostproto::session_tag_at`] creates the file and writes the tag
+/// into it afterwards, so a second asker arriving between the two found an
+/// empty file, took it for a broken one and put a tag of its own over it: the
+/// panes and the bench then signed with different tags (issue 1669). So a tag
+/// is minted in a file of this caller's own and linked into place. A link
+/// fails when a tag is already there, and everyone then reads that one.
+///
+/// Here rather than in `hostproto`, because that file is part of the wire
+/// fingerprint: a change to it would make the next update end every running
+/// terminal.
+fn mint_tag(path: &Path) {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    if path.exists() {
+        return;
+    }
+    let mut own = path.as_os_str().to_os_string();
+    own.push(format!(
+        ".{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    ));
+    let own = PathBuf::from(own);
+    crate::hostproto::session_tag_at(&own);
+    let _ = std::fs::hard_link(&own, path);
+    let _ = std::fs::remove_file(&own);
+}
+
 /// The directory this window watches: every pane of its own session.
 pub fn session_dir() -> Option<PathBuf> {
     session().map(|key| surfaces_root().join(sanitise(key)))
@@ -1149,6 +1185,43 @@ mod tests {
     /// window would look right for the rest of the session and put the surface
     /// back on the next restart, which is the same shape of fault as #567 and
     /// would be found the same slow way.
+    /// Issue 1669. The window and the session host each ask for the tag as they
+    /// start; when both asked at once they could come away with different ones,
+    /// and a line the person really pressed then read as somebody else's.
+    #[test]
+    fn everyone_who_asks_for_a_tag_at_once_gets_the_same_one() {
+        let dir = Scratch::new("tag-race");
+        for round in 0..200 {
+            let path = dir.path().join(format!("session-{round}.tag"));
+            let gate = std::sync::Barrier::new(8);
+            let tags: Vec<String> = std::thread::scope(|scope| {
+                let asking: Vec<_> = (0..8)
+                    .map(|_| {
+                        scope.spawn(|| {
+                            gate.wait();
+                            mint_tag(&path);
+                            crate::hostproto::session_tag_at(&path)
+                        })
+                    })
+                    .collect();
+                asking.into_iter().map(|t| t.join().unwrap()).collect()
+            });
+            assert!(
+                tags.iter().all(|t| *t == tags[0]),
+                "round {round}: {tags:?}"
+            );
+        }
+        // Nothing of the asking is left behind, and the tag is still private.
+        let left = fs::read_dir(dir.path()).unwrap().count();
+        assert_eq!(left, 200, "only the tags themselves");
+        use std::os::unix::fs::PermissionsExt;
+        let mode = fs::metadata(dir.path().join("session-0.tag"))
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o600);
+    }
+
     #[test]
     fn a_presented_surface_survives_a_sweep_and_a_retire_removes_it() {
         let scratch = Scratch::new("persist");

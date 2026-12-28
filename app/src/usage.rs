@@ -67,32 +67,43 @@ pub struct ResetCredits {
     pub next_expires_at: Option<String>,
 }
 
-/// One day's token total.
+/// One day's token total. `None` when the collector named the day and sent no
+/// number for it: a gap in the week, not a day with no use.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Day {
     pub date: String,
-    pub tokens: u64,
+    pub tokens: Option<u64>,
 }
 
-/// One model's token split for the reporting window.
+/// One model's token split for the reporting window. A part the collector did
+/// not send is `None`: a vendor with no cache has no cache count.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ModelUse {
     pub model: String,
-    pub input: u64,
-    pub output: u64,
-    pub cache_read: u64,
-    pub cache_create: u64,
+    pub input: Option<u64>,
+    pub output: Option<u64>,
+    pub cache_read: Option<u64>,
+    pub cache_create: Option<u64>,
 }
 
 impl ModelUse {
     /// Every token the model was billed for, cache included — the same total the
     /// day rows carry, so a model row and a day row can be compared directly.
-    pub fn total(&self) -> u64 {
-        self.input
-            .saturating_add(self.output)
-            .saturating_add(self.cache_read)
-            .saturating_add(self.cache_create)
+    /// The parts that were sent, added up; `None` when none was.
+    pub fn total(&self) -> Option<u64> {
+        sum_known([self.input, self.output, self.cache_read, self.cache_create])
     }
+}
+
+/// The counts that were reported, added up, or `None` when none was. A count
+/// nobody sent stays out of the sum rather than going in as zero.
+pub fn sum_known(counts: impl IntoIterator<Item = Option<u64>>) -> Option<u64> {
+    counts.into_iter().flatten().reduce(u64::saturating_add)
+}
+
+/// A count for the panel: the number, or a dash when nobody reported one.
+pub fn count(n: Option<u64>) -> String {
+    n.map_or_else(|| "\u{2014}".to_string(), |n| n.to_string())
 }
 
 /// One subscription's whole record.
@@ -118,16 +129,19 @@ pub struct Record {
     /// `None` when the collector could not say — the vendor's reply lacked the
     /// field, or the collector predates it. Unknown, never zero.
     pub reset_credits: Option<ResetCredits>,
-    pub today_prompts: u64,
-    pub today_sessions: u64,
-    pub today_tokens: u64,
+    /// Today's and all-time counts: `None` when the collector did not send
+    /// one. A vendor that renamed a field reads as unknown, not as a day with
+    /// no use (issue 1671).
+    pub today_prompts: Option<u64>,
+    pub today_sessions: Option<u64>,
+    pub today_tokens: Option<u64>,
     /// Last seven days, oldest first, today last.
     pub recent_days: Vec<Day>,
     /// Heaviest model first.
     pub models: Vec<ModelUse>,
-    pub total_prompts: u64,
-    pub total_sessions: u64,
-    pub active_days: u64,
+    pub total_prompts: Option<u64>,
+    pub total_sessions: Option<u64>,
+    pub active_days: Option<u64>,
     /// RFC3339 instant the collector wrote this record.
     pub updated_at: String,
 }
@@ -142,7 +156,7 @@ impl Record {
                 .unwrap_or_default()
                 .to_string()
         };
-        let u = |k: &str| v.get(k).and_then(Value::as_u64).unwrap_or(0);
+        let u = |k: &str| v.get(k).and_then(Value::as_u64);
         let b = |k: &str, dflt: bool| v.get(k).and_then(Value::as_bool).unwrap_or(dflt);
         let id = v.get("id").and_then(Value::as_str)?.to_string();
         if id.is_empty() {
@@ -221,8 +235,7 @@ impl Record {
                         tokens: x
                             .get("messageCount")
                             .or_else(|| x.get("tokens"))
-                            .and_then(Value::as_u64)
-                            .unwrap_or(0),
+                            .and_then(Value::as_u64),
                     })
                     .collect()
             })
@@ -234,7 +247,7 @@ impl Record {
             .map(|o| {
                 o.iter()
                     .map(|(model, m)| {
-                        let g = |k: &str| m.get(k).and_then(Value::as_u64).unwrap_or(0);
+                        let g = |k: &str| m.get(k).and_then(Value::as_u64);
                         ModelUse {
                             model: model.clone(),
                             input: g("inputTokens"),
@@ -278,11 +291,19 @@ impl Record {
         })
     }
 
-    /// Every token in the reporting window, across models.
-    pub fn total_tokens(&self) -> u64 {
-        self.models
-            .iter()
-            .fold(0u64, |acc, m| acc.saturating_add(m.total()))
+    /// Every token in the reporting window, across models. `None` when no
+    /// model came with a count.
+    pub fn total_tokens(&self) -> Option<u64> {
+        sum_known(self.models.iter().map(ModelUse::total))
+    }
+
+    /// Whether this record counted any use at all. An unknown count is no
+    /// evidence of use.
+    fn counted_use(&self) -> bool {
+        [self.total_prompts, self.active_days, self.total_tokens()]
+            .into_iter()
+            .flatten()
+            .any(|n| n > 0)
     }
 
     /// The limit under the most pressure, which is the one worth showing when
@@ -301,7 +322,7 @@ impl Record {
     /// it claims — the flag goes false on a transport failure that left real
     /// local stats intact.
     pub fn has_content(&self) -> bool {
-        self.ready || !self.limits.is_empty() || self.total_tokens() > 0
+        self.ready || !self.limits.is_empty() || self.total_tokens().is_some_and(|n| n > 0)
     }
 
     /// Does this record earn an allowance row in the left bar? The rows are
@@ -313,8 +334,9 @@ impl Record {
     /// 2026-11-10: *"all subscriptions shown … I only have 2"*, then *"empty
     /// subscriptions not shown"*.
     pub fn earns_a_slot_row(&self) -> bool {
-        let used = self.total_prompts > 0 || self.active_days > 0 || self.total_tokens() > 0;
-        !self.limits.is_empty() || self.balance.is_some() || (used && !self.status_text.is_empty())
+        !self.limits.is_empty()
+            || self.balance.is_some()
+            || (self.counted_use() && !self.status_text.is_empty())
     }
 }
 
@@ -983,7 +1005,7 @@ mod tests {
         assert_eq!(r.tier_label, "Max 20x");
         assert!(r.ready);
         assert_eq!(r.limits.len(), 2);
-        assert_eq!(r.today_tokens, 680_266_339);
+        assert_eq!(r.today_tokens, Some(680_266_339));
         // hasPromptStats is absent here and must default TRUE — only a collector
         // that cannot see prompts says so, and it says so explicitly.
         assert!(r.has_prompt_stats);
@@ -1002,7 +1024,7 @@ mod tests {
         let r = parse(CLAUDE);
         assert_eq!(r.models[0].model, "claude-opus-5");
         assert!(r.models[0].total() > r.models[1].total());
-        assert_eq!(r.models[1].total(), 384 + 1014 + 24_917_886 + 546_708);
+        assert_eq!(r.models[1].total(), Some(384 + 1014 + 24_917_886 + 546_708));
     }
 
     #[test]
@@ -1121,6 +1143,36 @@ mod tests {
 
         let none = parse(r#"{"id":"x","limits":[{"label":"Weekly (7-day)"}]}"#);
         assert_eq!(none.worst_limit(), None, "no number anywhere, no worst");
+    }
+
+    /// Issue 1671: a count the collector did not send is unknown, and reads as
+    /// a dash; a count of zero is a zero. Both used to read as 0.
+    #[test]
+    fn a_count_nobody_reported_is_not_zero() {
+        let said = parse(
+            r#"{"id":"codex","todayTotalTokens":0,"todayPrompts":0,"totalPrompts":0,
+                "recentDays":[{"date":"2026-09-01","messageCount":0}],
+                "modelUsage":{"m":{"inputTokens":0}}}"#,
+        );
+        let silent =
+            parse(r#"{"id":"codex","recentDays":[{"date":"2026-09-01"}],"modelUsage":{"m":{}}}"#);
+        assert_eq!(said.today_tokens, Some(0));
+        assert_eq!(silent.today_tokens, None);
+        assert_eq!(silent.today_prompts, None);
+        assert_eq!(silent.total_prompts, None);
+        assert_eq!(said.recent_days[0].tokens, Some(0));
+        assert_eq!(silent.recent_days[0].tokens, None);
+        assert_eq!(said.models[0].total(), Some(0));
+        assert_eq!(silent.models[0].total(), None);
+        assert_eq!(silent.total_tokens(), None);
+        assert_eq!(count(said.today_prompts), "0");
+        assert_eq!(count(silent.today_prompts), "\u{2014}");
+        // A part nobody sent stays out of a sum of parts that were.
+        assert_eq!(sum_known([Some(2), None, Some(3)]), Some(5));
+        // And silence is no evidence that a subscription was used.
+        let lapsed = parse(r#"{"id":"codex","usageStatusText":"Sign-in expired"}"#);
+        assert!(!lapsed.earns_a_slot_row());
+        assert!(!lapsed.has_content());
     }
 
     #[test]

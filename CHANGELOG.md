@@ -7,6 +7,24 @@ reaches 1.0. Until then, `0.x` minor bumps may include breaking changes.
 
 ## [Unreleased]
 
+### Keys and text
+
+- **Arrow keys work in `less`, `man` and other full-screen programs.** They ask for
+  the arrows in a second form, which Terminal Delight never sent, so Down beeped.
+- **Shift+Tab reaches the program**, so it switches Claude Code's mode. It used to
+  arrive as Tab. Ctrl with Space, `\`, `]`, `/` and the other marks is sent too, and
+  Ctrl+Delete deletes a word where the shell binds it.
+- **Text in Hindi keeps its vowel signs**, and accents written as separate marks are
+  drawn, copied and found.
+- **Chinese and Japanese wrap inside the reader.** A line was laid out at twice the
+  width of the glass and its second half could not be seen.
+- **Copying a line with an emoji or a double-width letter adds no spaces**, `grep`
+  and Find see such words as written, and a file with such a name opens when
+  clicked.
+- **Italic, struck-through and curly-underlined text is drawn that way**, and text a
+  program hides is not shown.
+- **Find and the logo picker ignore capitals you type**, accented ones included.
+
 ### Agents
 
 - **An agent's calls survive its window restarting.** The relay between an agent
@@ -28,6 +46,17 @@ reaches 1.0. Until then, `0.x` minor bumps may include breaking changes.
   options are no longer read as options, an editor open on a Codex file is no
   longer taken for Codex, and a Codex pane is bound to the conversation it names
   (#1641).
+- **A Claude with a scheduled job stays awake for it.** One that had set itself a
+  repeating or one-time job says it is idle between runs, so it was put to rest
+  and then to sleep, and the job never ran. It now stays awake until the job is
+  cancelled, has run its one time or has expired (#1670).
+- **A tab operation with a misspelled key is refused, with the key's name.** It used
+  to answer that it was done.
+- **A window that has gone no longer counts as a second window** when an agent's call
+  names none.
+- **Two Codex agents in one folder are marked uncertain** when they are in different
+  windows, too. Each window used to be sure, and one was wrong.
+- **An answer with quotation marks in it is recorded whole.**
 - **An answer with a comma in it is still that answer.** Options whose labels held
   a comma, or one label inside another, could be recorded as the wrong choice.
 
@@ -38,6 +67,9 @@ reaches 1.0. Until then, `0.x` minor bumps may include breaking changes.
   worktree as kept and says why.
 - **A half-written line no longer hides a conversation's record.** After a crash in
   the middle of a write, the bench and the artifact list lose that line only.
+- **The record of your answers survives a torn line or a bad byte.**
+- **A private page stays private while it is being saved.** Its temporary copy and its
+  backup could be read by others for a moment.
 - **A settings file that is a link stays a link.** Turning on the briefing hook or
   the default terminal replaced a linked Claude Code settings file or terminal
   list with a plain copy, and left the dotfiles repository behind it unchanged.
@@ -46,6 +78,15 @@ reaches 1.0. Until then, `0.x` minor bumps may include breaking changes.
 
 ### Windows and hosts
 
+- **A host that is slow to save its session is waited for** when it is asked to stop
+  after an update or an uninstall. The command used to say "Resource temporarily
+  unavailable" and fail, though the host did stop.
+- **A link with a broken escape in it no longer closes the window.** Pointing at one
+  with Alt held was enough.
+- **A window will not use a runtime folder that somebody else made.** This matters only
+  where the system provides none and the fallback in `/tmp` is used.
+- **Links, folders and notices leave nothing behind.** Each one opened used to leave a
+  dead process entry until the window closed.
 - **A session host told to stop does so even if the asker has gone.**
 - **An AppImage replaced by something else is not recorded as this build**, so the
   next update cannot be misjudged.
@@ -54,9 +95,15 @@ reaches 1.0. Until then, `0.x` minor bumps may include breaking changes.
 - **A machine that stops answering cannot hold a call forever**, and the way to take
   back a restricted agent's permission stays open for as long as the agent runs.
 - **An oddly worded usage limit no longer closes the window.**
+- **A usage count nobody reported is drawn as a dash.** A plugin's record that left
+  out its tokens, prompts or sessions was shown as having used none (#1671).
+- **A window and its host always agree on the session's tag.** Starting at the same
+  moment they could each make one, and a button you pressed on the bench then
+  reached the agent signed by a stranger (#1669).
 - **A Markdown page nested thousands of levels deep opens as plain text.** Drawing
   it could run the window out of memory for the call stack and close it.
-- **An empty Codex prompt is not shown as your last message.**
+- **An empty prompt is not shown as your last message**, and neither is the hint an
+  agent writes in it, such as "Ask Codex to do anything" (#1673).
 - `zbus`, which talks to the desktop, is 5.19.1, for RUSTSEC-2026-0724.
 
 ## [0.5.6] — 2026-12-24

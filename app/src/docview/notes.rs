@@ -1919,7 +1919,7 @@ pub fn commit_with(
     before_rename: &mut dyn FnMut(),
 ) -> Result<Written, WriteError> {
     use std::io::Write;
-    use std::os::unix::fs::MetadataExt;
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
     let io = |why: String, backup: Option<&std::path::Path>| WriteError::Io {
         why,
         backup: backup.map(std::path::Path::to_path_buf),
@@ -1960,9 +1960,12 @@ pub fn commit_with(
         .unwrap_or(0);
     let tmp = dir.join(format!(".{name}.td-save-{}-{stamp}", std::process::id()));
     let written = (|| {
+        // Private until it has the brief's own permissions, so a brief only
+        // its owner can read is not readable by others while it is saved.
         let mut f = std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
+            .mode(0o600)
             .open(&tmp)?;
         f.write_all(&plan.out)?;
         f.set_permissions(meta.permissions())?;
@@ -2014,7 +2017,7 @@ fn back_up(
     backups: &Backups,
 ) -> std::io::Result<std::path::PathBuf> {
     use std::io::Write;
-    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+    use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
     std::fs::DirBuilder::new()
         .recursive(true)
         .mode(0o700)
@@ -2052,8 +2055,8 @@ fn back_up(
     let mut f = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
+        .mode(0o600)
         .open(&file)?;
-    f.set_permissions(std::fs::Permissions::from_mode(0o600))?;
     f.write_all(bytes)?;
     f.sync_all()?;
     let mut kept: Vec<std::path::PathBuf> = std::fs::read_dir(&backups.dir)?

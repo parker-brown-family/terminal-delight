@@ -43,7 +43,7 @@ To read a break as a path in plain words, and to see the whole chart, run the mo
 | Model action | Code |
 |---|---|
 | `Look` | `agentrest_io.rs`, the per-pane look and `Stage::Awake` arm; `agentrest::may_rest` |
-| `Look` (Fixed) | also `agentrest_io.rs` `conversation_tail` → `agentrest::wakeup_pending`, and `may_rest`'s `wakeup_pending` arm |
+| `Look` (Fixed) | also `agentrest_io.rs` `conversation_tail` → `agentrest::wakeup_pending`, `read_jobs` → `agentrest::ScheduledJobs::pending`, and `may_rest`'s `wakeup_pending` arm, which both answer. The model's one timer stands for a wakeup and for a scheduled job alike |
 | `Freeze` | `panegroup.rs`, `Gate::freeze_if_quiet(group, epoch)` |
 | `Verify` (Fixed) | `agentrest_io.rs` `run`, Stage::Awake arm: `agentrest::said_the_same(look, frozen)`, else `Gate::release` |
 | `Sleep` | `agentrest_io.rs`, `Stage::Resting` arm: `may_sleep`, `conversation_saved`, `sleep` |
@@ -53,7 +53,7 @@ To read a break as a path in plain words, and to see the whole chart, run the mo
 
 **Sync commit:** the commit that last changed this skill (`git log -1 --format=%h -- verify/rest-sleep/SKILL.md`). Before trusting a result, run `git diff <that commit> -- app/src/agentrest.rs app/src/agentrest_io.rs app/src/panegroup.rs`. If the covered code changed, check that each action above still describes it, update the model if not, and only then move the sync commit forward.
 
-**Left out:** time (a threshold is met or not, as one step), memory, Codex, SleepNow, the stop deadline and `Stopping`, more than one pane. Also a turn an idle Claude starts on its own from its prompt with no timer (a Monitor event, a session cron): if it is frozen in the moments before it writes `busy`, the second reading still says idle and the freeze stands. The window between the look and the freeze is one background tick, and `CronCreate` crons are not read at all.
+**Left out:** time (a threshold is met or not, as one step), memory, Codex, SleepNow, the stop deadline and `Stopping`, more than one pane. Also a turn an idle Claude starts on its own from its prompt with no timer (a Monitor event): if it is frozen in the moments before it writes `busy`, the second reading still says idle and the freeze stands. The window between the look and the freeze is one background tick. `CronCreate` jobs are read since issue 1670; one made before a `/clear` is in the conversation before it and is not seen.
 
 ## It can fail
 
@@ -63,6 +63,7 @@ Each rule that holds was broken on purpose and caught (`verify/mutate.sh`):
 - A resize leaving a resting pane frozen (`stage' = stage` in `PaneResized`) → `NoFreezeOverATouch` BREAKS. In the real code, `Gate::on_resize` without its release fails `a_resize_thaws_what_the_gate_holds_and_is_not_a_touch`.
 - Sleep without `conversation_saved` (drop `/\ saved` from `Sleep`) → `SleepKeepsTheConversation` BREAKS.
 - The look no longer refusing a pending wakeup (`agent \in {"prompt", "waiting"}` under Fixed) → `SleepLosesNothing` BREAKS, while `NeverFrozenMidTurn` still holds, by the second reading alone. Also making the freeze stand without that reading (`Verify` always rests) → `NeverFrozenMidTurn` BREAKS.
+- In the real code, a scheduled job never read as pending fails `a_scheduled_job_is_pending_until_it_is_cancelled_expires_or_has_run_its_one_time` and `a_conversation_is_read_on_from_where_the_last_look_stopped`.
 - In the real code, `may_rest` letting `Some(true)` through fails `a_claude_waiting_for_its_own_wakeup_neither_rests_nor_sleeps`, and `said_the_same` ignoring `since_ms` fails `a_freeze_stands_only_if_the_agent_says_what_it_said_at_the_look`.
 
 ## When you change the code on purpose

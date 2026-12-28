@@ -289,7 +289,10 @@ impl Pane {
             v.grid_snapshot()
                 .0
                 .iter()
-                .map(|r| r.iter().collect::<String>().trim_end().to_string())
+                .map(|r| {
+                    let row: String = r.iter().collect();
+                    row.replace(super::FILLER, " ").trim_end().to_string()
+                })
                 .collect()
         })
     }
