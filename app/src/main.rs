@@ -11569,7 +11569,7 @@ impl Workspace {
                 // for a turn the fast clock never saw, because this window
                 // was not open when it was sent. See
                 // [`TerminalView::latch_asked`].
-                view.latch_asked(None);
+                view.latch_asked(true);
                 // A `Deliverable:` line on the screen, on the same slow clock:
                 // Claude draws on the alternate screen, so a link the reply
                 // handed over is only ever readable while it is on screen.

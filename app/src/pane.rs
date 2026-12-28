@@ -384,12 +384,44 @@ fn frame_ask(since: Duration, pending: bool) -> FrameAsk {
 
 /// A live-screen copy, keyed by the content generation, rows and columns it
 /// was read at. See `TerminalView::live_rows`.
-type LiveRowsMemo = ((u64, usize, usize), std::rc::Rc<Vec<String>>);
+type LiveRowsMemo = ((u64, usize, usize), std::rc::Rc<LiveRows>);
+
+/// The live screen's rows as text, and which of them are an agent's empty
+/// prompt with the agent's own hint in it ([`is_prompt_hint`]). Text alone
+/// cannot tell a hint from words a person sent.
+struct LiveRows {
+    rows: Vec<String>,
+    hints: Vec<usize>,
+}
+
+impl std::ops::Deref for LiveRows {
+    type Target = Vec<String>;
+    fn deref(&self) -> &Vec<String> {
+        &self.rows
+    }
+}
+
+/// Whether a screen row is an agent's empty prompt showing its hint: a prompt
+/// mark, then words that are every one of them dim. Codex writes `› ESC[2mAsk
+/// Codex to do anything`, Claude Code `❯ ESC[2mTry "fix typecheck errors"`.
+///
+/// The words decide it, never the mark: Codex draws the mark of an earlier
+/// turn dim as well, and that turn's words plain.
+fn is_prompt_hint<'a>(cells: impl IntoIterator<Item = &'a crate::vt::Cell>) -> bool {
+    let mut inked = cells
+        .into_iter()
+        .filter(|c| !matches!(c.c, ' ' | '\0' | '\u{a0}'));
+    if !matches!(inked.next().map(|c| c.c), Some('❯' | '›' | '»' | '▌' | '>')) {
+        return false;
+    }
+    let mut words = inked.peekable();
+    words.peek().is_some() && words.all(|c| c.flags.contains(Flags::DIM))
+}
 
 /// A status-line parse and the live-screen copy it was read from. The copy is
 /// its key: [`TerminalView::live_rows`] hands out the same one until the
 /// screen changes. See `TerminalView::agent_status`.
-type StatusMemo = (std::rc::Rc<Vec<String>>, crate::hud::AgentStatus);
+type StatusMemo = (std::rc::Rc<LiveRows>, crate::hud::AgentStatus);
 
 /// The blur an inactive pane's terminal takes at 100% INACTIVE TERMINALS blur,
 /// in logical px: a touch softer than the 7px backdrop behind a popup.
@@ -5846,11 +5878,11 @@ impl TerminalView {
                             view.needs_input_line = needs
                                 .then(|| wants_human_row(&recent).and_then(clip_evidence))
                                 .flatten();
-                            // The person's own turn, off the rows already
-                            // read. Free, and eight times a second, which is
-                            // what catches a message that a fast turn scrolls
-                            // out of sight before the slow latch comes round.
-                            view.latch_asked(Some(&recent));
+                            // The person's own turn, off the screen copy already
+                            // made. Eight times a second, which is what catches
+                            // a message that a fast turn scrolls out of sight
+                            // before the slow latch comes round.
+                            view.latch_asked(false);
                             // One grid walk per pane per tick, not per frame.
                             // Inside the scroll gate with the rest of the
                             // screen-reading: a parse taken mid-scroll reads a
@@ -6228,7 +6260,7 @@ impl TerminalView {
     /// on Parker's window found the copy itself (`Term::row_into`, `live_rows`)
     /// taking about 30% of the main thread, nearly all of it re-reading screens
     /// that had not changed since the last read.
-    fn live_rows(&self) -> std::rc::Rc<Vec<String>> {
+    fn live_rows(&self) -> std::rc::Rc<LiveRows> {
         let key = {
             let term = self.session.term.lock();
             (
@@ -6248,14 +6280,18 @@ impl TerminalView {
     }
 
     /// The copy [`Self::live_rows`] shares: every cell of the live screen.
-    fn read_live_rows(&self) -> Vec<String> {
+    fn read_live_rows(&self) -> LiveRows {
         let term = self.session.term.lock();
         let grid = &*term;
         let rows = grid.screen_lines();
         let cols = grid.columns();
         let mut out = Vec::with_capacity(rows);
+        let mut hints = Vec::new();
         for line in 0..rows as i32 {
             let row = grid.row(Line(line));
+            if is_prompt_hint((0..cols).map(|col| &row[Column(col)])) {
+                hints.push(out.len());
+            }
             let mut s = String::with_capacity(cols);
             for col in 0..cols {
                 let cell = &row[Column(col)];
@@ -6266,7 +6302,26 @@ impl TerminalView {
             }
             out.push(s);
         }
-        out
+        LiveRows { rows: out, hints }
+    }
+
+    /// What the person last asked, off the live screen alone. Blank rows are
+    /// kept, since one ends a message ([`crate::screenread::human_message`]),
+    /// and an empty prompt with a hint in it reads as a blank row.
+    fn asked_on_screen(&self, max_lines: usize) -> Vec<String> {
+        let live = self.live_rows();
+        let rows: Vec<&str> = live
+            .iter()
+            .enumerate()
+            .map(|(i, r)| {
+                if live.hints.contains(&i) {
+                    ""
+                } else {
+                    r.as_str()
+                }
+            })
+            .collect();
+        crate::screenread::human_message(&rows, max_lines)
     }
 
     /// The last `n` non-blank rows of the live bottom screen, top→bottom — the
@@ -6286,7 +6341,8 @@ impl TerminalView {
 
     /// The most recent USER prompt visible in this pane — its first line (marker
     /// stripped) plus any wrapped continuation, up to `max_lines`. Empty if none.
-    /// Skips the empty live-input box (a prompt marker with no text). Used by the
+    /// Skips the empty live-input box: a prompt marker with no text, or with the
+    /// agent's own dim hint in it ([`is_prompt_hint`]). Used by the
     /// agent-wall card so an IDLE agent shows what you last ASKED it instead of a
     /// blank input window.
     pub fn last_human_message(&self, max_lines: usize) -> Vec<String> {
@@ -6307,6 +6363,9 @@ impl TerminalView {
         // visible screen (the whole point: an idle agent's last ask).
         let read = |line: i32| -> String {
             let row = grid.row(Line(line));
+            if is_prompt_hint((0..cols).map(|col| &row[Column(col)])) {
+                return String::new();
+            }
             let mut s = String::with_capacity(cols);
             for col in 0..cols {
                 let cell = &row[Column(col)];
@@ -6318,8 +6377,8 @@ impl TerminalView {
             s.trim_end().to_string()
         };
         // The rule for which rows are a turn of theirs lives ONCE, in
-        // `screenread`, because the pane's fast clock reads the same thing out
-        // of the fourteen rows it already has in hand. Two walks would be two
+        // `screenread`, because the pane's fast clock reads the same thing off
+        // the screen alone ([`Self::asked_on_screen`]). Two walks would be two
         // answers to one question.
         let rows: Vec<String> = (-hist..screen).map(read).collect();
         crate::screenread::human_message(&rows, max_lines)
@@ -6336,14 +6395,15 @@ impl TerminalView {
     /// important"*.
     ///
     /// Kept by whoever watched it rather than re-derived by whoever needs it.
-    /// Called from two clocks with two windows — the tail at 120ms, the deep
-    /// walk at one hertz — and an EMPTY read never overwrites a full one: not
+    /// Called from two clocks with two windows — the screen at 120ms, the `deep`
+    /// walk of the scrollback at one hertz — and an EMPTY read never overwrites a full one: not
     /// finding a message is not the same as there not being one, and this is
     /// the field where that difference is the whole feature.
-    pub fn latch_asked(&mut self, rows: Option<&[String]>) {
-        let seen = match rows {
-            Some(rows) => crate::screenread::human_message(rows, crate::screenread::ASKED_LINES),
-            None => self.last_human_message(crate::screenread::ASKED_LINES),
+    pub fn latch_asked(&mut self, deep: bool) {
+        let seen = if deep {
+            self.last_human_message(crate::screenread::ASKED_LINES)
+        } else {
+            self.asked_on_screen(crate::screenread::ASKED_LINES)
         };
         // Once the harness has handed this pane the person's exact words, a
         // screen reading of the same turn is the lesser record and never
@@ -10024,8 +10084,9 @@ impl TerminalView {
     fn top_is_human(&self, coarse: bool) -> bool {
         let rows = self.live_rows();
         let depth = if coarse { (rows.len() / 2).max(1) } else { 2 };
-        rows.iter().take(depth).any(|r| {
+        rows.iter().enumerate().take(depth).any(|(i, r)| {
             is_human_input_line(r)
+                && !rows.hints.contains(&i)
                 && !r
                     .trim_start()
                     .trim_start_matches(|c| {

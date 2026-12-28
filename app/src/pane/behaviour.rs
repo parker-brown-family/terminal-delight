@@ -5857,6 +5857,31 @@ fn ctrl_c_in_an_agent_prompt_copies_the_words_and_still_clears(cx: &mut TestAppC
     assert_eq!(pane.clipboard().as_deref(), Some("fix the login bug"));
 }
 
+/// An agent's own hint in its empty prompt is not something the person asked
+/// (issue 1673). The rows are written as Codex writes them: an earlier turn
+/// behind a bold and dim mark with plain words, then the empty prompt behind a
+/// bold mark with dim ones. Both readers are asked, the slow walk over the
+/// scrollback and the fast one over the screen, and neither takes the agent's
+/// line under the message for more of it.
+#[gpui::test]
+fn an_agents_own_hint_is_never_the_last_thing_the_person_asked(cx: &mut TestAppContext) {
+    let mut pane = Pane::running(
+        cx,
+        "stty raw -echo; printf '\\033[1;2m› \\033[22mfix the login bug\\r\\n\\r\\n• Ran cargo test\\r\\n\\r\\n\\033[1m›\\033[22m \\033[2mAsk Codex to do anything\\033[22m\\r\\n\\r\\n  ? for shortcuts'; exec cat",
+    );
+    pane.wait_for("for shortcuts");
+    pane.settle();
+    pane.running_as(crate::pane::PaneMode::Codex);
+    let asked = vec!["fix the login bug".to_string()];
+    pane.view.update(pane.cx, |v, _| {
+        assert_eq!(v.last_human_message(3), asked);
+        v.latch_asked(true);
+        assert_eq!(v.asked_latched(), asked, "the slow walk");
+        v.latch_asked(false);
+        assert_eq!(v.asked_latched(), asked, "the fast one");
+    });
+}
+
 /// An empty prompt saves nothing. Both agents draw a dim placeholder there —
 /// Codex's `› Ask Codex to do anything`, written exactly as it writes it — and
 /// a ctrl+c on it must leave the person's clipboard as it was. A shell pane,
