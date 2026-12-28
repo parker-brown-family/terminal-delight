@@ -4106,8 +4106,10 @@ struct FindHit {
     title: String,
     line: i32,
     snippet: String,
-    /// Char indices into `snippet` that matched (also column indices).
+    /// Which letters of `snippet` matched, for the highlight.
     positions: Vec<usize>,
+    /// The first and last column they cover, for the selection a jump makes.
+    columns: (usize, usize),
     score: i64,
     /// Global scope only: how many lines matched in this pane (the row shows one).
     same_pane_count: usize,
@@ -10159,7 +10161,7 @@ impl Workspace {
                         .into_iter()
                         .map(|h| mcp::GrepMatch {
                             line: h.line,
-                            col: h.positions.first().copied().unwrap_or(0),
+                            col: h.columns.0,
                             text: h.text,
                         })
                         .collect(),
@@ -18223,7 +18225,7 @@ impl Workspace {
     /// each matching pane contributes one row (its best line + a match count),
     /// ranked by score. Empty query → no results.
     fn compute_find(&self, query: &str, scope: &FindScope, cx: &App) -> Vec<FindHit> {
-        let needle = query.trim().to_ascii_lowercase();
+        let needle = query.trim();
         if needle.is_empty() {
             return Vec::new();
         }
@@ -18250,7 +18252,7 @@ impl Workspace {
                     .filter(|n| !n.is_empty())
                     .or_else(|| (!p.title.is_empty()).then(|| p.shown_title()))
                     .unwrap_or_else(|| mode.clone());
-                let gh = p.search_grid(&needle, CAP);
+                let gh = p.search_grid(needle, CAP);
                 if gh.is_empty() {
                     continue;
                 }
@@ -18267,6 +18269,7 @@ impl Workspace {
                                 line: h.line,
                                 snippet: h.text,
                                 positions: h.positions,
+                                columns: h.columns,
                                 score: h.score,
                                 same_pane_count: 0,
                             });
@@ -18285,6 +18288,7 @@ impl Workspace {
                             line: best.line,
                             snippet: best.text,
                             positions: best.positions,
+                            columns: best.columns,
                             score: best.score,
                             same_pane_count: count,
                         });
@@ -18311,12 +18315,9 @@ impl Workspace {
             return;
         };
         let (tab, line, pane_id) = (hit.tab, hit.line, hit.pane_id);
-        let sel = match (hit.positions.first(), hit.positions.last()) {
-            (Some(&a), Some(&b)) => Some((a, b)),
-            _ => None,
-        };
+        let columns = hit.columns;
         if let Some(p) = hit.pane.upgrade() {
-            p.update(cx, |v, cx| v.scroll_to_line(line, sel, cx));
+            p.update(cx, |v, cx| v.scroll_to_line(line, Some(columns), cx));
         }
         if let Some(t) = self.tabs.get_mut(tab) {
             t.focused = Some(pane_id);
@@ -22225,8 +22226,9 @@ impl Workspace {
         let vrow = ((content_y / map.line_h).max(0.0) as usize).min(map.vrows.len() - 1);
         let vr = &map.vrows[vrow];
         let content_x = (lu * bw - map.pad).max(0.0);
-        let col_in = (content_x / map.glyph_w.max(0.1)).floor() as usize;
-        Some((vr.doc_line, vr.doc_col0 + col_in.min(vr.cols)))
+        let column = (content_x / map.glyph_w.max(0.1)).floor() as usize;
+        let letter = doc::letter_at(&vr.text, column).min(vr.cols);
+        Some((vr.doc_line, vr.doc_col0 + letter))
     }
 
     /// A modified press on a link in the FOCUS reader — the Alt+R reader, and
@@ -54844,6 +54846,9 @@ node = "Leaf"
         // a basename substring (3+ chars, no loc) ranks its candidate first
         assert_eq!(filter_logo_two_field(&cands, "acme", "").first(), Some(&0));
         assert_eq!(filter_logo_two_field(&cands, "icon", "").first(), Some(&2));
+        // A capital letter typed is the same letter.
+        assert_eq!(filter_logo_two_field(&cands, "ICON", "").first(), Some(&2));
+        assert!(filter_logo_two_field(&cands, "", "BRAND").contains(&2));
         // directory text is searched via the IN field, NOT the NAME field now
         assert!(filter_logo_two_field(&cands, "", "brand").contains(&2));
         assert!(!filter_logo_two_field(&cands, "brand", "").contains(&2));

@@ -51,6 +51,47 @@ impl DocLine {
     }
 }
 
+/// The columns a letter fills on the glass: two for `日`, none for a mark drawn
+/// over the letter before it.
+pub fn letter_columns(c: char) -> usize {
+    unicode_width::UnicodeWidthChar::width(c).unwrap_or(1)
+}
+
+/// The columns `text` fills on the glass.
+pub fn columns(text: &str) -> usize {
+    if text.is_ascii() {
+        text.len()
+    } else {
+        text.chars().map(letter_columns).sum()
+    }
+}
+
+/// Which letter of `text` stands at `column`, or how many there are for a
+/// column past the last.
+pub fn letter_at(text: &str, column: usize) -> usize {
+    let mut at = 0;
+    for (i, c) in text.chars().enumerate() {
+        at += letter_columns(c);
+        if column < at {
+            return i;
+        }
+    }
+    text.chars().count()
+}
+
+/// Whether a line can be broken before `c` with no space there: Chinese and
+/// Japanese are written without spaces and wrap between any two letters.
+/// Korean puts spaces between words and wraps at them.
+fn breaks_anywhere(c: char) -> bool {
+    matches!(c,
+        '\u{3000}'..='\u{30ff}'
+        | '\u{3400}'..='\u{4dbf}'
+        | '\u{4e00}'..='\u{9fff}'
+        | '\u{f900}'..='\u{faff}'
+        | '\u{ff00}'..='\u{ff60}'
+        | '\u{20000}'..='\u{3ffff}')
+}
+
 /// An ordered run of logical lines — the reader's coordinate space. A position is
 /// `(line index, char offset)`, which is stable regardless of the width any
 /// surface happens to lay it out at.
@@ -182,11 +223,11 @@ impl Document {
         let src_cols = src_cols.saturating_sub(indent).max(1);
 
         let mut lines: Vec<DocLine> = Vec::with_capacity(trimmed.len());
-        // The logical line under construction, plus the char-width of the last raw
-        // row appended — the row the width test is applied against.
+        // The logical line under construction, plus the columns the last raw row
+        // appended filled — the row the width test is applied against.
         let mut cur: Option<(DocLine, usize)> = None;
         for row in &trimmed {
-            let row_len = row.text.chars().count();
+            let row_len = columns(&row.text);
             if row.text.trim().is_empty() {
                 if let Some((line, _)) = cur.take() {
                     lines.push(line);
@@ -236,11 +277,11 @@ pub struct VisualRow {
     pub runs: Vec<TextRun>,
     pub doc_line: usize,
     pub doc_col0: usize,
-    /// Glyph count painted on this visual row (for hit-clamping a click).
+    /// How many letters this visual row holds (for clamping a click).
     pub cols: usize,
 }
 
-/// Lay a [`Document`] out at `fit_cols` glyphs per line. Pure and width-driven:
+/// Lay a [`Document`] out at `fit_cols` columns per line. Pure and width-driven:
 /// the same document at a narrower glyph yields more text per row, which is the
 /// whole point — a smaller font must show MORE, not merely smaller.
 pub fn layout(doc: &Document, fit_cols: usize) -> Vec<VisualRow> {
@@ -251,9 +292,9 @@ pub fn layout(doc: &Document, fit_cols: usize) -> Vec<VisualRow> {
     out
 }
 
-/// Break one logical line into visual rows at `fit_cols`, preferring a word
-/// boundary and falling back to a hard cap so an over-long token still cannot
-/// spill off the edge.
+/// Break one logical line into visual rows at `fit_cols` columns, preferring a
+/// word boundary and falling back to a hard cap so an over-long token still
+/// cannot spill off the edge. A letter wider than the whole row gets a row.
 fn wrap_doc_line(
     doc_line: usize,
     text: &str,
@@ -277,7 +318,12 @@ fn wrap_doc_line(
     }
     let mut i = 0usize;
     while i < n {
-        let mut end = (i + fit_cols).min(n);
+        let mut filled = letter_columns(chars[i].1);
+        let mut end = i + 1;
+        while end < n && filled + letter_columns(chars[end].1) <= fit_cols {
+            filled += letter_columns(chars[end].1);
+            end += 1;
+        }
         if end < n {
             if let Some(sp) = (i + 1..=end).rev().find(|&k| chars[k].1 == ' ') {
                 end = sp;
@@ -370,7 +416,7 @@ pub enum WrapJoin {
 }
 
 /// Decide how `raw` attaches to the accumulated logical line `acc` whose last raw
-/// row had char-width `prev_len`. A join happens only when that row was at least
+/// row filled `prev_len` columns. A join happens only when that row was at least
 /// half-full, neither side is indented or structural, and the first word of `raw`
 /// could not have fit after it (the width test).
 pub fn wrap_join(acc: &str, prev_len: usize, raw: &str, cols: usize) -> WrapJoin {
@@ -399,10 +445,15 @@ pub fn wrap_join(acc: &str, prev_len: usize, raw: &str, cols: usize) -> WrapJoin
     if !joinable {
         return WrapJoin::Break;
     }
-    let first_word = raw
-        .split_whitespace()
-        .next()
-        .map_or(0, |w| w.chars().count());
+    if raw.chars().next().is_some_and(breaks_anywhere) {
+        // Such a line goes on until a letter of two columns no longer fits.
+        return if prev_len + 1 >= cols {
+            WrapJoin::Glue
+        } else {
+            WrapJoin::Break
+        };
+    }
+    let first_word = raw.split_whitespace().next().map_or(0, columns);
     if prev_len >= cols {
         return full_row_join(acc, first_word, cols);
     }
@@ -422,10 +473,7 @@ pub fn wrap_join(acc: &str, prev_len: usize, raw: &str, cols: usize) -> WrapJoin
 /// (`and-a-` + `longer`): a hyphenating wrapper breaks words there, so it glues
 /// as it always did.
 fn full_row_join(acc: &str, first_word: usize, cols: usize) -> WrapJoin {
-    let last_word = acc
-        .split_whitespace()
-        .next_back()
-        .map_or(0, |w| w.chars().count());
+    let last_word = acc.split_whitespace().next_back().map_or(0, columns);
     let mut tail = acc.chars().rev();
     let hyphen_break = tail.next() == Some('-') && tail.next().is_some_and(char::is_alphanumeric);
     if last_word + first_word > cols || hyphen_break {
@@ -602,6 +650,52 @@ mod tests {
         assert!(narrow.iter().all(|r| r.doc_line == 0));
         assert_eq!(narrow[0].doc_col0, 0);
         assert!(narrow[1].doc_col0 > 0, "the second row starts further in");
+    }
+
+    /// A row is as wide as its letters are drawn. Counted by letters, a row of
+    /// Japanese was laid out at twice the glass and its second half never seen.
+    #[test]
+    fn layout_and_joins_measure_columns_and_not_letters() {
+        let text = "日本語の文章は語の間に空白を置きません";
+        let doc = Document {
+            lines: vec![line(text)],
+        };
+        let rows = layout(&doc, 11);
+        assert!(rows.iter().all(|r| columns(&r.text) <= 11), "{rows:?}");
+        assert_eq!(rows[0].text, "日本語の文");
+        assert_eq!((rows[1].doc_col0, rows[1].cols), (5, 5));
+        let all: String = rows.iter().map(|r| r.text.as_str()).collect();
+        assert_eq!(all, text, "and nothing is lost between rows");
+        // Marks stay with their letter and cost nothing.
+        let hindi = Document {
+            lines: vec![line("नमस्ते")],
+        };
+        assert_eq!(layout(&hindi, columns("नमस्ते")).len(), 1);
+        // A letter too wide for the row still moves on.
+        assert_eq!(layout(&doc, 1).len(), text.chars().count());
+
+        // Which letter a click lands on.
+        assert_eq!(letter_at("a日b", 0), 0);
+        assert_eq!((letter_at("a日b", 1), letter_at("a日b", 2)), (1, 1));
+        assert_eq!((letter_at("a日b", 3), letter_at("a日b", 9)), (2, 3));
+
+        // A full row of Japanese goes on in the next; a short one ended there.
+        let joined = |rows: &[&str], cols: usize| -> Vec<String> {
+            let rows: Vec<DocLine> = rows.iter().map(|r| line(r)).collect();
+            let doc = Document::from_grid_rows(&rows, cols);
+            doc.lines.into_iter().map(|l| l.text).collect()
+        };
+        assert_eq!(joined(&["日本語の文", "章です"], 10), ["日本語の文章です"]);
+        assert_eq!(joined(&["日本語の文", "章です"], 11), ["日本語の文章です"]);
+        assert_eq!(
+            joined(&["日本語。", "次の行です"], 10),
+            ["日本語。", "次の行です"]
+        );
+        // Korean wraps at its spaces.
+        assert_eq!(
+            joined(&["한국어 문장", "입니다"], 12),
+            ["한국어 문장 입니다"]
+        );
     }
 
     #[test]

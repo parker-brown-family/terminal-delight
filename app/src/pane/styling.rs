@@ -242,6 +242,54 @@ mod tests {
         );
     }
 
+    /// What a program asks of its text is what is drawn: marks over a letter,
+    /// slant, a line through, the kind of underline and its colour, and nothing
+    /// at all where it asked for the text to be hidden.
+    #[gpui::test]
+    fn a_programs_text_styles_are_drawn(cx: &mut TestAppContext) {
+        let mut pane = Pane::running(
+            cx,
+            "printf '[\\033[8mkey日\\033[0m] \\033[3mslant\\033[0m \\033[9mgone\\033[0m \
+             \\033[4:3mwavy\\033[0m \\033[4:2mtwice\\033[0m \\033[4;58;5;1mred\\033[0m e\\314\\201nd'; \
+             exec cat",
+        );
+        pane.wait_for("slant");
+        pane.settle();
+        let th = pane.view.read_with(pane.cx, |v, cx| v.resolved_theme(cx));
+        let (text, runs) = styled(&mut pane, &th, false).remove(0);
+        assert!(
+            text.starts_with("[     ] slant gone wavy twice red e\u{301}nd"),
+            "{text:?}"
+        );
+        assert_eq!(runs.iter().map(|r| r.len).sum::<usize>(), text.len());
+        let of = |word: &str| {
+            let at = text.find(word).unwrap();
+            let mut end = 0;
+            runs.iter()
+                .find(|r| {
+                    end += r.len;
+                    at < end
+                })
+                .unwrap()
+                .clone()
+        };
+        assert_eq!(of("slant").font.style, FontStyle::Italic);
+        assert_eq!(of("gone").font.style, FontStyle::Normal);
+        assert!(of("gone").strikethrough.is_some());
+        assert!(of("slant").strikethrough.is_none());
+        assert!(of("wavy").underline.unwrap().wavy);
+        assert!(!of("twice").underline.unwrap().wavy);
+        let red = of("red");
+        assert_ne!(red.underline.unwrap().color, Some(red.color));
+        assert_eq!(
+            of("twice").underline.unwrap().color,
+            Some(of("twice").color)
+        );
+        // The words are still there to copy.
+        let found = pane.read(|v| v.grep_grid("[key日]", 50).len());
+        assert_eq!(found, 1);
+    }
+
     #[gpui::test]
     fn styled_viewport_reuses_only_identical_cells_and_view_state(cx: &mut TestAppContext) {
         let mut pane = Pane::running(

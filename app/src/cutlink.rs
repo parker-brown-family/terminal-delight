@@ -64,7 +64,7 @@ fn cut_row(row: &[char]) -> Option<CutRow> {
     while start < end && matches!(row[start], '<' | '(' | '[' | '`' | '"' | '\'') {
         start += 1;
     }
-    let prefix: String = row[start..end - 1].iter().collect();
+    let prefix: String = row[start..end - 1].iter().filter(|c| **c != '\0').collect();
     let linkish = ["file://", "https://", "http://", "/", "~/"]
         .iter()
         .any(|s| prefix.starts_with(s));
@@ -114,15 +114,27 @@ pub fn cut_rows(grid: &[Vec<char>], vrow: usize, vcol: usize) -> Option<(Vec<Cut
     Some((rows, clicked))
 }
 
-/// Text with everything a renderer adds or takes away gone: space, cell rules
-/// and Markdown's marks. The screen's row and the source's line then compare.
+/// Text with everything a renderer adds or takes away gone: space, the second
+/// cell of a double-width letter, cell rules and Markdown's marks. The screen's row and the source's line then compare.
 fn squash(s: &str) -> String {
     s.chars()
         .filter(|c| {
             !c.is_whitespace()
                 && !matches!(
                     c,
-                    '│' | '┃' | '|' | '*' | '_' | '`' | '\\' | '[' | ']' | '(' | ')' | '<' | '>'
+                    '\0' | '│'
+                        | '┃'
+                        | '|'
+                        | '*'
+                        | '_'
+                        | '`'
+                        | '\\'
+                        | '['
+                        | ']'
+                        | '('
+                        | ')'
+                        | '<'
+                        | '>'
                 )
         })
         .collect()

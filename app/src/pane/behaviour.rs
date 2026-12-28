@@ -136,6 +136,37 @@ fn human_turn_chords_keep_shell_bytes_and_never_leak_from_agents(cx: &mut TestAp
 /// Both CLI carets must lead to the human's turns, skipping replies and the
 /// empty composer. The window's key dispatch is held in main.rs beside its
 /// other chord wiring tests.
+/// A double-width letter fills two cells and is one letter: to a search, to a
+/// copy and to the name of a file.
+#[gpui::test]
+fn double_width_letters_are_found_copied_and_opened_whole(cx: &mut TestAppContext) {
+    let scratch = Scratch::new("wide");
+    let file = scratch.join("日本.md");
+    std::fs::write(&file, "x").unwrap();
+    let shown = file.display().to_string();
+    let mut pane = Pane::running(
+        cx,
+        &format!(
+            "echo 'git commit -m \"日本語 ✅ done\"'; echo; echo '{shown}'; echo ready; exec cat"
+        ),
+    );
+    pane.wait_for("ready");
+
+    let hits = pane.read(|v| v.grep_grid("日本語 ✅ DONE", 200));
+    assert_eq!(hits.len(), 1, "an exact search finds the words as written");
+    assert_eq!(hits[0].text, "git commit -m \"日本語 ✅ done\"");
+    assert_eq!(hits[0].positions, (15..=24).collect::<Vec<_>>());
+    assert_eq!(hits[0].columns, (15, 28), "and says which cells they fill");
+
+    let at = pane.point_at("commit");
+    let copied = pane.read(|v| v.alt_hint_at(at, None)).expect("a copy chip");
+    assert_eq!(copied.text, "git commit -m \"日本語 ✅ done\"");
+
+    let at = pane.point_at(".md");
+    let link = pane.read(|v| v.link_under(at));
+    assert_eq!(link.as_deref(), Some(shown.as_str()));
+}
+
 /// The keys a full-screen program reads, as the bytes that reach it. A program
 /// that turns application cursor keys on knows only that form of a plain arrow:
 /// sent the other, `less` beeps and a curses program reads Escape, `[`, `A`.

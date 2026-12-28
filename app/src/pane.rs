@@ -823,7 +823,7 @@ fn click_mods(m: gpui::Modifiers) -> crate::docopen::Mods {
 /// Peel wrapping brackets/quotes and trailing sentence punctuation off a token
 /// so `(https://x.com),` clicks as `https://x.com`.
 fn trim_link_delims(s: &str) -> String {
-    let mut s = s.trim().to_string();
+    let mut s: String = s.trim().chars().filter(|c| *c != FILLER).collect();
     loop {
         let before = s.clone();
         // a fully-wrapping pair: ( … ), " … ", etc.
@@ -966,6 +966,34 @@ fn continuation_start(rows: &[Vec<char>], wraps: &[bool], r: usize) -> Option<us
             .then_some(0);
     }
     next.iter().position(|c| !c.is_whitespace())
+}
+
+/// The second cell of a double-width letter, in a row read cell by cell. It
+/// keeps every column where it stands on the glass and is no part of the text:
+/// read as a space it would split the name `日本.md` in three.
+const FILLER: char = '\0';
+
+/// The blank a hidden cell is drawn as, as wide as the letter it hides.
+fn blank_for(cell: &crate::vt::Cell) -> &'static str {
+    if cell.flags.contains(Flags::WIDE_CHAR) {
+        "  "
+    } else {
+        " "
+    }
+}
+
+/// What stands in one cell of a row read cell by cell.
+fn cell_letter(cell: &crate::vt::Cell) -> char {
+    if cell
+        .flags
+        .intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER)
+    {
+        FILLER
+    } else if cell.c == '\0' {
+        ' '
+    } else {
+        cell.c
+    }
 }
 
 /// The whitespace-free run of `row` that holds column `col`, as `start..end`.
@@ -1468,13 +1496,13 @@ fn reflow_rows(rows: &[&str], soft: &[bool], cols: usize) -> Vec<LogicalLine> {
         return one_per_row(rows);
     }
     let mut out: Vec<LogicalLine> = Vec::new();
-    // The logical line under construction: its text, the char-width of the last
-    // raw row appended (the row the wrap test is applied against), that row's
+    // The logical line under construction: its text, the columns the last raw row
+    // filled (the row the wrap test is applied against), that row's
     // margin, and the span of input rows it has consumed so far.
     let mut cur: Option<(String, usize, usize, usize, usize)> = None;
     for (i, raw) in rows.iter().enumerate() {
         let raw = *raw;
-        let row_len = raw.chars().count();
+        let row_len = crate::doc::columns(raw);
         let indent = raw.len() - raw.trim_start_matches(' ').len();
         let continues = i > 0 && soft.get(i - 1).copied().unwrap_or(false);
         if continues {
@@ -4128,10 +4156,14 @@ fn grid_row(cells: &[crate::vt::Cell], th: &Theme) -> GridRow {
         {
             continue;
         }
-        let ch = if cell.c == '\0' { ' ' } else { cell.c };
         let color = ansi_to_hsla(cell.fg, th, th.text);
-        let len = ch.len_utf8();
-        text.push(ch);
+        let before = text.len();
+        if cell.flags.contains(Flags::HIDDEN) {
+            text.push_str(blank_for(cell));
+        } else {
+            push_cell(&mut text, cell);
+        }
+        let len = text.len() - before;
         // coalesce identical adjacent styles so a row is a handful of runs
         match runs.last_mut() {
             Some(prev) if prev.color == color => prev.len += len,
@@ -4317,18 +4349,70 @@ fn agent_draft(rows: &[String], cursor: usize, cols: usize) -> Option<String> {
 }
 
 /// One matched line inside a pane's grid: its absolute grid line index, the line
-/// text (built from column 0 so a char index is also its column), and the fuzzy
-/// score + matched char positions — for the snippet highlight and the jump-time
-/// selection of the hit span.
+/// as it reads, the fuzzy score, which letters of it matched (for the snippet's
+/// highlight) and the first and last column they cover (for the selection a jump
+/// makes). A double-width letter fills two columns, so the last two differ.
 pub struct GridHit {
     pub line: i32,
     pub text: String,
     pub score: i64,
     pub positions: Vec<usize>,
+    pub columns: (usize, usize),
 }
 
-/// A lightweight fzf-style fuzzy subsequence match. `needle` must already be
-/// lowercased; `hay` is compared case-insensitively (ASCII fold). Returns `None`
+/// Write what a cell reads as onto `text`: its letter with the marks drawn over
+/// it, a space for a blank, and nothing for the second cell of a wide letter.
+fn push_cell(text: &mut String, cell: &crate::vt::Cell) {
+    if cell
+        .flags
+        .intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER)
+    {
+        return;
+    }
+    text.push(if cell.c == '\0' { ' ' } else { cell.c });
+    text.extend(cell.zerowidth().unwrap_or(&[]));
+}
+
+/// Read a row as text into `text`, and into `starts` the column each of its
+/// letters begins at. A mark begins where its letter does.
+fn read_row<'a>(
+    cells: impl Iterator<Item = &'a crate::vt::Cell>,
+    text: &mut String,
+    starts: &mut Vec<usize>,
+) {
+    text.clear();
+    starts.clear();
+    for (column, cell) in cells.enumerate() {
+        let before = text.len();
+        push_cell(text, cell);
+        starts.extend(text[before..].chars().map(|_| column));
+    }
+}
+
+/// Whether two letters are the same one, capital or not.
+fn same_letter(a: char, b: char) -> bool {
+    if a.is_ascii() && b.is_ascii() {
+        a.eq_ignore_ascii_case(&b)
+    } else {
+        a == b || a.to_lowercase().eq(b.to_lowercase())
+    }
+}
+
+/// Where `needle` first stands in `hay` letter for letter, capitals aside, in
+/// the shape [`fuzzy_match`] answers in. The score is unused.
+fn exact_match(hay: &str, needle: &str) -> Option<(i64, Vec<usize>)> {
+    let needle: Vec<char> = needle.chars().collect();
+    if needle.is_empty() {
+        return None;
+    }
+    let hay: Vec<char> = hay.chars().collect();
+    let at = hay
+        .windows(needle.len())
+        .position(|w| w.iter().zip(&needle).all(|(a, b)| same_letter(*a, *b)))?;
+    Some((0, (at..at + needle.len()).collect()))
+}
+
+/// A lightweight fzf-style fuzzy subsequence match, capitals aside. Returns `None`
 /// unless every needle char appears in order; otherwise `(score, positions)` —
 /// higher score is better (contiguous runs + word-start hits weigh more) and
 /// `positions` are the char indices in `hay` that matched, for highlighting. An
@@ -4347,7 +4431,7 @@ pub(crate) fn fuzzy_match(hay: &str, needle: &str) -> Option<(i64, Vec<usize>)> 
         if ni >= needle.len() {
             break;
         }
-        if hc.to_ascii_lowercase() == needle[ni] {
+        if same_letter(hc, needle[ni]) {
             score += 8;
             // contiguity bonus: adjacent to the previously matched char
             if prev_match == Some(hi.wrapping_sub(1)) {
@@ -6636,7 +6720,7 @@ impl TerminalView {
     pub(crate) fn fixture_screen_text(&self) -> String {
         let (rows, _) = self.grid_snapshot();
         rows.iter()
-            .map(|r| r.iter().collect::<String>())
+            .map(|r| r.iter().collect::<String>().replace(FILLER, " "))
             .collect::<Vec<_>>()
             .join("\n")
     }
@@ -7332,19 +7416,12 @@ impl TerminalView {
                 continue;
             }
             let r = r as usize;
-            if indexed.cell.flags.contains(Flags::WIDE_CHAR_SPACER) {
-                continue;
-            }
             if indexed.cell.flags.contains(Flags::WRAPLINE) {
                 wraps[r] = true;
             }
             let c = indexed.point.column.0;
             if c < cols {
-                grid[r][c] = if indexed.cell.c == '\0' {
-                    ' '
-                } else {
-                    indexed.cell.c
-                };
+                grid[r][c] = cell_letter(&indexed.cell);
             }
         }
         (grid, wraps)
@@ -7359,19 +7436,26 @@ impl TerminalView {
     /// reached the last column, and a space there is part of the line. Its
     /// flag goes along, so the reflow joins it exactly instead of guessing.
     fn grid_logical_lines(&self) -> Vec<LogicalLine> {
-        let (grid, wraps) = self.grid_snapshot();
-        let rows: Vec<String> = grid
-            .iter()
-            .enumerate()
-            .map(|(i, r)| {
-                let row: String = r.iter().collect();
-                if wraps[i] && i + 1 < grid.len() {
-                    row
-                } else {
-                    row.trim_end().to_string()
+        let count = self.grid.rows;
+        let mut rows = vec![String::new(); count];
+        let mut wraps = vec![false; count];
+        {
+            let term = self.session.term.lock();
+            let content = term.renderable_content();
+            let display_offset = content.display_offset as i32;
+            for indexed in content.display_iter {
+                let row = usize::try_from(indexed.point.line.0 + display_offset);
+                if let Some(row) = row.ok().filter(|row| *row < count) {
+                    push_cell(&mut rows[row], &indexed.cell);
+                    wraps[row] |= indexed.cell.flags.contains(Flags::WRAPLINE);
                 }
-            })
-            .collect();
+            }
+        }
+        for (i, row) in rows.iter_mut().enumerate() {
+            if !wraps[i] || i + 1 == count {
+                row.truncate(row.trim_end().len());
+            }
+        }
         let borrowed: Vec<&str> = rows.iter().map(String::as_str).collect();
         reflow_rows(&borrowed, &wraps, self.grid.cols)
     }
@@ -9581,97 +9665,55 @@ impl TerminalView {
         }
     }
 
-    /// Fuzzy-search this pane's grid (scrollback history + visible screen) for
-    /// `needle` (already lowercased). Scans at most the most-recent `cap` lines so
-    /// a deep buffer can't stall the per-keystroke search across many panes. Each
-    /// line is built from column 0 (so a matched char index is also its column);
-    /// blank lines are skipped. Returns the matches newest-last (grid order).
-    pub fn search_grid(&self, needle: &str, cap: usize) -> Vec<GridHit> {
-        if needle.is_empty() {
-            return Vec::new();
-        }
+    /// The most recent `cap` lines of this pane's grid (scrollback and screen) that
+    /// `find` picks out, oldest first; blank lines are skipped. The cap is what
+    /// keeps a search over many deep panes, run on every key, from stalling.
+    fn matching_lines(
+        &self,
+        cap: usize,
+        find: impl Fn(&str) -> Option<(i64, Vec<usize>)>,
+    ) -> Vec<GridHit> {
         let term = self.session.term.lock();
-        let grid = &*term;
-        let cols = grid.columns();
-        let bot = grid.bottommost_line().0;
-        let start = (bot - cap as i32 + 1).max(grid.topmost_line().0);
+        let bot = term.bottommost_line().0;
+        let start = (bot - cap as i32 + 1).max(term.topmost_line().0);
         let mut hits = Vec::new();
-        let mut buf = String::with_capacity(cols);
-        for l in start..=bot {
-            buf.clear();
-            let row = grid.row(Line(l));
-            for c in 0..cols {
-                let ch = row[Column(c)].c;
-                buf.push(if ch == '\0' { ' ' } else { ch });
-            }
-            let trimmed = buf.trim_end();
-            if trimmed.is_empty() {
+        let (mut text, mut starts) = (String::new(), Vec::new());
+        for line in start..=bot {
+            read_row(term.row(Line(line)).iter(), &mut text, &mut starts);
+            let read = text.trim_end();
+            if read.is_empty() {
                 continue;
             }
-            if let Some((score, positions)) = fuzzy_match(trimmed, needle) {
-                hits.push(GridHit {
-                    line: l,
-                    text: trimmed.to_string(),
-                    score,
-                    positions,
-                });
-            }
+            let Some((score, positions)) = find(read) else {
+                continue;
+            };
+            let (Some(&first), Some(&last)) = (positions.first(), positions.last()) else {
+                continue;
+            };
+            // Up to where the next letter begins, so a wide one is taken whole.
+            let next = starts[last..].iter().find(|s| **s > starts[last]);
+            let end = next.map_or(starts[last], |next| next - 1);
+            hits.push(GridHit {
+                line,
+                text: read.to_string(),
+                score,
+                columns: (starts[first], end),
+                positions,
+            });
         }
         hits
     }
 
-    /// Like [`search_grid`](Self::search_grid) but EXACT (case-insensitive
-    /// substring) — for the MCP `grep` tool, where an agent wants precise matches
-    /// rather than the interactive fuzzy ranker. One hit per matching line, with
-    /// the FIRST match's char range in `positions` (`score` unused). Bounded to
-    /// the most-recent `cap` lines so a grep across a busy wall stays cheap.
+    /// Fuzzy-search this pane's grid for `needle`: the find panel's search.
+    pub fn search_grid(&self, needle: &str, cap: usize) -> Vec<GridHit> {
+        self.matching_lines(cap, |line| fuzzy_match(line, needle))
+    }
+
+    /// Search this pane's grid for exactly `needle`, capitals aside: the MCP `grep`
+    /// tool, where an agent wants the words it asked for. One hit per line, at the
+    /// first place it stands.
     pub fn grep_grid(&self, needle: &str, cap: usize) -> Vec<GridHit> {
-        if needle.is_empty() {
-            return Vec::new();
-        }
-        let ndl: Vec<char> = needle.chars().collect();
-        let term = self.session.term.lock();
-        let grid = &*term;
-        let cols = grid.columns();
-        let bot = grid.bottommost_line().0;
-        let start = (bot - cap as i32 + 1).max(grid.topmost_line().0);
-        let mut hits = Vec::new();
-        let mut buf = String::with_capacity(cols);
-        for l in start..=bot {
-            buf.clear();
-            let row = grid.row(Line(l));
-            for c in 0..cols {
-                let ch = row[Column(c)].c;
-                buf.push(if ch == '\0' { ' ' } else { ch });
-            }
-            let trimmed = buf.trim_end();
-            if trimmed.is_empty() {
-                continue;
-            }
-            let hay: Vec<char> = trimmed.chars().collect();
-            if ndl.len() > hay.len() {
-                continue;
-            }
-            let mut matched = None;
-            'outer: for i in 0..=(hay.len() - ndl.len()) {
-                for j in 0..ndl.len() {
-                    if !hay[i + j].eq_ignore_ascii_case(&ndl[j]) {
-                        continue 'outer;
-                    }
-                }
-                matched = Some(i);
-                break;
-            }
-            if let Some(i) = matched {
-                hits.push(GridHit {
-                    line: l,
-                    text: trimmed.to_string(),
-                    score: 0,
-                    positions: (i..i + ndl.len()).collect(),
-                });
-            }
-        }
-        hits
+        self.matching_lines(cap, |line| exact_match(line, needle))
     }
 
     /// Scroll this pane so grid line `line` sits at the top of the viewport, and
@@ -10152,22 +10194,15 @@ impl TerminalView {
             let range = term.selection_range()?;
             let content = term.renderable_content();
             let display_offset = content.display_offset;
-            let mut grid = vec![vec![' '; cols]; rows];
+            let mut grid = vec![vec![String::new(); cols]; rows];
             for indexed in content.display_iter {
                 let r = indexed.point.line.0 + display_offset as i32;
                 if r < 0 || r as usize >= rows {
                     continue;
                 }
-                if indexed.cell.flags.contains(Flags::WIDE_CHAR_SPACER) {
-                    continue;
-                }
                 let c = indexed.point.column.0;
                 if c < cols {
-                    grid[r as usize][c] = if indexed.cell.c == '\0' {
-                        ' '
-                    } else {
-                        indexed.cell.c
-                    };
+                    push_cell(&mut grid[r as usize][c], &indexed.cell);
                 }
             }
             (range.start, range.end, range.is_block, display_offset, grid)
@@ -10181,7 +10216,7 @@ impl TerminalView {
             if g >= rows {
                 continue;
             }
-            let line: String = (c_lo..=c_hi).map(|c| grid[g][c]).collect();
+            let line = grid[g][c_lo..=c_hi].concat();
             out.push_str(line.trim_end());
             out.push('\n');
         }
@@ -11107,6 +11142,13 @@ impl TerminalView {
         // `grade.apply(..)` is bit-identical to `graded(.., &th.grade, ..)` but
         // computes the gamma exponent and channel scalars once, not per cell.
         let grade = GradeCoeffs::new(&th.grade);
+        // The four faces a cell can ask for, by bold and by italic.
+        let faces = [FontWeight::NORMAL, FontWeight::BOLD].map(|weight| {
+            let upright = grid_font(th, weight);
+            let mut italic = upright.clone();
+            italic.style = FontStyle::Italic;
+            [upright, italic]
+        });
 
         for indexed in cells {
             let row = indexed.point.line.0 + display_offset as i32;
@@ -11222,33 +11264,47 @@ impl TerminalView {
                 }
             });
 
-            let weight = if flags.contains(Flags::BOLD) {
-                FontWeight::BOLD
-            } else {
-                FontWeight::NORMAL
-            };
-            let underline = flags.contains(Flags::UNDERLINE).then(|| UnderlineStyle {
-                thickness: px(1.),
-                color: Some(fg),
-                wavy: false,
-            });
+            let font = &faces[usize::from(flags.contains(Flags::BOLD))]
+                [usize::from(flags.contains(Flags::ITALIC))];
+            // gpui draws a line straight or wavy; the double, dotted and dashed
+            // ones are drawn straight.
+            let underline = flags
+                .intersects(Flags::ALL_UNDERLINES)
+                .then(|| UnderlineStyle {
+                    thickness: px(1.),
+                    color: Some(cell.underline_color().map_or(fg, |c| {
+                        grade.apply(ansi_to_hsla(c, th, th.text), Channel::Text)
+                    })),
+                    wavy: flags.contains(Flags::UNDERCURL),
+                });
+            let strikethrough =
+                flags
+                    .contains(Flags::STRIKEOUT)
+                    .then_some(gpui::StrikethroughStyle {
+                        thickness: px(1.),
+                        color: Some(fg),
+                    });
 
             let (text, runs) = &mut lines[row as usize];
-            let ch = if cell.c == '\0' { ' ' } else { cell.c };
-            let ch_len = ch.len_utf8();
-            text.push(ch);
+            let before = text.len();
+            if flags.intersects(Flags::HIDDEN | Flags::LEADING_WIDE_CHAR_SPACER) {
+                text.push_str(blank_for(cell));
+            } else {
+                push_cell(text, cell);
+            }
+            let ch_len = text.len() - before;
 
             let (glyph_text, glyph_runs) = &mut glyphs[row as usize];
-            glyph_text.push(ch);
+            glyph_text.push_str(&text[before..]);
             if let Some(last) = glyph_runs
                 .last_mut()
-                .filter(|r| r.color == glyph_fg && r.font.weight == weight)
+                .filter(|r| r.color == glyph_fg && r.font == *font)
             {
                 last.len += ch_len;
             } else {
                 glyph_runs.push(TextRun {
                     len: ch_len,
-                    font: grid_font(th, weight),
+                    font: font.clone(),
                     color: glyph_fg,
                     background_color: None,
                     underline: None,
@@ -11259,19 +11315,20 @@ impl TerminalView {
             let matches_last = runs.last().is_some_and(|r: &TextRun| {
                 r.color == fg
                     && r.background_color == bg
-                    && r.font.weight == weight
-                    && r.underline.is_some() == underline.is_some()
+                    && r.font == *font
+                    && r.underline == underline
+                    && r.strikethrough == strikethrough
             });
             if matches_last {
                 runs.last_mut().unwrap().len += ch_len;
             } else {
                 runs.push(TextRun {
                     len: ch_len,
-                    font: grid_font(th, weight),
+                    font: font.clone(),
                     color: fg,
                     background_color: bg,
                     underline,
-                    strikethrough: None,
+                    strikethrough,
                 });
             }
         }
@@ -11426,22 +11483,20 @@ fn visual_selection_spans(
     out
 }
 
-/// Flip INVERSE (swap fg/bg) on char columns `c_lo..=c_hi` of one already-built
-/// painted row, in place: expand the row's coalesced runs to per-cell styles, swap
-/// the selected cells (a cell with no background takes `default_bg`), then
-/// re-coalesce. Char column == cell here (one char pushed per non-spacer cell).
+/// Flip INVERSE (swap fg/bg) on columns `c_lo..=c_hi` of one already-built
+/// painted row, in place: expand the row's coalesced runs to per-letter styles,
+/// swap the ones standing in those columns (one with no background takes
+/// `default_bg`), then re-coalesce. A mark goes with the letter it is drawn on.
 /// This applies a selection highlight AFTER the inverted permutation, where rows
 /// are already in visual order, so the highlight is visually contiguous (#149).
 fn invert_run_range(row: &mut (String, Vec<TextRun>), c_lo: usize, c_hi: usize, default_bg: Hsla) {
     let (text, runs) = row;
-    let nchars = text.chars().count();
-    if nchars == 0 || c_lo >= nchars {
+    if c_lo >= crate::doc::columns(text) {
         return;
     }
-    let c_hi = c_hi.min(nchars - 1);
     // Expand coalesced runs → one TextRun per char (run.len is BYTES, so walk the
     // text slice each run covers and clone the style per char).
-    let mut cells: Vec<TextRun> = Vec::with_capacity(nchars);
+    let mut cells: Vec<TextRun> = Vec::with_capacity(text.len());
     let mut byte = 0usize;
     for run in runs.iter() {
         let end = (byte + run.len).min(text.len());
@@ -11457,8 +11512,13 @@ fn invert_run_range(row: &mut (String, Vec<TextRun>), c_lo: usize, c_hi: usize, 
         }
         byte = end;
     }
-    for (i, c) in cells.iter_mut().enumerate() {
-        if i >= c_lo && i <= c_hi {
+    let (mut from, mut to) = (0, 0);
+    for (c, ch) in cells.iter_mut().zip(text.chars()) {
+        let wide = crate::doc::letter_columns(ch);
+        if wide > 0 {
+            (from, to) = (to, to + wide);
+        }
+        if from <= c_hi && to > c_lo {
             let new_fg = c.background_color.unwrap_or(default_bg);
             c.background_color = Some(c.color);
             c.color = new_fg;
@@ -11470,8 +11530,9 @@ fn invert_run_range(row: &mut (String, Vec<TextRun>), c_lo: usize, c_hi: usize, 
         if let Some(last) = merged.last_mut() {
             if last.color == c.color
                 && last.background_color == c.background_color
-                && last.font.weight == c.font.weight
-                && last.underline.is_some() == c.underline.is_some()
+                && last.font == c.font
+                && last.underline == c.underline
+                && last.strikethrough == c.strikethrough
             {
                 last.len += c.len;
                 continue;
@@ -17020,6 +17081,12 @@ mod tests {
         let (start, _) = fuzzy_match("build run", "run").unwrap();
         let (mid, _) = fuzzy_match("overrunner", "run").unwrap();
         assert!(start > mid, "word-start match ranks above mid-word");
+        // a capital on either side, accented or not, is the same letter
+        assert!(fuzzy_match("logo.png", "LOGO").is_some());
+        assert!(fuzzy_match("L'Équipe", "équipe").is_some());
+        assert_eq!(exact_match("un ÉTÉ long", "été").unwrap().1, vec![3, 4, 5]);
+        assert!(exact_match("short", "much longer than it").is_none());
+        assert!(exact_match("anything", "").is_none());
         // non-subsequence and empty needle never match
         assert!(fuzzy_match("hello world", "xyz").is_none());
         assert!(fuzzy_match("anything", "").is_none());
@@ -18612,6 +18679,13 @@ mod tests {
         assert_eq!(row.1[1].background_color, Some(fg)); // bg ← old fg
         assert_eq!(row.1[2].len, 1); // "E" untouched
         assert_eq!(row.1[2].color, fg);
+        // Columns, not letters: `日` stands in 1 and 2, and an accent is taken
+        // with the letter it is on.
+        let mut wide = ("a日e\u{301}z".to_string(), vec![mk("a日e\u{301}z")]);
+        invert_run_range(&mut wide, 2, 3, bg);
+        let lens: Vec<usize> = wide.1.iter().map(|r| r.len).collect();
+        assert_eq!(lens, ["a".len(), "日e\u{301}".len(), "z".len()]);
+        assert_eq!(wide.1[1].background_color, Some(fg));
         // A column range past the row end is a no-op (no panic, no change).
         let mut short = ("AB".to_string(), vec![mk("AB")]);
         invert_run_range(&mut short, 5, 9, bg);
