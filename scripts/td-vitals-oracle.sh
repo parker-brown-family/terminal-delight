@@ -45,7 +45,7 @@ for f in $(ls -S "$HOME"/.claude/projects/*/*.jsonl 2>/dev/null | head -"$N"); d
   # disagree about ABSENCE would have been the one case never checked.
   rs=$("$BIN" agent-vitals "$f" 2>/dev/null |
     jq -c '.[0] | def s: if . == null then null else (.*100|round) end;
-           {w:(.window|s), f:(.fatigue|s), r:(.relevance|s), c:.call, t:.tokens, l:.limit}')
+           {w:(.window|s), f:(.fatigue|s), r:(.relevance|s), c:.call, t:.tokens, l:.limit, h:.turnsLeft}')
   # The unrounded fields, not `.bars.*`. Those are already rounded to one
   # decimal for display, and rounding them again here is a SECOND rounding:
   # a true 58.4635 becomes 58.5 becomes 59, while the Rust side rounds the
@@ -55,7 +55,7 @@ for f in $(ls -S "$HOME"/.claude/projects/*/*.jsonl 2>/dev/null | head -"$N"); d
   js=$(node scripts/td-agent-vitals.mjs "$f" --json 2>/dev/null |
     jq -c '.[0] | def s: if . == null then null else round end;
            {w:(.window.fill|if . == null then null else (.*100|round) end),
-            f:(.fatigue.score|s), r:(.relevance.score|s), c:.call, t:.window.tokens, l:.window.limit}')
+            f:(.fatigue.score|s), r:(.relevance.score|s), c:.call, t:.window.tokens, l:.window.limit, h:.window.turnsLeft}')
 
   if [ -z "$rs" ] || [ -z "$js" ]; then
     continue # a transcript with no assistant turn yet is not a disagreement

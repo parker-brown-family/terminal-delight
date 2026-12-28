@@ -76,11 +76,9 @@ import { basename, dirname, join, resolve } from "node:path";
 // one outranks both — a window that has HELD 550k tokens is not a 200k window,
 // whatever any id claims.
 
-const CONTEXT_LIMITS = [
-  [/\[1m\]/, 1_000_000],
-  [/opus-5|sonnet-5|fable-5/, 200_000],
-  [/opus-4|sonnet-4|haiku-4/, 200_000],
-];
+//
+// Claude Code has since stopped writing the suffix: from Opus 4.7 on, the 1M
+// context is the ordinary one. `app/src/vitals.rs` has the numbers.
 const TIERS = [200_000, 1_000_000];
 const DEFAULT_LIMIT = 200_000;
 
@@ -90,15 +88,20 @@ const AUTOCOMPACT_FLOOR = 0.92;
 
 function nominalLimit(id) {
   if (!id) return 0;
-  for (const [re, n] of CONTEXT_LIMITS) if (re.test(id)) return n;
-  return 0;
+  if (id.includes("[1m]")) return 1_000_000;
+  const v = /(?:opus|sonnet|haiku|fable|mythos)(?:-(\d{1,2})(?!\d)(?:-(\d{1,2})(?!\d))?)?/.exec(id);
+  if (!v) return 0;
+  const [major, minor] = [Number(v[1] || 0), Number(v[2] || 0)];
+  return major > 4 || (major === 4 && minor >= 7) ? 1_000_000 : 200_000;
 }
 
 function contextLimit(m, peak, override = null) {
   if (override) return override;
-  let limit = 0;
-  for (const k of Object.keys(m.cost?.modelUsage || {})) limit = Math.max(limit, nominalLimit(k));
-  if (!limit) limit = nominalLimit(m.model) || DEFAULT_LIMIT;
+  const most = (ids) => ids.reduce((a, k) => Math.max(a, nominalLimit(k)), 0);
+  const costs = Object.keys(m.cost?.modelUsage || {});
+  // the cost record also names models used only for errands: its own model first
+  let limit = m.model ? most(costs.filter((k) => k.startsWith(m.model))) || nominalLimit(m.model) : 0;
+  limit = limit || most(costs) || DEFAULT_LIMIT;
   if (peak > limit) limit = TIERS.find((t) => t >= peak) ?? peak;
   return limit;
 }
@@ -356,8 +359,10 @@ function windowStat(m, override = null) {
     const d = tail[i].ctx - tail[i - 1].ctx;
     if (d > 0) deltas.push(d); // a negative delta is a compaction, not growth
   }
-  const growth = deltas.length ? median(deltas) : 0;
-  const ceiling = limit * AUTOCOMPACT_FLOOR;
+  const growth = Math.round(deltas.length ? median(deltas) : 0);
+  // where this session last compacted by itself, or where it would be aimed at
+  const own = m.compactions.filter((c) => c.trigger === "auto" && c.pre).pop();
+  const ceiling = own ? own.pre : Math.floor(limit * AUTOCOMPACT_FLOOR);
   // Headroom needs a rate AND a place to start from. Substituting zero for the
   // missing half is how a session holding 166k tokens was promised 2,144 turns.
   const turnsLeft =
@@ -368,7 +373,7 @@ function windowStat(m, override = null) {
     tokens: ctx,
     limit,
     fill,
-    growthPerTurn: Math.round(growth),
+    growthPerTurn: growth,
     turnsLeft,
     turns: turns.length,
     peak,
