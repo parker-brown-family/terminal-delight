@@ -440,6 +440,8 @@ impl Workspace {
             });
             // Standing in no project opens on none rather than on whichever
             // repository sorts first.
+            // As any window last left them.
+            self.launch_defaults = launchpref::load();
             let pref = &self.launch_defaults;
             let (draft, pictures, pastes) = self.composer_stash.take().unwrap_or_default();
             self.composer = Some(Composer {
@@ -853,6 +855,7 @@ impl Workspace {
         if stays {
             c.text = EditBuffer::seeded("");
             c.pictures.clear();
+            c.pastes.clear();
             c.focus = entry::Focus::Text;
             c.note = Some(lang::fill(
                 e.composer_started,

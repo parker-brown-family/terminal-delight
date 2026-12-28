@@ -113,6 +113,10 @@ pub fn capture(master: Option<&File>, shell_pid: u32) -> PaneRuntime {
 /// so the first rename took the file away from the second, which failed with a
 /// bare "No such file or directory" (#1628).
 ///
+/// **A link is written through.** `path` may be a link into a dotfiles
+/// repository, and a rename over it would leave the repository with the old text
+/// and the link gone.
+///
 /// That is all it promises. A caller that reads the file, decides, and then
 /// writes still needs a lock around the three, because a write landing in
 /// between makes the decision stale: `Host::writing` is one.
@@ -125,6 +129,8 @@ pub fn write_atomic(path: &Path, body: &str) -> io::Result<()> {
             .mode(0o700)
             .create(dir)?;
     }
+    let real = std::fs::canonicalize(path);
+    let path = real.as_deref().unwrap_or(path);
     let tmp = staging_path(path);
     let written = (|| {
         // 0600 file for the same reason — never world-readable.
@@ -1741,6 +1747,21 @@ mod tests {
         names.sort();
         assert_eq!(names, ["folder", "one.toml"]);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_file_that_is_a_link_is_written_through() {
+        let dir = crate::testsync::Scratch::new("atomic-link");
+        let (theirs, link) = (dir.path().join("dotfiles.toml"), dir.path().join("a.toml"));
+        std::fs::write(&theirs, "old").unwrap();
+        std::os::unix::fs::symlink(&theirs, &link).unwrap();
+        write_atomic(&link, "new").unwrap();
+        assert!(link.is_symlink());
+        assert_eq!(std::fs::read_to_string(&theirs).unwrap(), "new");
+        // One that leads nowhere has nothing to write through.
+        std::fs::remove_file(&theirs).unwrap();
+        write_atomic(&link, "again").unwrap();
+        assert_eq!(std::fs::read_to_string(&link).unwrap(), "again");
     }
 
     #[test]

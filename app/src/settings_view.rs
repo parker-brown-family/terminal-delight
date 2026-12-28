@@ -195,17 +195,26 @@ impl Workspace {
 
     /// A page came on screen. The Worktrees page looks for worktrees the
     /// first time it shows, so the review is there without a press.
+    ///
+    /// Every window writes the same few files, so a page shows them as they are
+    /// now. A press on the worktree rules or the launch defaults saves all of
+    /// them, and would put back what another window has changed since.
     fn settings_landed(&mut self, cx: &mut Context<Self>) {
-        if self.settings.as_ref().map(|b| b.page) == Some(Page::Worktrees)
-            && self.wt_review.got.is_none()
-            && !self.wt_review.busy
-        {
-            self.wt_look(cx);
-        }
-        // Issue 196: this machine's other sessions are looked for as the
-        // Environments page lands, in any window, scratch ones included.
-        if self.settings.as_ref().map(|b| b.page) == Some(Page::Environments) {
-            self.local_look(cx);
+        match self.settings.as_ref().map(|b| b.page) {
+            Some(Page::Worktrees) => {
+                if self.wt_review.fixture.is_none() {
+                    self.wt_prefs = wtclean::load(&instance::config_dir());
+                }
+                if self.wt_review.got.is_none() && !self.wt_review.busy {
+                    self.wt_look(cx);
+                }
+            }
+            Some(Page::Providers) => self.launch_defaults = launchpref::load(),
+            Some(Page::Threads) => self.agents_prefs = agentcfg::load(),
+            // Issue 196: this machine's other sessions are looked for as the
+            // Environments page lands, in any window, scratch ones included.
+            Some(Page::Environments) => self.local_look(cx),
+            _ => {}
         }
     }
 
