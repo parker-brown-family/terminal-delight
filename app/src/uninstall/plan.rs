@@ -198,6 +198,14 @@ const SIBLING_BINS: [&str; 5] = [
 /// Children of TD's data directory that TD itself writes.
 const DATA_OWN: [&str; 3] = ["skills", "keys.html", "demo-logos"];
 
+/// The file behind a link. The worker edits only a regular file, and every
+/// later step waits on the edits, so a settings file kept in a dotfiles
+/// repository and linked into place stopped the whole removal. Followed here,
+/// where the plan is made, so the person reviews the file that will change.
+fn real(p: PathBuf) -> PathBuf {
+    std::fs::canonicalize(&p).unwrap_or(p)
+}
+
 struct Builder {
     steps: Vec<Step>,
     reports: Vec<Report>,
@@ -316,6 +324,7 @@ pub(crate) fn plan(i: &Inputs) -> Plan {
             }
         }
     }
+    let mut candidates: Vec<PathBuf> = candidates.into_iter().map(real).collect();
     candidates.sort();
     candidates.dedup();
     for file in candidates {
@@ -338,7 +347,9 @@ pub(crate) fn plan(i: &Inputs) -> Plan {
             .iter()
             .flat_map(|rc| rc.lines.iter())
             .filter_map(|l| match l {
-                Line::Hook { settings, command } if *settings == file => Some(command.clone()),
+                Line::Hook { settings, command } if real(settings.clone()) == file => {
+                    Some(command.clone())
+                }
                 _ => None,
             })
             .collect();
@@ -499,7 +510,7 @@ pub(crate) fn plan(i: &Inputs) -> Plan {
             Line::Block { file, open } if open == blocks::OPEN => Some(file.clone()),
             _ => None,
         });
-    let bindings = block_line.unwrap_or_else(|| r.config_base.join("hypr/bindings.lua"));
+    let bindings = real(block_line.unwrap_or_else(|| r.config_base.join("hypr/bindings.lua")));
     let key_dest = receipt_file(&receipts, "td-keybindings")
         .and_then(|p| p.parent().map(Path::to_path_buf))
         .unwrap_or_else(|| r.bin.clone());

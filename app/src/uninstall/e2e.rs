@@ -353,6 +353,35 @@ fn keep_records_removes_the_application_and_reports_the_rest() {
     assert!(out.join("receipt.md").exists() && out.join("receipt.json").exists());
 }
 
+/// Settings linked in from a dotfiles repository. The worker will not write
+/// through a link, and every later step waits on these edits.
+#[test]
+fn settings_that_are_links_do_not_stop_the_removal() {
+    let fx = Fx::new("links");
+    let h = |s: &str| fx.root.join(s);
+    for (link, file) in [
+        (".claude/settings.json", "dotfiles/claude.json"),
+        (".config/hypr/bindings.lua", "dotfiles/bindings.lua"),
+    ] {
+        std::fs::create_dir_all(h("dotfiles")).unwrap();
+        std::fs::rename(h(link), h(file)).unwrap();
+        std::os::unix::fs::symlink(h(file), h(link)).unwrap();
+    }
+    let (p, fresh) = (fx.plan(Retention::Keep), fx.plan(Retention::Keep));
+    let rc = apply(&p, &fresh, &fx.roots(), &out(&fx), &mut fake(false));
+    let stuck: Vec<_> = rc
+        .outcomes
+        .iter()
+        .filter(|o| matches!(o.status, Status::Failed | Status::Blocked))
+        .collect();
+    assert!(stuck.is_empty(), "{stuck:#?}");
+    assert!(h(".claude/settings.json").is_symlink() && h(".config/hypr/bindings.lua").is_symlink());
+    let settings = std::fs::read_to_string(h("dotfiles/claude.json")).unwrap();
+    assert!(settings.contains("someone-elses-hook") && !settings.contains("td-agent-hooks"));
+    let bindings = std::fs::read_to_string(h("dotfiles/bindings.lua")).unwrap();
+    assert_eq!(bindings, "-- mine\n\n-- also mine\n");
+}
+
 #[test]
 fn delete_and_export_remove_records_only_after_the_export() {
     let fx = Fx::new("export");
