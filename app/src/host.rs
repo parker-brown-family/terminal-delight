@@ -240,9 +240,9 @@ impl Listener for HostProxy {
     fn send_event(&self, event: TermEvent) {
         match &event {
             TermEvent::Title(title) => {
-                *self.title.lock().expect("title lock") = Some(title.clone());
+                *self.title.held() = Some(title.clone());
             }
-            TermEvent::ResetTitle => *self.title.lock().expect("title lock") = None,
+            TermEvent::ResetTitle => *self.title.held() = None,
             _ => {}
         }
         let _ = self.events.send(event);
@@ -327,7 +327,7 @@ impl HostPane {
     /// The title goes in front of the paint rather than after it, so the
     /// snapshot still ends with its modes and its tail stays recognisable.
     fn snapshot(&self, term: &vt::Term) -> Vec<u8> {
-        let mut out = match self.title.lock().expect("title lock").as_deref() {
+        let mut out = match self.title.held().as_deref() {
             Some(title) => gridwire::title_sequence(title).into_bytes(),
             None => Vec::new(),
         };
@@ -1626,9 +1626,7 @@ fn classify_foreground(master: &File, shell_pid: u32) -> Option<WireMode> {
         return Some(WireMode::Shell);
     }
     let comm = std::fs::read_to_string(format!("/proc/{pgid}/comm")).unwrap_or_default();
-    let cmdline = std::fs::read_to_string(format!("/proc/{pgid}/cmdline"))
-        .unwrap_or_default()
-        .replace('\0', " ");
+    let cmdline = crate::session::proc_words(pgid as u32);
     let mode = classify(&comm, &cmdline);
     let environment = std::fs::read(format!("/proc/{pgid}/environ")).ok();
     Some(classify_local(mode, environment.as_deref()))
@@ -1640,7 +1638,7 @@ fn classify(comm: &str, cmdline: &str) -> WireMode {
     let comm = comm.trim();
     if crate::pane::runs_claude(comm, cmdline) {
         WireMode::Claude
-    } else if comm == "codex" || cmdline.contains("/codex") {
+    } else if crate::pane::runs_codex(comm, cmdline) {
         WireMode::Codex
     } else if matches!(comm, "ssh" | "mosh-client" | "et" | "telnet") {
         WireMode::Remote
@@ -1816,11 +1814,14 @@ fn control_loop(
             format!(r#"{{"reply":"error","msg":"could not encode a reply: {e}"}}"#)
         });
         out.push('\n');
-        if !conn.say(&out) {
-            return;
-        }
+        let heard = conn.say(&out);
+        // Before asking whether the answer landed: a client may say "stand
+        // down" and hang up, and the host has already checkpointed for it.
         if shutting {
             host.stop();
+            return;
+        }
+        if !heard {
             return;
         }
         line.clear();
@@ -3099,6 +3100,21 @@ mod owning {
             "a connection that skipped the greeting could not stop the host — \
              which is the version-break path, and it has to work"
         );
+    }
+
+    /// A window that asks the host to stand down may be gone before the answer
+    /// is written. The host has checkpointed for it by then, and a host that
+    /// stays up holds the session's name against the build that asked.
+    /// Mutation: looking at whether the answer landed first fails here.
+    #[test]
+    fn a_host_told_to_stand_down_by_a_client_that_hung_up_still_goes() {
+        let host = Host::with_shell("test", None);
+        let (client, server) = UnixStream::pair().expect("pair");
+        let reader = BufReader::new(server.try_clone().expect("clone"));
+        let conn = Arc::new(Conn::new(1, server, None));
+        drop(client);
+        control_loop(&host, &conn, "{\"verb\":\"shutdown\"}\n".into(), reader);
+        assert!(host.shutdown.load(Ordering::SeqCst));
     }
 
     #[test]

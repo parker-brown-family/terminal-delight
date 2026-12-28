@@ -851,8 +851,8 @@ mod tests {
 
     /// The id lands on a command line after `--resume`, which takes an
     /// optional value, and names a file: only the 36-character form passes.
-    /// `safe_resume_id`, the check a wake uses, lets a leading dash through,
-    /// which here would be read as a flag.
+    /// `safe_resume_id`, the check a wake uses, refuses a leading dash too
+    /// (issue #1641) but lets shorter ids through.
     #[test]
     fn only_a_session_id_can_be_forked() {
         for bad in [
@@ -871,9 +871,10 @@ mod tests {
             assert!(err.contains("not a Claude session id"), "{bad:?}: {err}");
         }
         assert!(session_id_ok(ID));
-        assert!(crate::session::safe_resume_id(
+        assert!(!crate::session::safe_resume_id(
             "--dangerously-skip-permissions"
         ));
+        assert!(crate::session::safe_resume_id("583e18a1"));
     }
 
     /// A fork is refused unless its conversation is saved with something said

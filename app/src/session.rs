@@ -97,7 +97,7 @@ pub fn capture(master: Option<&File>, shell_pid: u32) -> PaneRuntime {
     let cwd = proc_cwd(fg).or_else(|| proc_cwd(shell_pid));
     let resume = if fg != shell_pid {
         let comm = proc_read(fg, "comm");
-        let cmdline = proc_cmdline(fg);
+        let cmdline = proc_words(fg);
         agent_resume(&comm, &cmdline, cwd.as_deref(), Path::new(&home()), fg)
     } else {
         None
@@ -193,8 +193,38 @@ fn proc_read(pid: u32, what: &str) -> String {
     std::fs::read_to_string(format!("/proc/{pid}/{what}")).unwrap_or_default()
 }
 
+/// A process's command line for a person to read.
 fn proc_cmdline(pid: u32) -> String {
     proc_read(pid, "cmdline").replace('\0', " ")
+}
+
+/// A process's command line for this module to read: one word per argument.
+pub(crate) fn proc_words(pid: u32) -> String {
+    command_words(&proc_read(pid, "cmdline"))
+}
+
+/// `/proc/<pid>/cmdline` as words that `split_whitespace` gives back one
+/// argument at a time.
+///
+/// The kernel separates arguments with NUL, and turning those into spaces loses
+/// where an argument ends. A prompt is one argument with spaces in it, so
+/// `claude "what does --dangerously-skip-permissions do?"` read as a pane
+/// launched with that flag, and [`carried_flags`] typed it back on restore. The
+/// spaces inside an argument become U+001F, which no flag, id or path we accept
+/// contains. A line with no NUL inside it is a title the program wrote over its
+/// own arguments (`npm exec …`) and is left as words.
+fn command_words(raw: &str) -> String {
+    let raw = raw.trim_end_matches('\0');
+    if !raw.contains('\0') {
+        return raw.to_string();
+    }
+    raw.split('\0')
+        .map(|arg| match arg {
+            "" => "\u{1f}".to_string(),
+            arg => arg.replace(char::is_whitespace, "\u{1f}"),
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 fn home() -> String {
@@ -292,7 +322,7 @@ fn agent_resume(
             // --continue picks the most recent conversation for this cwd
             None => format!("claude --continue{flags}"),
         })
-    } else if c == "codex" || cmdline.contains("/codex") || cmdline.starts_with("codex ") {
+    } else if crate::pane::runs_codex(c, cmdline) {
         let id = pick_session(
             codex_session_from_fds(pid, home).or_else(|| {
                 arg_after(cmdline, &["resume", "--resume"])
@@ -360,8 +390,11 @@ fn looks_like_uuid(v: &str) -> bool {
 /// into a fresh shell, so it must not be able to break out of the command.
 /// Session ids are uuids (hex + dashes) or transcript filename stems; allow
 /// only those plain characters and reject shell metacharacters / whitespace.
+/// It may not begin with a dash either: `--resume` takes an optional value, so
+/// an id shaped like a flag would be read as one (issue #1641).
 pub(crate) fn safe_resume_id(id: &str) -> bool {
     !id.is_empty()
+        && !id.starts_with('-')
         && id.len() <= 128
         && id
             .chars()
@@ -574,7 +607,31 @@ fn codex_rollout_for(cwd: &str, home: &Path) -> Option<PathBuf> {
         .into_iter()
         .rev()
         .take(20)
-        .find(|p| rollout_head(p).contains(cwd))
+        .find(|p| rollout_cwd(&rollout_head(p)).as_deref() == Some(cwd))
+}
+
+/// The directory a rollout's first record says its conversation is in.
+///
+/// Read as the field it is. Looking for the path anywhere in the head gave a
+/// pane in `~/Work` the conversation of one in `~/Work/project` (issue #584).
+/// The head can be cut mid-record, so this reads the one string rather than
+/// parsing the record.
+fn rollout_cwd(head: &str) -> Option<String> {
+    let at = head.find("\"cwd\"")? + "\"cwd\"".len();
+    let value = head[at..].trim_start().strip_prefix(':')?;
+    serde_json::Deserializer::from_str(value)
+        .into_iter::<String>()
+        .next()?
+        .ok()
+}
+
+/// The rollout file of Codex conversation `session`, wherever it is filed.
+pub(crate) fn codex_rollout_named(session: &str, home: &Path) -> Option<PathBuf> {
+    let mut rollouts = vec![];
+    collect_jsonl(&home.join(".codex/sessions"), &mut rollouts, 4);
+    rollouts
+        .into_iter()
+        .find(|p| is_codex_rollout_of(p, home, session))
 }
 
 /// How much of a rollout's start [`codex_rollout_for`] matches a cwd against:
@@ -808,18 +865,11 @@ pub fn is_codex_rollout_of(path: &Path, home: &Path, session: &str) -> bool {
 pub fn codex_declared_session(agent_pid: u32, home: &Path) -> Option<String> {
     codex_session_from_fds(agent_pid, home)
         .or_else(|| {
-            arg_after(&proc_cmdline_of(agent_pid), &["resume", "--resume"])
+            arg_after(&proc_words(agent_pid), &["resume", "--resume"])
                 .filter(|v| looks_like_uuid(v))
                 .map(str::to_string)
         })
         .filter(|id| safe_resume_id(id))
-}
-
-/// A live process's command line, space-joined. Exposed so a caller that has a
-/// pid can ask what the process was started with rather than trusting a
-/// command string this module itself synthesised.
-pub fn proc_cmdline_of(pid: u32) -> String {
-    proc_cmdline(pid)
 }
 
 /// First open file descriptor of `pid` that resolves to a `*.jsonl` under
@@ -1099,6 +1149,113 @@ mod tests {
         assert!(!safe_resume_id("a;b"));
         assert!(!safe_resume_id("$(whoami)"));
         assert!(!safe_resume_id(""));
+        // Issue #1641: a flag is made of the same characters an id is.
+        assert!(!safe_resume_id("--dangerously-skip-permissions"));
+        assert!(!safe_resume_id("-r"));
+    }
+
+    /// What a person asked an agent is not how they launched it. The words of a
+    /// prompt used to be read as flags, so a question about skipping permissions
+    /// came back from a restart as an agent that skips them. Mutation: making
+    /// `command_words` a plain `replace('\0', " ")` fails every line.
+    #[test]
+    fn a_prompt_that_names_a_flag_does_not_set_it() {
+        let home = Path::new("/nonexistent");
+        let resumed =
+            |raw: &str| agent_resume("claude", &command_words(raw), Some("/tmp"), home, 0).unwrap();
+        for prompt in [
+            "what does --dangerously-skip-permissions do?",
+            "compare --model opus with --effort max",
+            "explain claude --resume abc123 to me",
+            "one\n--dangerously-skip-permissions\ttwo",
+        ] {
+            assert_eq!(
+                resumed(&format!("claude\0{prompt}\0")),
+                "claude --continue",
+                "{prompt}"
+            );
+        }
+        // The flags beside a prompt are still the launch's own.
+        assert_eq!(
+            resumed("claude\0--model\0opus\0fix the --effort low bug\0"),
+            "claude --continue --model opus"
+        );
+        // An empty argument is an argument: it is not skipped to reach the next.
+        assert_eq!(resumed("claude\0--model\0\0opus\0"), "claude --continue");
+        // A title a program wrote over its arguments has no NULs to keep.
+        assert_eq!(
+            command_words("npm exec @openai/codex\0\0"),
+            "npm exec @openai/codex"
+        );
+    }
+
+    /// The same, asked of a real process: what the kernel hands back is what
+    /// `command_words` was written for.
+    #[test]
+    fn a_live_process_is_read_one_argument_at_a_time() {
+        let mut child = std::process::Command::new("sh")
+            .args([
+                "-c",
+                "read _; exit",
+                "what does --dangerously-skip-permissions do?",
+            ])
+            .stdin(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        // The kernel lets `spawn` return a moment before it has put the new
+        // program's arguments in place, and a busy machine shows the gap.
+        let mut words = String::new();
+        crate::testsync::soon(|| {
+            words = proc_words(child.id());
+            !words.is_empty()
+        });
+        let _ = child.kill();
+        let _ = child.wait();
+        assert_eq!(words.split_whitespace().count(), 4, "{words:?}");
+        assert_eq!(carried_flags(&words), "");
+    }
+
+    /// `vim ~/Work/codex-tools/x` was saved as `codex resume --last`.
+    #[test]
+    fn an_editor_open_on_a_codex_path_gets_no_resume() {
+        let home = Path::new("/nonexistent");
+        for (comm, cmdline) in [
+            ("vim", "vim /home/p/Work/codex-tools/x.rs"),
+            ("less", "less /home/p/.config/codex/config.toml"),
+        ] {
+            assert_eq!(agent_resume(comm, cmdline, Some("/tmp"), home, 0), None);
+        }
+    }
+
+    /// Issue #584: a directory is matched whole. The newest rollout belongs to a
+    /// folder inside the pane's, which a substring match took for the pane's own.
+    #[test]
+    fn a_rollout_in_a_folder_below_is_not_this_folders() {
+        let home = tmp_home("rollout-nested");
+        let day = home.join(".codex/sessions/2026/12/28");
+        std::fs::create_dir_all(&day).unwrap();
+        let write = |id: &str, cwd: &str, age: u64| {
+            let path = day.join(format!("rollout-2026-12-28T09-00-00-{id}.jsonl"));
+            let cwd = serde_json::to_string(cwd).unwrap();
+            let line = format!(r#"{{"type":"session_meta","payload":{{"id":"{id}","cwd":{cwd},"#);
+            std::fs::write(&path, line).unwrap();
+            let at = SystemTime::now() - Duration::from_secs(age);
+            File::options()
+                .write(true)
+                .open(&path)
+                .unwrap()
+                .set_modified(at)
+                .unwrap();
+            path
+        };
+        let mine = write(ID_A, "/home/p/Work", 60);
+        let below = write(ID_B, "/home/p/Work/project", 0);
+        assert_eq!(codex_transcript("/home/p/Work", &home), Some(mine));
+        assert_eq!(codex_transcript("/home/p/Work/project", &home), Some(below));
+        assert_eq!(codex_transcript("/home/p", &home), None);
+        // A path JSON has to escape is still the same path.
+        let odd = write("0199aaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee", "/w/a \"b\"\\c", 0);
+        assert_eq!(codex_transcript("/w/a \"b\"\\c", &home), Some(odd));
     }
 
     #[test]
@@ -1660,17 +1817,17 @@ pub fn probe_external(shell_pid: u32, home: &Path) -> Result<ProbeReport, String
     if comm.is_empty() {
         return Err(format!("foreground group {fg_pid} vanished mid-probe"));
     }
-    let cmdline = proc_cmdline(fg_pid);
+    let words = proc_words(fg_pid);
     let cwd = proc_cwd(fg_pid).or_else(|| proc_cwd(shell_pid));
-    let resume = agent_resume(&comm, &cmdline, cwd.as_deref(), home, fg_pid);
-    let kind = classify(tpgid == pgrp, &comm, &cmdline, resume.as_deref());
+    let resume = agent_resume(&comm, &words, cwd.as_deref(), home, fg_pid);
+    let kind = classify(tpgid == pgrp, &comm, &words, resume.as_deref());
     Ok(ProbeReport {
         shell_pid,
         fg_pid,
         kind,
         comm,
         cwd,
-        cmdline,
+        cmdline: proc_cmdline(fg_pid),
         resume,
     })
 }
