@@ -289,7 +289,10 @@ mod tests {
         };
         assert!(answers(run("echo default"), true), "clicked");
         assert!(answers(run("exit 0"), false), "gone by itself");
-        assert!(FEW.open.lock().unwrap().is_empty(), "both are finished with");
+        assert!(
+            FEW.open.lock().unwrap().is_empty(),
+            "both are finished with"
+        );
 
         let never = dir.join("never");
         let c = std::ffi::CString::new(never.to_str().unwrap()).unwrap();

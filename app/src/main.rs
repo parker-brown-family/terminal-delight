@@ -4122,11 +4122,11 @@ enum FindScope {
 
 /// One row in the find panel: a matched line in a pane, carrying everything to
 /// render it (mode label, title, snippet + match highlight) and to jump to it
-/// (the pane handle + its tab, the grid line, and the matched column span).
+/// (the pane, the grid line, and the matched column span). The pane's tab is
+/// looked up at the jump, since tabs move while the panel is open.
 struct FindHit {
     pane: gpui::WeakEntity<TerminalView>,
     pane_id: EntityId,
-    tab: usize,
     mode: String,
     is_agent: bool,
     title: String,
@@ -4192,7 +4192,9 @@ struct LogoPicker {
     loc: EditBuffer,
     /// Which field typing edits (Tab toggles).
     field: LogoField,
+    /// Always a row that is drawn, and kept in sight by `scroll`.
     selected: usize,
+    scroll: gpui::ScrollHandle,
     /// CACHED filtered + ranked indices into `candidates`, recomputed only when
     /// a field edits (NOT per render — that was the old slowness).
     order: Vec<usize>,
@@ -4217,7 +4219,10 @@ struct AgentLauncher {
     /// Cached ranked indices into `projects`, recomputed only when the query
     /// edits — the logo picker's lesson about per-render ranking.
     order: Vec<usize>,
+    /// Always a row that is drawn, and kept in sight by `scroll`: Enter starts
+    /// an agent in it.
     selected: usize,
+    scroll: gpui::ScrollHandle,
     harness: launcher::Harness,
     model_id: Option<String>,
     effort: Option<String>,
@@ -4243,7 +4248,13 @@ struct SkillsForm {
 impl AgentLauncher {
     fn recompute(&mut self) {
         self.order = launcher::filter(&self.projects, &self.query.text());
-        self.selected = self.selected.min(self.order.len().saturating_sub(1));
+        self.select(self.selected);
+    }
+
+    fn select(&mut self, row: usize) {
+        let drawn = self.order.len().min(launcher::MAX_ROWS);
+        self.selected = row.min(drawn.saturating_sub(1));
+        self.scroll.scroll_to_item(self.selected);
     }
 
     fn catalog(&self) -> model_catalog::Snapshot {
@@ -4289,15 +4300,24 @@ impl LogoPicker {
         logo_dedupe_by_best_tier(&mut self.candidates);
         logo_sort_by_rank(&mut self.candidates);
         self.recompute();
-        self.selected = sel_path
-            .and_then(|p| {
-                self.order
-                    .iter()
-                    .position(|&i| self.candidates[i].path == p)
-            })
-            .unwrap_or(0);
+        let kept = sel_path.and_then(|p| {
+            self.order
+                .iter()
+                .position(|&i| self.candidates[i].path == p)
+        });
+        self.select(kept.unwrap_or(0));
+    }
+
+    fn select(&mut self, row: usize) {
+        let drawn = self.order.len().min(LOGO_ROWS);
+        self.selected = row.min(drawn.saturating_sub(1));
+        // The header is the list's first child: see `render_logo_picker`.
+        self.scroll.scroll_to_item(self.selected + 1);
     }
 }
+
+/// Images listed at most; the filter is how a person reaches the rest.
+const LOGO_ROWS: usize = 200;
 
 #[derive(Clone)]
 struct LogoCandidate {
@@ -14624,6 +14644,14 @@ impl Workspace {
             at += 1;
         }
 
+        let back: Vec<TabId> = landed.iter().filter_map(|&i| self.tab_id(i)).collect();
+        let mut panes = vec![];
+        for &i in &landed {
+            self.tabs[i].root.leaves(&mut panes);
+        }
+        let panes: Vec<_> = panes.into_iter().cloned().collect();
+        self.give_up_taken_keys(&back, &panes, cx);
+
         if let Some(k) = held_active.and_then(|k| landed.get(k).copied()) {
             self.activate_tab(k, window, cx);
         } else if let Some(&first) = landed.first() {
@@ -14633,6 +14661,34 @@ impl Workspace {
         self.save(cx);
         cx.notify();
         true
+    }
+
+    /// A letter belongs to one tab and a number to one pane. What came back from
+    /// being closed gives up any that was given to another in the meantime.
+    fn give_up_taken_keys(
+        &mut self,
+        tabs: &[TabId],
+        panes: &[Entity<TerminalView>],
+        cx: &mut Context<Self>,
+    ) {
+        let taken: Vec<char> = self
+            .tabs
+            .iter()
+            .filter(|t| !tabs.contains(&t.id))
+            .filter_map(|t| t.hotkey)
+            .collect();
+        for t in self.tabs.iter_mut().filter(|t| tabs.contains(&t.id)) {
+            t.hotkey.take_if(|c| taken.contains(c));
+        }
+        let taken: Vec<u8> = self
+            .all_leaves()
+            .iter()
+            .filter(|p| !panes.contains(p))
+            .filter_map(|p| p.read(cx).mark)
+            .collect();
+        for p in panes {
+            p.update(cx, |v, _| v.mark.take_if(|m| taken.contains(m)));
+        }
     }
 
     /// The group tab `i` is in and the project it hangs from, to be held with it.
@@ -14709,6 +14765,7 @@ impl Workspace {
             project,
         } = p;
 
+        let pane = leaf.clone();
         // 1 — the seat. The anchor is the sibling it shared a split with, so
         // finding it means the split can be rebuilt exactly as it was.
         let is_anchor = |n: &Node| anchor.matches(n);
@@ -14764,6 +14821,8 @@ impl Workspace {
         }
 
         if let Some((i, landed)) = at {
+            let own = self.tab_id(i).filter(|_| landed == Landed::NewTab);
+            self.give_up_taken_keys(own.as_slice(), &[pane], cx);
             self.bay_says = Some((BaySays::Reopened(landed), Instant::now()));
             self.activate_tab(i, window, cx);
         }
@@ -18073,6 +18132,7 @@ impl Workspace {
             projects,
             order: Vec::new(),
             selected: 0,
+            scroll: gpui::ScrollHandle::new(),
             harness,
             model_id: pref.model.clone().filter(|id| id != "configured"),
             effort: pref.effort.clone(),
@@ -18313,6 +18373,7 @@ impl Workspace {
             loc: EditBuffer::seeded(""),
             field: LogoField::Name,
             selected: 0,
+            scroll: gpui::ScrollHandle::new(),
             order,
             candidates,
             scanning: true,
@@ -18378,7 +18439,7 @@ impl Workspace {
         // a global search sweeps many deep-scrollback panes at once.
         const CAP: usize = 2500;
         let mut hits: Vec<FindHit> = Vec::new();
-        for (ti, tab) in self.tabs.iter().enumerate() {
+        for tab in &self.tabs {
             let mut leaves = vec![];
             tab.root.leaves(&mut leaves);
             for leaf in leaves {
@@ -18407,7 +18468,6 @@ impl Workspace {
                             hits.push(FindHit {
                                 pane: leaf.downgrade(),
                                 pane_id: id,
-                                tab: ti,
                                 mode: mode.clone(),
                                 is_agent,
                                 title: title.clone(),
@@ -18426,7 +18486,6 @@ impl Workspace {
                         hits.push(FindHit {
                             pane: leaf.downgrade(),
                             pane_id: id,
-                            tab: ti,
                             mode,
                             is_agent,
                             title,
@@ -18459,15 +18518,17 @@ impl Workspace {
             cx.notify();
             return;
         };
-        let (tab, line, pane_id) = (hit.tab, hit.line, hit.pane_id);
-        let columns = hit.columns;
+        let (line, columns, pane_id) = (hit.line, hit.columns, hit.pane_id);
         if let Some(p) = hit.pane.upgrade() {
             p.update(cx, |v, cx| v.scroll_to_line(line, Some(columns), cx));
         }
-        if let Some(t) = self.tabs.get_mut(tab) {
-            t.focused = Some(pane_id);
+        match self.tab_with_leaf(pane_id) {
+            Some(tab) => {
+                self.tabs[tab].focused = Some(pane_id);
+                self.activate_tab(tab, window, cx);
+            }
+            None => self.focus_active(window, cx),
         }
-        self.activate_tab(tab, window, cx);
         cx.notify();
     }
 
@@ -18880,7 +18941,7 @@ impl Workspace {
                             &[&proj, &grp],
                             &format!("{} · {}", count(leaves.len(), Noun::Pane), age(tab_touch)),
                         ),
-                        target: Target::Tab(index),
+                        target: Target::Tab(tab.id.0),
                     });
                     for leaf in leaves {
                         let pane_age = age(touch(leaf));
@@ -18944,8 +19005,11 @@ impl Workspace {
         let branch = match target {
             Some(lookup::Target::Project(id)) => Some(BarBranch::Project(id)),
             Some(lookup::Target::Group(id)) => Some(BarBranch::Initiative(id)),
-            Some(lookup::Target::Tab(i)) if i < self.tabs.len() => {
-                self.activate_tab(i, window, cx);
+            Some(lookup::Target::Tab(id)) => {
+                match self.tab_at(TabId(id)) {
+                    Some(tab) => self.activate_tab(tab, window, cx),
+                    None => self.focus_active(window, cx),
+                }
                 None
             }
             Some(lookup::Target::Pane(id)) => {
@@ -19123,7 +19187,7 @@ impl Workspace {
                 _ => None,
             };
             let here = match e.target {
-                Target::Tab(t) => t == self.active,
+                Target::Tab(id) => self.tab_id(self.active) == Some(TabId(id)),
                 Target::Pane(id) => here_pane == Some(id),
                 _ => false,
             };
@@ -20066,20 +20130,7 @@ impl Workspace {
     fn change_skill(&mut self, which: usize, remove: bool, cx: &mut Context<Self>) {
         let result = (|| -> Result<skills::Prefs, String> {
             let mut prefs = skills::load()?;
-            match which {
-                0 => prefs.active = Some(!prefs.active()),
-                1 => prefs.briefing = Some(!prefs.briefing()),
-                2 => prefs.factory = Some(!prefs.factory()),
-                n => {
-                    if remove {
-                        if n - 3 < prefs.sources.len() {
-                            prefs.sources.remove(n - 3);
-                        }
-                    } else if let Some(source) = prefs.sources.get_mut(n - 3) {
-                        source.enabled = Some(source.enabled == Some(false));
-                    }
-                }
-            }
+            prefs.press(&self.skills_prefs, which, remove);
             skills::save(&prefs)?;
             Ok(prefs)
         })();
@@ -21052,7 +21103,9 @@ impl Workspace {
                 .map(|p| format!("~/{}", p.display()))
                 .unwrap_or_else(|_| project.path.display().to_string());
             div()
+                .debug_selector(move || format!("launcher-project-{i}"))
                 .h(px(ROW_H))
+                .flex_none()
                 .px_2()
                 .flex()
                 .flex_row()
@@ -21357,11 +21410,14 @@ impl Workspace {
             // scroll's worth hidden rather than as no list at all.
             .child(
                 div()
+                    .id("agent-launcher-projects")
+                    .debug_selector(|| "launcher-projects".into())
+                    .track_scroll(&lp.scroll)
                     .flex()
                     .flex_col()
                     .flex_shrink(1.)
                     .min_h(px(ROW_H))
-                    .overflow_hidden()
+                    .overflow_y_scroll()
                     .children(rows),
             )
             .when(lp.order.is_empty(), |d| {
@@ -21468,11 +21524,10 @@ impl Workspace {
         let gated =
             !loc_set && name_q.trim().chars().count() > 0 && name_q.trim().chars().count() < 3;
         // Cap rendered rows so a 4000-file scan never builds a giant element tree.
-        const MAX_ROWS: usize = 200;
         const ROW_H: f32 = 36.;
         let panel_w = 460.;
         let total = lp.candidates.len();
-        let shown_n = order.len().clamp(1, MAX_ROWS);
+        let shown_n = order.len().clamp(1, LOGO_ROWS);
         let panel_h = (124. + shown_n as f32 * ROW_H + 28.).min(wh - 32.);
         let left = (ww * 0.5 - panel_w * 0.5).clamp(8., (ww - panel_w - 8.).max(8.));
         let top = (wh * 0.22).clamp(8., (wh - panel_h - 8.).max(8.));
@@ -21656,11 +21711,28 @@ impl Workspace {
                     }),
             );
 
-        let mut list = div().flex().flex_col().gap_0p5().px_1();
-        if has_logo {
+        // The rows are the scrolled element's own children, so the picker can
+        // scroll to one. The first child is always there and may be empty: which
+        // child a row is must not depend on whether there is a logo to remove.
+        let mut list = div()
+            .id("logo-list-scroll")
+            .debug_selector(|| "logo-list".into())
+            .track_scroll(&lp.scroll)
+            .flex_1()
+            .min_h(px(0.))
+            .overflow_y_scroll()
+            .pb_1()
+            .flex()
+            .flex_col()
+            .gap_0p5()
+            .px_1();
+        if !has_logo {
+            list = list.child(div().flex_none());
+        } else {
             list = list.child(
                 div()
                     .id("logo-remove")
+                    .flex_none()
                     .flex()
                     .flex_row()
                     .items_center()
@@ -21693,7 +21765,7 @@ impl Workspace {
                     ),
             );
         }
-        for (vis, &ci) in order.iter().take(MAX_ROWS).enumerate() {
+        for (vis, &ci) in order.iter().take(LOGO_ROWS).enumerate() {
             let Some(c) = lp.candidates.get(ci) else {
                 continue;
             };
@@ -21701,6 +21773,8 @@ impl Workspace {
             let path = c.path.clone();
             let row = div()
                 .id(("logo-row", vis))
+                .debug_selector(move || format!("logo-row-{vis}"))
+                .flex_none()
                 .flex()
                 .flex_row()
                 .items_center()
@@ -21797,15 +21871,7 @@ impl Workspace {
             }])
             .map(|d| sk.chrome(sk.popup(sk.finish(d))))
             .child(header)
-            .child(
-                div()
-                    .id("logo-list-scroll")
-                    .flex_1()
-                    .min_h(px(0.))
-                    .overflow_y_scroll()
-                    .pb_1()
-                    .child(list),
-            )
+            .child(list)
             .child(
                 div()
                     .px_2()
@@ -23398,6 +23464,15 @@ impl Workspace {
         self.hotkey_refused.take_if(|(id, _)| gone(id));
         self.bar_menu
             .take_if(|(menu, _)| matches!(menu, BarMenu::Task(id) if gone(id)));
+        // A group's menu acts through one of its tabs, and any of them will do.
+        if let Some(gid) = self.group_menu.filter(|_| self.tab_menu.is_none()) {
+            self.tab_menu = self
+                .tabs
+                .iter()
+                .find(|t| t.group == Some(gid))
+                .map(|t| t.id);
+            self.group_menu = self.group_menu.filter(|_| self.tab_menu.is_some());
+        }
     }
 
     /// Tabs were added or taken away behind the person: a tab being carried or
@@ -23738,6 +23813,11 @@ impl Workspace {
             return true;
         }
         // Standalone modals (only one is ever open at a time; order is moot).
+        // A group's menu holds a tab to act through, and they close as one.
+        if self.group_menu.take().is_some() {
+            self.tab_menu = None;
+            return true;
+        }
         if self.confirm_close.take().is_some()
             || self.confirm_delete.take().is_some()
             || self.bar_menu.take().is_some()
@@ -23749,7 +23829,6 @@ impl Workspace {
             || self.theme_menu.take().is_some()
             || self.osd_menu.take().is_some()
             || self.tab_menu.take().is_some()
-            || self.group_menu.take().is_some()
         {
             return true;
         }
@@ -23848,7 +23927,7 @@ impl Workspace {
                     cx.notify();
                     return true;
                 }
-                "down" | "tab" => {
+                "down" | "tab" if ks.key == "down" || !m.shift => {
                     let n = Self::filtered_langs(&lp.query.text()).len();
                     if n > 0 {
                         lp.selected = (lp.selected + 1).min(n - 1);
@@ -23857,7 +23936,7 @@ impl Workspace {
                     cx.notify();
                     return true;
                 }
-                "up" => {
+                "up" | "tab" => {
                     lp.selected = lp.selected.saturating_sub(1);
                     self.lang_picker = Some(lp);
                     cx.notify();
@@ -24133,15 +24212,13 @@ impl Workspace {
                     return;
                 }
                 "down" => {
-                    if !lp.order.is_empty() {
-                        lp.selected = (lp.selected + 1).min(lp.order.len() - 1);
-                    }
+                    lp.select(lp.selected + 1);
                     self.agent_launcher = Some(lp);
                     cx.notify();
                     return;
                 }
                 "up" => {
-                    lp.selected = lp.selected.saturating_sub(1);
+                    lp.select(lp.selected.saturating_sub(1));
                     self.agent_launcher = Some(lp);
                     cx.notify();
                     return;
@@ -24208,7 +24285,7 @@ impl Workspace {
                         .apply(ks.key.as_str(), m, ks.key_char.as_deref(), 64);
                     if lp.query.text() != before {
                         lp.recompute();
-                        lp.selected = 0;
+                        lp.select(0);
                     }
                     self.agent_launcher = Some(lp);
                     cx.notify();
@@ -24256,16 +24333,13 @@ impl Workspace {
                     return;
                 }
                 "down" => {
-                    let n = lp.order.len();
-                    if n > 0 {
-                        lp.selected = (lp.selected + 1).min(n - 1);
-                    }
+                    lp.select(lp.selected + 1);
                     self.logo_picker = Some(lp);
                     cx.notify();
                     return;
                 }
                 "up" => {
-                    lp.selected = lp.selected.saturating_sub(1);
+                    lp.select(lp.selected.saturating_sub(1));
                     self.logo_picker = Some(lp);
                     cx.notify();
                     return;
@@ -24279,7 +24353,7 @@ impl Workspace {
                     eb.apply(ks.key.as_str(), m, ks.key_char.as_deref(), 64);
                     if eb.text() != before {
                         lp.recompute();
-                        lp.selected = 0;
+                        lp.select(0);
                     }
                     self.logo_picker = Some(lp);
                     cx.notify();
@@ -24348,7 +24422,7 @@ impl Workspace {
                     self.jump_to_find(window, cx);
                     return;
                 }
-                "down" | "tab" => {
+                "down" | "tab" if ks.key == "down" || !m.shift => {
                     if !find.results.is_empty() {
                         find.selected = (find.selected + 1).min(find.results.len() - 1);
                     }
@@ -24356,7 +24430,7 @@ impl Workspace {
                     cx.notify();
                     return;
                 }
-                "up" => {
+                "up" | "tab" => {
                     find.selected = find.selected.saturating_sub(1);
                     self.find = Some(find);
                     cx.notify();
@@ -24683,15 +24757,6 @@ impl Workspace {
                 }
                 _ => {}
             }
-            let Some(tab) = self.tabs.get(self.active) else {
-                return;
-            };
-            let mut leaves = vec![];
-            tab.root.leaves(&mut leaves);
-            let cur = leaves
-                .iter()
-                .position(|p| p.focus_handle(cx).is_focused(window))
-                .unwrap_or(0);
             // Alt+W closes the FOCUSED PANE — the rung that was missing from
             // the middle of the close ladder. Ctrl+Shift+W closes the whole
             // tab and Super+W closes the tile in Omarchy, but the one unit
@@ -24699,15 +24764,15 @@ impl Workspace {
             // header ×. Same path as that ×: one shell ends, the split collapses
             // onto its sibling, and the last pane of the last tab quits.
             if ks.key.as_str() == "w" {
-                if let Some(id) = leaves.get(cur).map(|p| p.entity_id()) {
-                    self.close_pane(id, window, cx);
+                if let Some(p) = self.focused_leaf(window, cx) {
+                    self.close_pane(p.entity_id(), window, cx);
                 }
                 return;
             }
             // Alt+R opens the FOCUS reader on the focused pane — it replaces the
             // 👓 header glyph, which is retired (see SHOW_FOCUS_GLYPH in pane.rs).
             if ks.key.as_str() == "r" {
-                if let Some(p) = leaves.get(cur).map(|p| (*p).clone()) {
+                if let Some(p) = self.focused_leaf(window, cx) {
                     self.open_focus_read(p, window, cx);
                 }
                 return;
@@ -24978,7 +25043,9 @@ impl Workspace {
             self.take_focus_zoom_drag();
             self.take_card_scale_drag();
             self.take_focus_sel_drag();
-            self.take_drag_split();
+            if self.take_drag_split().is_some() {
+                self.save(cx);
+            }
             cx.notify();
             return;
         }
@@ -25717,6 +25784,10 @@ impl Workspace {
         });
 
         self.active = landed.min(self.tabs.len().saturating_sub(1));
+        // The pane may have been the last of its group, and may have been let go
+        // on a branch that is folded shut.
+        self.prune_groups();
+        self.reveal_active_branch();
         window.focus(&pane.focus_handle(cx), cx);
         self.save(cx);
         cx.notify();
@@ -25758,10 +25829,8 @@ impl Workspace {
         // the host on the frames where a pane has actually stopped.
         self.explain_endings(cx);
         // drop a menu whose pane is gone
-        if let Some(MenuScope::Pane(p)) = &self.theme_menu {
-            if p.read(cx).exited {
-                self.theme_menu = None;
-            }
+        for menu in [&mut self.theme_menu, &mut self.osd_menu] {
+            menu.take_if(|m| matches!(m, MenuScope::Pane(p) if p.read(cx).exited));
         }
         let had = self.pane_count();
         // Read before anything goes: the pane holding the keyboard, and which
@@ -34771,6 +34840,7 @@ impl Render for Workspace {
                             }],
                             order: vec![0],
                             selected: 0,
+                            scroll: gpui::ScrollHandle::new(),
                             harness: launcher::Harness::Claude,
                             model_id: None,
                             effort: None,
@@ -34789,6 +34859,7 @@ impl Render for Workspace {
                             loc: EditBuffer::seeded(""),
                             field: LogoField::Name,
                             selected: 0,
+                            scroll: gpui::ScrollHandle::new(),
                             order: Vec::new(),
                             candidates: Vec::new(),
                             scanning: false,
@@ -44540,6 +44611,42 @@ mod tests {
         });
         assert_eq!(names, [None, Some("ops".into())], "the name typed for it");
 
+        // A group's menu outlives the tab it was opened through, while the group
+        // has another.
+        ws.update(cx, |ws, cx| {
+            ws.groups = vec![TabGroup {
+                id: 4,
+                name: None,
+                color: hsla(0.6, 0.5, 0.5, 1.),
+                text_color: None,
+                collapsed: false,
+                project: None,
+                level: None,
+            }];
+            for t in &mut ws.tabs {
+                t.group = Some(4);
+            }
+            ws.open_group_menu(4, point(px(0.), px(0.)), cx);
+            assert_eq!(ws.tab_menu, Some(ids[3]));
+        });
+        tab_ends(&ws, 0, cx);
+        ws.read_with(cx, |ws, _| {
+            assert_eq!((ws.group_menu, ws.tab_menu), (Some(4), Some(ids[4])));
+        });
+        cx.simulate_keystrokes("escape");
+        settle(cx);
+        assert!(
+            !ws.read_with(cx, |ws, _| ws.overlay_owns_keyboard()),
+            "one Escape closes a group's menu"
+        );
+        cx.update(|w, cx| ws.update(cx, |ws, cx| ws.new_tab(w, cx)));
+        settle(cx);
+        cx.simulate_keystrokes("escape"); // its name box
+        let ids = [ids[4], here(cx)[1]];
+        let new = ws.read_with(cx, |ws, _| ws.all_leaves()[1].clone());
+        let stop = new.read_with(cx, |v, _| v.fixture_shutdown());
+        cx.on_quit(stop);
+
         // Asked about a tab that then ends.
         ws.update(cx, |ws, cx| {
             ws.confirm_close = ws.tab_id(0);
@@ -44548,11 +44655,287 @@ mod tests {
         settle(cx);
         assert!(ws.read_with(cx, |ws, _| ws.overlay_owns_keyboard()));
         tab_ends(&ws, 0, cx);
-        assert_eq!(here(cx), [ids[4]]);
+        assert_eq!(here(cx), [ids[1]]);
         assert!(
             !ws.read_with(cx, |ws, _| ws.overlay_owns_keyboard()),
             "a question about nothing keeps the keyboard"
         );
+    }
+
+    /// A tab's letter and a pane's number go to one place. Given to another while
+    /// the first was closed, they stay where they were given.
+    #[gpui::test]
+    fn undo_does_not_take_a_key_back_from_whoever_has_it_now(cx: &mut gpui::TestAppContext) {
+        let _warp = crate::warp::WARP_SERIAL
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let (ws, cx) = window_of_tabs(3, cx);
+        let keys = |cx: &mut gpui::VisualTestContext| {
+            ws.read_with(cx, |ws, cx| {
+                let marks: Vec<_> = ws.all_leaves().iter().map(|p| p.read(cx).mark).collect();
+                let letters: Vec<_> = ws.tabs.iter().map(|t| t.hotkey).collect();
+                (letters, marks)
+            })
+        };
+        let give = |i: usize, cx: &mut gpui::VisualTestContext| {
+            ws.update(cx, |ws, cx| {
+                ws.pin_tab_hotkey(i, 'm').expect("free");
+                let id = ws.all_leaves()[i].entity_id();
+                ws.mark_act(navkeys::MarkAct::Set(2, id), cx);
+            });
+        };
+        let close = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|w, cx| ws.update(cx, |ws, cx| ws.close_tab(0, w, cx)));
+            settle(cx);
+        };
+        let undo = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|w, cx| ws.update(cx, |ws, cx| assert!(ws.reopen_newest(w, cx))));
+            settle(cx);
+        };
+
+        // Nobody else was given them: they come back.
+        give(0, cx);
+        close(cx);
+        undo(cx);
+        let first = (vec![Some('m'), None, None], vec![Some(2), None, None]);
+        assert_eq!(keys(cx), first);
+
+        close(cx);
+        give(1, cx);
+        undo(cx);
+        let last = (vec![None, None, Some('m')], vec![None, None, Some(2)]);
+        assert_eq!(keys(cx), last);
+    }
+
+    /// Alt+W with the keyboard on nothing (a panel has just closed, say) closes
+    /// the pane the person was in, which need not be the first of its tab.
+    #[gpui::test]
+    fn alt_w_closes_the_pane_a_person_was_in(cx: &mut gpui::TestAppContext) {
+        let _warp = crate::warp::WARP_SERIAL
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let (ws, cx) = window_of_tabs(1, cx);
+        cx.update(|w, cx| ws.update(cx, |ws, cx| ws.split(SplitDir::Row, w, cx)));
+        settle(cx);
+        let panes = ws.read_with(cx, |ws, _| ws.all_leaves());
+        let stop = panes[1].read_with(cx, |v, _| v.fixture_shutdown());
+        cx.on_quit(stop);
+        cx.update(|w, cx| {
+            ws.update(cx, |ws, cx| {
+                ws.tabs[0].focused = Some(panes[1].entity_id());
+                w.focus(&ws.focus_handle, cx);
+                let alt_w = gpui::KeyDownEvent {
+                    keystroke: gpui::Keystroke::parse("alt-w").unwrap(),
+                    is_held: false,
+                    prefer_character_input: false,
+                };
+                ws.on_key(&alt_w, w, cx);
+            })
+        });
+        settle(cx);
+        let left = ws.read_with(cx, |ws, _| ws.all_leaves());
+        assert_eq!(left, panes[..1], "the second pane was closed");
+    }
+
+    /// A pane let go on a tab leaves nothing behind of a group it was the last
+    /// of, and let go on a folded branch it can be seen there.
+    #[gpui::test]
+    fn a_dropped_pane_leaves_no_empty_group_and_lands_in_sight(cx: &mut gpui::TestAppContext) {
+        let _warp = crate::warp::WARP_SERIAL
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let (ws, cx) = window_of_tabs(3, cx);
+        let group = |id: u32, collapsed: bool| TabGroup {
+            id,
+            name: Some(format!("g{id}")),
+            color: hsla(0.6, 0.5, 0.5, 1.),
+            text_color: None,
+            collapsed,
+            project: None,
+            level: None,
+        };
+        let panes = ws.update(cx, |ws, _| {
+            ws.groups = vec![group(4, false), group(5, true)];
+            ws.tabs[0].group = Some(4);
+            ws.tabs[2].group = Some(5);
+            ws.all_leaves()
+        });
+        let drop_on = |id: EntityId, to: DropTarget, cx: &mut gpui::VisualTestContext| {
+            cx.update(|w, cx| ws.update(cx, |ws, cx| ws.perform_drop(id, to, w, cx)));
+            settle(cx);
+            ws.read_with(cx, |ws, _| {
+                ws.groups
+                    .iter()
+                    .map(|g| (g.id, g.collapsed))
+                    .collect::<Vec<_>>()
+            })
+        };
+        // The only pane of the first group, onto the loose tab beside it.
+        let left = drop_on(panes[0].entity_id(), DropTarget::Tab { index: 1 }, cx);
+        assert_eq!(left, [(5, true)], "group 4 has nothing in it");
+        // And out of that tab, onto the folded group.
+        let to = DropTarget::BarBranch(BarBranch::Initiative(5));
+        let left = drop_on(panes[0].entity_id(), to, cx);
+        assert_eq!(left, [(5, false)], "the branch it landed in is open");
+    }
+
+    /// Enter takes the highlighted row, so a highlighted row is one a person can
+    /// see, however long the list and however far down it they have gone.
+    #[gpui::test]
+    fn the_highlighted_row_of_a_long_list_is_on_screen(cx: &mut gpui::TestAppContext) {
+        let _warp = crate::warp::WARP_SERIAL
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let (ws, cx) = window_of_tabs(1, cx);
+        let shown = |cx: &mut gpui::VisualTestContext, list: &'static str, row: String| {
+            settle(cx);
+            let row: &'static str = Box::leak(row.into_boxed_str());
+            let list = cx.debug_bounds(list).expect(list);
+            let row = cx.debug_bounds(row).expect(row);
+            row.top() >= list.top() - px(1.) && row.bottom() <= list.bottom() + px(1.)
+        };
+
+        cx.update(|w, cx| {
+            ws.update(cx, |ws, cx| {
+                let mut lp = AgentLauncher {
+                    query: EditBuffer::seeded(""),
+                    projects: (0..60)
+                        .map(|i| launcher::Project {
+                            path: format!("/work/project-{i}").into(),
+                            name: format!("project-{i}"),
+                            repo: true,
+                            machine: None,
+                        })
+                        .collect(),
+                    order: vec![],
+                    selected: 0,
+                    scroll: gpui::ScrollHandle::new(),
+                    harness: launcher::Harness::Claude,
+                    model_id: None,
+                    effort: None,
+                    reach: launcher::Reach::Anywhere,
+                    from: None,
+                    error: None,
+                    local_adapter: Err("none here".into()),
+                };
+                lp.recompute();
+                ws.agent_launcher = Some(lp);
+                w.focus(&ws.focus_handle, cx);
+                cx.notify();
+            })
+        });
+        for (key, times, want) in [("down", 30, 30), ("down", 40, 39), ("up", 39, 0)] {
+            settle(cx);
+            for _ in 0..times {
+                cx.simulate_keystrokes(key);
+            }
+            let at = ws.read_with(cx, |ws, _| ws.agent_launcher.as_ref().unwrap().selected);
+            assert_eq!(at, want, "{key} {times} times");
+            let row = format!("launcher-project-{at}");
+            assert!(shown(cx, "launcher-projects", row), "project {at}");
+        }
+
+        cx.update(|w, cx| {
+            ws.update(cx, |ws, cx| {
+                ws.agent_launcher = None;
+                let target = ws.all_leaves()[0].entity_id();
+                let mut lp = LogoPicker {
+                    target,
+                    cwd: None,
+                    name: EditBuffer::seeded(""),
+                    loc: EditBuffer::seeded(""),
+                    field: LogoField::Name,
+                    selected: 0,
+                    scroll: gpui::ScrollHandle::new(),
+                    order: vec![],
+                    candidates: vec![],
+                    scanning: false,
+                };
+                lp.merge(
+                    (0..300)
+                        .map(|i| LogoCandidate {
+                            path: format!("/art/{i:03}.png"),
+                            base: format!("{i:03}.png"),
+                            dir: "/art".into(),
+                            mtime: 0,
+                            tier: LogoTier::Project,
+                        })
+                        .collect(),
+                );
+                ws.logo_picker = Some(lp);
+                w.focus(&ws.focus_handle, cx);
+                cx.notify();
+            })
+        });
+        for (key, times, want) in [("down", 60, 60), ("down", 300, 199), ("up", 199, 0)] {
+            settle(cx);
+            for _ in 0..times {
+                cx.simulate_keystrokes(key);
+            }
+            let at = ws.read_with(cx, |ws, _| ws.logo_picker.as_ref().unwrap().selected);
+            assert_eq!(at, want, "{key} {times} times");
+            assert!(
+                shown(cx, "logo-list", format!("logo-row-{at}")),
+                "image {at}"
+            );
+        }
+    }
+
+    /// The find and lookup panels stay open while tabs come and go, and choosing
+    /// a row goes to the tab or pane it was drawn for.
+    #[gpui::test]
+    fn a_row_in_a_search_panel_goes_where_it_says(cx: &mut gpui::TestAppContext) {
+        let _warp = crate::warp::WARP_SERIAL
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let (ws, cx) = window_of_tabs(5, cx);
+        let ids = ws.read_with(cx, |ws, _| ws.tabs.iter().map(|t| t.id).collect::<Vec<_>>());
+        let on = |cx: &mut gpui::VisualTestContext| ws.read_with(cx, |ws, _| ws.tab_id(ws.active));
+
+        // Alt+L with the third tab chosen; the first one's program ends; Enter.
+        cx.update(|w, cx| ws.update(cx, |ws, cx| ws.open_lookup(w, cx)));
+        ws.update(cx, |ws, _| {
+            let lk = ws.lookup.as_mut().expect("open");
+            let third = lookup::Target::Tab(ids[2].0);
+            let row = |h: &lookup::Hit| lk.entries[h.entry].target == third;
+            lk.selected = lk.hits.iter().position(row).expect("listed");
+        });
+        settle(cx);
+        tab_ends(&ws, 0, cx);
+        cx.simulate_keystrokes("enter");
+        settle(cx);
+        assert_eq!(on(cx), Some(ids[2]), "the tab chosen in lookup");
+
+        // The same with a line found in the last tab's pane.
+        let pane = ws.read_with(cx, |ws, _| {
+            let mut leaves = vec![];
+            ws.tabs[3].root.leaves(&mut leaves);
+            leaves[0].clone()
+        });
+        ws.update(cx, |ws, _| {
+            ws.find = Some(FindState {
+                scope: FindScope::Global,
+                query: EditBuffer::seeded("x"),
+                results: vec![FindHit {
+                    pane: pane.downgrade(),
+                    pane_id: pane.entity_id(),
+                    mode: String::new(),
+                    is_agent: false,
+                    title: String::new(),
+                    line: 0,
+                    snippet: "x".into(),
+                    positions: vec![0],
+                    columns: (0, 0),
+                    score: 1,
+                    same_pane_count: 1,
+                }],
+                selected: 0,
+            });
+        });
+        tab_ends(&ws, 0, cx);
+        cx.update(|w, cx| ws.update(cx, |ws, cx| ws.jump_to_find(w, cx)));
+        settle(cx);
+        assert_eq!(on(cx), Some(ids[4]), "the pane the line was found in");
     }
 
     /// Closing the only tab of a group and taking it back brings the group and
@@ -52695,6 +53078,7 @@ mod tests {
             loc: EditBuffer::seeded(""),
             field: LogoField::Name,
             selected: 0,
+            scroll: gpui::ScrollHandle::new(),
             order: Vec::new(),
             candidates: vec![
                 mk("/r/new.png", "new.png", 99, LogoTier::Recent),

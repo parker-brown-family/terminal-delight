@@ -59,14 +59,14 @@ impl Kind {
 /// Where a row goes when it is chosen.
 ///
 /// `P` is a pane's identity: a gpui `EntityId` in the window, a plain number in
-/// the tests. A pane carries the tab it was found in, but the jump re-finds the
-/// tab from the pane, because tabs are numbered by position and a tab closing
-/// while the panel is up moves every number after it.
+/// the tests. A tab is named by the number it keeps, never by its place in the
+/// strip, and the jump finds a pane's tab from the pane: a tab closing while the
+/// panel is up moves every place after it.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Target<P> {
     Project(u32),
     Group(u32),
-    Tab(usize),
+    Tab(u64),
     Pane(P),
 }
 

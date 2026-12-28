@@ -143,6 +143,21 @@ reaches 1.0. Until then, `0.x` minor bumps may include breaking changes.
   leave to you.
 - **Harvesting an agent and reading the savings card never freeze the window**, however
   slow the plugin is.
+- **A result in find (Ctrl+Shift+F) or lookup (Alt+L) opens the tab it names**, though a
+  tab before it has closed while the panel was open. Shift+Tab goes back up the list.
+- **Undo leaves a key where it is now.** A tab brought back no longer shares its
+  Alt+Shift letter, or a pane its Alt number, with whatever was given it since.
+- **The highlighted folder in Launch Agent is always on screen**, and so is the
+  highlighted picture when choosing a pane's logo. The arrows used to run on past the
+  last row shown, and Enter started an agent in a folder you could not see.
+- **Alt+W and Alt+R act on the pane you were in** when a panel has just closed, where
+  they could take the first pane of the tab.
+- **One Escape closes a tab group's menu**, and the menu keeps working when the group's
+  first tab ends.
+- **Dragging the last pane out of a group leaves no empty group behind**, and a pane
+  dropped on a folded branch opens it.
+- **A press on the skills list is about the skill you pressed**, though another window has
+  changed the list since.
 - **A host that is slow to save its session is waited for** when it is asked to stop
   after an update or an uninstall. The command used to say "Resource temporarily
   unavailable" and fail, though the host did stop.

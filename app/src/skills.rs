@@ -36,6 +36,11 @@ pub struct Source {
 }
 
 impl Source {
+    /// The same skill, whichever of them was read or imported later.
+    fn is(&self, other: &Source) -> bool {
+        self.path == other.path || (self.origin == other.origin && self.name == other.name)
+    }
+
     pub fn target(&self) -> Option<String> {
         self.url.clone().or_else(|| {
             if self.origin.starts_with("https://") {
@@ -65,13 +70,35 @@ impl Prefs {
     /// An explicit import refreshes this source; keep the person's switch.
     pub fn import_sources(&mut self, sources: Vec<Source>) {
         for mut source in sources {
-            if let Some(existing) = self.sources.iter_mut().find(|s| {
-                s.path == source.path || (s.origin == source.origin && s.name == source.name)
-            }) {
+            if let Some(existing) = self.sources.iter_mut().find(|s| s.is(&source)) {
                 source.enabled = existing.enabled;
                 *existing = source;
             } else {
                 self.sources.push(source);
+            }
+        }
+    }
+
+    /// One press on the skills page: row 0, 1 and 2 are the switches, the rest
+    /// are the sources, and `remove` takes a source off the list.
+    ///
+    /// `self` is the file as it is now and `shown` is what the person read.
+    /// Another window may have saved in between, so a switch goes to the other
+    /// side of what they saw, and a source is found by which one it is.
+    pub fn press(&mut self, shown: &Prefs, which: usize, remove: bool) {
+        match which {
+            0 => self.active = Some(!shown.active()),
+            1 => self.briefing = Some(!shown.briefing()),
+            2 => self.factory = Some(!shown.factory()),
+            n => {
+                let Some(pressed) = shown.sources.get(n - 3) else {
+                    return;
+                };
+                if remove {
+                    self.sources.retain(|s| !s.is(pressed));
+                } else if let Some(source) = self.sources.iter_mut().find(|s| s.is(pressed)) {
+                    source.enabled = Some(pressed.enabled == Some(false));
+                }
             }
         }
     }
@@ -730,6 +757,52 @@ mod tests {
             "revision":"r", "run":"one", "available":[], "missing":[]
         }))
         .unwrap()
+    }
+
+    /// Two windows show the same list. What one of them saves must not turn a
+    /// press in the other into a press on something else.
+    #[test]
+    fn a_press_is_about_what_was_shown_though_another_window_saved() {
+        let source = |name: &str| Source {
+            name: name.into(),
+            description: String::new(),
+            path: format!("/skills/{name}").into(),
+            origin: "https://example.com/skills".into(),
+            revision: String::new(),
+            enabled: Some(true),
+            url: None,
+        };
+        let shown = Prefs {
+            active: Some(true),
+            sources: vec![source("one"), source("two"), source("three")],
+            ..Default::default()
+        };
+        // The other window took the first one away and switched skills off.
+        let saved = Prefs {
+            active: Some(false),
+            sources: vec![source("two"), source("three")],
+            ..Default::default()
+        };
+        let after = |which: usize, remove: bool| {
+            let mut now = saved.clone();
+            now.press(&shown, which, remove);
+            let names: Vec<_> = now
+                .sources
+                .iter()
+                .map(|s| (s.name.clone(), s.enabled))
+                .collect();
+            (now.active, names)
+        };
+        let (two, three) = (
+            ("two".to_string(), Some(true)),
+            ("three".to_string(), Some(true)),
+        );
+        assert_eq!(after(4, true).1, vec![three.clone()], "remove 'two'");
+        let off = ("two".to_string(), Some(false));
+        assert_eq!(after(4, false).1, [off, three.clone()], "switch off 'two'");
+        assert_eq!(after(3, true).1, [two, three], "'one' is gone already");
+        assert_eq!(after(0, false).0, Some(false), "it read 'on', so 'off'");
+        assert_eq!(after(9, true).1.len(), 2, "no such row");
     }
 
     #[test]
