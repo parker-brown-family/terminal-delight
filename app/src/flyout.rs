@@ -1329,6 +1329,17 @@ fn split_git_header(rest: &str) -> Option<(String, String)> {
         let b = unquote(rest.get(close + 1..)?.trim());
         return Some((strip_side(&a), strip_side(&b)));
     }
+    // A file that was not renamed has one path twice, which settles where the
+    // first ends even when the path holds ` b/` itself.
+    let half = rest.len() / 2;
+    if let (Some(a), Some(b)) = (rest.get(..half), rest.get(half..)) {
+        if let Some(b) = b.strip_prefix(' ') {
+            let (a, b) = (strip_side(a), strip_side(b));
+            if a == b {
+                return Some((a, b));
+            }
+        }
+    }
     let at = rest.find(" b/")?;
     let a = &rest[..at];
     let b = unquote(rest[at + 1..].trim());
@@ -1430,6 +1441,18 @@ pub fn pull_of_url(url: &str) -> Option<(String, String, u64)> {
     Some((owner.to_string(), repo.to_string(), number))
 }
 
+/// Whether an SSH host is github.com. People give it names of their own in
+/// `~/.ssh/config`, one for each account: `github-work`, `github.com-work`,
+/// `work.github.com`. A company's own server (`github.acme.com`) is another
+/// place, and its repositories are not to be looked up on github.com.
+fn ssh_host_is_github(host: &str) -> bool {
+    let host = host.to_ascii_lowercase();
+    match host.split_once("github.com") {
+        Some((_, after)) => !after.starts_with(|c: char| c.is_alphanumeric() || c == '.'),
+        None => host.contains("github") && !host.contains('.'),
+    }
+}
+
 /// A remote's GitHub `(owner, repo)`: `git@github.com:o/r.git`, an SSH host
 /// alias that says github (`git@github-work:o/r.git`), `ssh://` and
 /// `https://` forms. `None` for anything that is not GitHub.
@@ -1452,14 +1475,14 @@ pub fn github_slug(remote: &str) -> Option<(String, String)> {
         let (host, path) = rest.split_once('/')?;
         let host = host.rsplit('@').next().unwrap_or(host);
         let host = host.split(':').next().unwrap_or(host);
-        if !host.to_ascii_lowercase().contains("github") {
+        if !ssh_host_is_github(host) {
             return None;
         }
         path
     } else {
         let (user_host, path) = remote.split_once(':')?;
         let host = user_host.rsplit('@').next().unwrap_or(user_host);
-        if !host.to_ascii_lowercase().contains("github") {
+        if !ssh_host_is_github(host) {
             return None;
         }
         path
@@ -1687,10 +1710,13 @@ pub fn parse_pull(json: &str) -> Result<Pull, String> {
         })
         .collect();
     for r in list("reviews") {
-        let verdict = s(&r, "state");
+        // A comment is not a verdict, and neither is one taken back
+        // (`DISMISSED`) or not handed in yet (`PENDING`).
+        let verdict =
+            s(&r, "state").filter(|v| matches!(v.as_str(), "APPROVED" | "CHANGES_REQUESTED"));
         let body = s(&r, "body").unwrap_or_default();
         // A review that only commented on lines says nothing at this level.
-        if body.is_empty() && matches!(verdict.as_deref(), Some("COMMENTED") | None) {
+        if body.is_empty() && verdict.is_none() {
             continue;
         }
         remarks.push(Remark {
@@ -2608,6 +2634,19 @@ rename to renamed.rs
         assert!(files[0].binary);
     }
 
+    /// Nor can they settle a folder whose name ends in ` b`.
+    #[test]
+    fn a_binary_in_a_folder_that_reads_like_the_other_side_keeps_its_path() {
+        let files = parse_unified(
+            "diff --git a/plan b/c.png b/plan b/c.png\nBinary files differ\n\
+             diff --git a/old.png b/new.png\nsimilarity index 100%\n",
+        );
+        assert_eq!(files[0].path(), "plan b/c.png");
+        assert_eq!(files[0].old_path.as_deref(), Some("plan b/c.png"));
+        assert_eq!(files[1].old_path.as_deref(), Some("old.png"));
+        assert_eq!(files[1].path(), "new.png");
+    }
+
     #[test]
     fn the_gutter_tells_new_lines_from_changed_ones_and_marks_removals() {
         let files = parse_unified(DIFF);
@@ -2656,6 +2695,37 @@ rename to renamed.rs
         ] {
             assert_eq!(github_slug(url), want, "{url}");
         }
+        for alias in [
+            "github-work",
+            "github.com-work",
+            "work.github.com",
+            "GitHub",
+        ] {
+            let want = Some(("o".to_string(), "r".to_string()));
+            assert_eq!(
+                github_slug(&format!("git@{alias}:o/r.git")),
+                want,
+                "{alias}"
+            );
+            assert_eq!(
+                github_slug(&format!("ssh://git@{alias}/o/r")),
+                want,
+                "{alias}"
+            );
+        }
+        // A company's own server is not github.com.
+        for other in ["github.acme.com", "github.company.com", "git.acme.com"] {
+            assert_eq!(
+                github_slug(&format!("git@{other}:o/r.git")),
+                None,
+                "{other}"
+            );
+            assert_eq!(
+                github_slug(&format!("ssh://git@{other}/o/r")),
+                None,
+                "{other}"
+            );
+        }
         assert_eq!(github_slug("git@gitlab.com:o/r.git"), None);
         assert_eq!(github_slug("https://example.com/o/r"), None);
         assert_eq!(github_slug("/home/parker/repo"), None);
@@ -2694,7 +2764,9 @@ rename to renamed.rs
             "comments": [{"author": {"login": "a"}, "body": "looks good", "createdAt": "2026-11-07T22:30:00Z"}],
             "reviews": [
               {"author": {"login": "b"}, "state": "APPROVED", "body": "", "submittedAt": "2026-11-07T22:45:00Z"},
-              {"author": {"login": "c"}, "state": "COMMENTED", "body": "", "submittedAt": "2026-11-07T22:50:00Z"}
+              {"author": {"login": "c"}, "state": "COMMENTED", "body": "", "submittedAt": "2026-11-07T22:50:00Z"},
+              {"author": {"login": "d"}, "state": "COMMENTED", "body": "one thing", "submittedAt": "2026-11-07T22:55:00Z"},
+              {"author": {"login": "e"}, "state": "DISMISSED", "body": "", "submittedAt": "2026-11-07T22:56:00Z"}
             ],
             "files": [{"path": "a.rs", "additions": 3, "deletions": 1}],
             "commits": [{}, {}]
@@ -2711,9 +2783,10 @@ rename to renamed.rs
         );
         assert_eq!(
             p.remarks.len(),
-            2,
+            3,
             "a review with neither words nor verdict is left out"
         );
+        assert_eq!(p.remarks[2].verdict, None, "words are not a verdict");
         assert_eq!(p.remarks[1].verdict.as_deref(), Some("APPROVED"));
         assert_eq!(p.labels, ["ui"]);
         assert_eq!(p.reviewers, ["nixfred"]);

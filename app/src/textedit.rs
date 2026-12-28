@@ -10,10 +10,18 @@
 //! line with an accent or an emoji moves one character per press. Every edit
 //! that changes the text is one undo step, except that typing a run of
 //! letters is one step, as editors do: an undo takes back a word, not a key.
+//!
+//! A line that ends in CR LF keeps its CR at the end of its text, where the
+//! caret never goes. So each line of a file with both kinds of ending keeps its
+//! own, and a line made by splitting one ends as that one does.
+
+use std::sync::Arc;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct TextEdit {
-    lines: Vec<String>,
+    /// Shared with the undo steps and with the panel that draws it, and copied
+    /// only when it changes.
+    lines: Arc<Vec<String>>,
     /// The caret: a line, and a column in characters within it.
     pub line: usize,
     pub col: usize,
@@ -27,16 +35,30 @@ pub struct TextEdit {
 
 #[derive(Clone, Debug, PartialEq)]
 struct Snapshot {
-    lines: Vec<String>,
+    lines: Arc<Vec<String>>,
     line: usize,
     col: usize,
 }
 
 /// The most undo steps kept; older ones are let go.
 const UNDO_KEPT: usize = 400;
+/// And the most text they hold between them. Each holds the whole file, so
+/// 400 steps through a page of a few megabytes would be gigabytes.
+const UNDO_BYTES: usize = 64 * 1024 * 1024;
 
+/// How many characters the caret can stand after: all of them but the CR of a
+/// CR LF.
 fn chars(s: &str) -> usize {
-    s.chars().count()
+    drawn(s).chars().count()
+}
+
+/// A line without the CR of its ending, as it is drawn.
+pub fn drawn(line: &str) -> &str {
+    line.strip_suffix('\r').unwrap_or(line)
+}
+
+fn size(lines: &[String]) -> usize {
+    lines.iter().map(|l| l.len() + 1).sum()
 }
 
 /// The byte offset of character `col` in `s`, or its end.
@@ -49,7 +71,7 @@ impl TextEdit {
     /// line, so writing it back gives the same bytes.
     pub fn new(text: &str) -> TextEdit {
         TextEdit {
-            lines: text.split('\n').map(str::to_string).collect(),
+            lines: Arc::new(text.split('\n').map(str::to_string).collect()),
             line: 0,
             col: 0,
             undo: Vec::new(),
@@ -59,8 +81,20 @@ impl TextEdit {
         }
     }
 
-    pub fn lines(&self) -> &[String] {
+    pub fn lines(&self) -> &Arc<Vec<String>> {
         &self.lines
+    }
+
+    /// The CR a line made here ends with, or nothing. The last line of a file
+    /// has no ending of its own and takes the one above it.
+    fn cr(&self) -> &'static str {
+        let last = self.line + 1 == self.lines.len();
+        let like = self.line - usize::from(last && self.line > 0);
+        if self.lines[like].ends_with('\r') {
+            "\r"
+        } else {
+            ""
+        }
     }
 
     pub fn text(&self) -> String {
@@ -90,8 +124,9 @@ impl TextEdit {
                 line: self.line,
                 col: self.col,
             });
-            if self.undo.len() > UNDO_KEPT {
-                self.undo.remove(0);
+            let kept = (UNDO_BYTES / size(&self.lines).max(1)).clamp(1, UNDO_KEPT);
+            if self.undo.len() > kept {
+                self.undo.drain(..self.undo.len() - kept);
             }
         }
         self.redo.clear();
@@ -106,24 +141,26 @@ impl TextEdit {
         }
         let word = !text.contains('\n') && !text.chars().any(char::is_whitespace);
         self.remember(word && chars(text) == 1);
-        let cur = &self.lines[self.line];
+        let cr = self.cr();
+        let lines = Arc::make_mut(&mut self.lines);
+        let cur = &lines[self.line];
         let at = byte_at(cur, self.col);
         let (head, tail) = (cur[..at].to_string(), cur[at..].to_string());
         let mut parts: Vec<&str> = text.split('\n').collect();
         let last = parts.pop().unwrap_or("");
         if parts.is_empty() {
-            self.lines[self.line] = format!("{head}{last}{tail}");
+            lines[self.line] = format!("{head}{last}{tail}");
             self.col += chars(last);
             return;
         }
-        self.lines[self.line] = format!("{head}{}", parts[0]);
+        lines[self.line] = format!("{head}{}{cr}", parts[0]);
         let mut at_line = self.line;
         for p in &parts[1..] {
             at_line += 1;
-            self.lines.insert(at_line, (*p).to_string());
+            lines.insert(at_line, format!("{p}{cr}"));
         }
         at_line += 1;
-        self.lines.insert(at_line, format!("{last}{tail}"));
+        lines.insert(at_line, format!("{last}{tail}"));
         self.line = at_line;
         self.col = chars(last);
     }
@@ -132,72 +169,81 @@ impl TextEdit {
     /// Markdown editor does. An empty list item ends the list instead.
     pub fn newline(&mut self) {
         let cur = self.lines[self.line].clone();
+        let cr = self.cr();
         let indent: String = cur
             .chars()
             .take_while(|c| *c == ' ' || *c == '\t')
             .collect();
         let rest = &cur[indent.len()..];
+        // The marker as it stands in the line, and the one the next line takes.
         let marker = ["- [ ] ", "- [x] ", "- ", "* ", "+ ", "> "]
             .into_iter()
             .find(|m| rest.starts_with(m))
-            .map(|m| if m.starts_with("- [") { "- [ ] " } else { m })
-            .map(str::to_string)
+            .map(|m| {
+                let next = if m.starts_with("- [") { "- [ ] " } else { m };
+                (m.len(), next.to_string())
+            })
             .or_else(|| {
                 let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
-                (!digits.is_empty() && rest[digits.len()..].starts_with(". "))
-                    .then(|| format!("{}. ", digits.parse::<u64>().unwrap_or(0) + 1))
+                let next = digits.parse::<u64>().ok()?.checked_add(1)?;
+                rest[digits.len()..]
+                    .starts_with(". ")
+                    .then(|| (digits.len() + 2, format!("{next}. ")))
             });
-        if let Some(m) = &marker {
-            let body = rest.trim_start_matches(|c: char| c.is_ascii_digit());
-            let item_empty = rest.trim_end() == m.trim_end()
-                || (body.starts_with(". ") && body[2..].trim().is_empty());
-            if item_empty && self.col >= chars(&cur) {
+        if let Some((len, _)) = &marker {
+            if rest[*len..].trim().is_empty() && self.col >= chars(&cur) {
                 self.remember(false);
-                self.lines[self.line] = indent;
-                self.col = chars(&self.lines[self.line]);
+                let own = if cur.ends_with('\r') { "\r" } else { "" };
+                self.col = indent.len();
+                Arc::make_mut(&mut self.lines)[self.line] = format!("{indent}{own}");
                 return;
             }
         }
-        let carry = format!("{indent}{}", marker.unwrap_or_default());
+        // Only what stands before the caret is carried on. What is after it
+        // moves to the next line and brings its own indent and marker along.
+        let marker = marker
+            .filter(|(len, _)| self.col >= indent.len() + len)
+            .map(|(_, next)| next)
+            .unwrap_or_default();
+        let carry = format!("{}{marker}", &indent[..self.col.min(indent.len())]);
         self.remember(false);
-        self.typing = false;
         let at = byte_at(&cur, self.col);
-        self.lines[self.line] = cur[..at].to_string();
-        self.lines
-            .insert(self.line + 1, format!("{carry}{}", &cur[at..]));
+        let lines = Arc::make_mut(&mut self.lines);
+        lines[self.line] = format!("{}{cr}", &cur[..at]);
+        lines.insert(self.line + 1, format!("{carry}{}", &cur[at..]));
         self.line += 1;
         self.col = chars(&carry);
     }
 
     /// Backspace: the character before the caret, or the line break.
     pub fn backspace(&mut self) {
-        if self.col > 0 {
-            self.remember(false);
-            let cur = &mut self.lines[self.line];
-            let (a, b) = (byte_at(cur, self.col - 1), byte_at(cur, self.col));
-            cur.replace_range(a..b, "");
-            self.col -= 1;
-        } else if self.line > 0 {
-            self.remember(false);
-            let cur = self.lines.remove(self.line);
-            self.line -= 1;
-            self.col = chars(&self.lines[self.line]);
-            self.lines[self.line].push_str(&cur);
+        if (self.line, self.col) == (0, 0) {
+            return;
         }
+        self.remember(false);
+        self.left();
+        self.take();
     }
 
     /// Delete: the character after the caret, or the line break.
     pub fn delete(&mut self) {
-        let len = chars(&self.lines[self.line]);
-        if self.col < len {
+        if self.line + 1 < self.lines.len() || self.col < chars(&self.lines[self.line]) {
             self.remember(false);
-            let cur = &mut self.lines[self.line];
+            self.take();
+        }
+    }
+
+    /// Take out what is after the caret: a character, or the line break.
+    fn take(&mut self) {
+        if self.col < chars(&self.lines[self.line]) {
+            let cur = &mut Arc::make_mut(&mut self.lines)[self.line];
             let (a, b) = (byte_at(cur, self.col), byte_at(cur, self.col + 1));
             cur.replace_range(a..b, "");
-        } else if self.line + 1 < self.lines.len() {
-            self.remember(false);
-            let next = self.lines.remove(self.line + 1);
-            self.lines[self.line].push_str(&next);
+        } else {
+            let lines = Arc::make_mut(&mut self.lines);
+            let next = lines.remove(self.line + 1);
+            let joined = format!("{}{next}", drawn(&lines[self.line]));
+            lines[self.line] = joined;
         }
     }
 
@@ -335,16 +381,93 @@ mod tests {
         let mut e = TextEdit::new("abcd");
         e.place(0, 2);
         e.newline();
-        assert_eq!(e.lines(), ["ab", "cd"]);
+        assert_eq!(**e.lines(), ["ab", "cd"]);
         assert_eq!((e.line, e.col), (1, 0));
         e.backspace();
-        assert_eq!(e.lines(), ["abcd"]);
+        assert_eq!(**e.lines(), ["abcd"]);
         assert_eq!((e.line, e.col), (0, 2));
         e.end();
         e.insert("\nef");
         e.place(0, 4);
         e.delete();
-        assert_eq!(e.lines(), ["abcdef"]);
+        assert_eq!(**e.lines(), ["abcdef"]);
+    }
+
+    /// Enter before a list marker, inside it, or inside the indent makes an empty
+    /// line and moves the item down whole. It does not give it a second marker.
+    #[test]
+    fn enter_before_a_marker_moves_the_item_down_as_it_is() {
+        let split = |text: &str, col: usize| {
+            let mut e = TextEdit::new(text);
+            e.place(0, col);
+            e.newline();
+            (e.text(), e.line, e.col)
+        };
+        assert_eq!(split("- one", 0), ("\n- one".into(), 1, 0));
+        assert_eq!(split("- one", 2), ("- \n- one".into(), 1, 2));
+        assert_eq!(split("12. one", 1), ("1\n2. one".into(), 1, 0));
+        assert_eq!(split("    code", 0), ("\n    code".into(), 1, 0));
+        assert_eq!(split("    code", 2), ("  \n    code".into(), 1, 2));
+        assert_eq!(split("  - one", 2), ("  \n  - one".into(), 1, 2));
+        // A number with no number after it is not a list to go on with.
+        let most = format!("{}. x", u64::MAX);
+        assert_eq!(split(&most, most.len()), (format!("{most}\n"), 1, 0));
+    }
+
+    /// Each line keeps the ending it had, in a file with one kind and in a file
+    /// with both, and the caret never stands between a CR and its LF.
+    #[test]
+    fn a_line_keeps_its_own_ending() {
+        let mixed = "one\r\ntwo\nthree\r\n";
+        let mut e = TextEdit::new(mixed);
+        assert_eq!(e.text(), mixed);
+        e.end();
+        assert_eq!(e.col, 3, "before the CR");
+        e.right();
+        assert_eq!((e.line, e.col), (1, 0), "and over it in one step");
+        e.end();
+        e.insert("!");
+        assert_eq!(e.text(), "one\r\ntwo!\nthree\r\n");
+        e.backspace();
+        e.newline();
+        e.insert("x\ny");
+        assert_eq!(e.text(), "one\r\ntwo\nx\ny\nthree\r\n");
+        e.place(4, 2);
+        e.newline();
+        assert_eq!(e.text(), "one\r\ntwo\nx\ny\nth\r\nree\r\n");
+        e.backspace();
+        e.place(0, 3);
+        e.delete();
+        assert_eq!(e.text(), "onetwo\nx\ny\nthree\r\n", "one CR LF went");
+        assert!(e.undo());
+        assert_eq!((e.line, e.col), (0, 3), "undo puts the caret back too");
+        // A last line without an ending gets the one above it.
+        let mut end = TextEdit::new("a\r\nb");
+        end.place(1, 1);
+        end.newline();
+        end.insert("c\nd");
+        assert_eq!(end.text(), "a\r\nb\r\nc\r\nd");
+        end.place(1, 1);
+        end.backspace();
+        assert!(end.undo());
+        assert_eq!((end.line, end.col), (1, 1), "where Backspace was pressed");
+    }
+
+    /// Each step holds the whole text, so a big file keeps fewer of them.
+    #[test]
+    fn undo_holds_so_many_bytes_and_no_more() {
+        let mut e = TextEdit::new(&"x".repeat(UNDO_BYTES / 4 + 64));
+        for _ in 0..10 {
+            e.backspace();
+            e.right();
+        }
+        assert_eq!(e.undo.len(), 3);
+        assert!(e.undo() && e.undo() && e.undo() && !e.undo());
+        let mut small = TextEdit::new(&"x".repeat(UNDO_KEPT + 10));
+        for _ in 0..UNDO_KEPT + 5 {
+            small.delete();
+        }
+        assert_eq!(small.undo.len(), UNDO_KEPT);
     }
 
     /// Enter carries a list marker and the indent, numbers the next item,

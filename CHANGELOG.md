@@ -84,6 +84,20 @@ reaches 1.0. Until then, `0.x` minor bumps may include breaking changes.
 - **Diagnostics hide the whole of a quoted value.** A quote inside a quoted value
   used to end the hiding early.
 
+### Side panel and documents
+
+- **What you write in the side panel is saved when its tab or its window closes.** It
+  is never saved over a file that has changed on disk since you opened it.
+- **Find looks through what you have written**, where it used to search the file as
+  it was before.
+- **A file with both kinds of line ending keeps each line's own**, and Enter in front
+  of a list item no longer doubles its marker.
+- **Undo puts the caret back**, and holds 64 MB at most.
+- **A file with brackets in its name shows its changes and history.** Git read the
+  name as a pattern.
+- **A company's own Git server is left alone.** A pull request on one such as
+  `github.acme.com` was looked up on github.com.
+
 ### Windows and hosts
 
 - **A host that is slow to save its session is waited for** when it is asked to stop
