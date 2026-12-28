@@ -747,13 +747,17 @@ mod tests {
     /// window does. Codex's own server working there does not.
     #[test]
     fn a_codex_in_another_window_leaves_this_one_uncertain() {
+        // The stand-ins are this process's children, and a test that takes this
+        // process for a pane must not find an agent under it.
+        let _guard = crate::testsync::forks_and_locks();
         let home = crate::testsync::Scratch::new("codex-elsewhere");
         let day = home.join(".codex/sessions/2026/12/28");
         std::fs::create_dir_all(&day).unwrap();
         // A program the machine-wide count takes for a Codex: it goes by the
-        // process's name.
+        // process's name. The shell, because it runs under any name; `sleep` on
+        // Ubuntu 26.04 does not. It lives until its input ends.
         let codex = home.join("codex");
-        std::fs::copy("/bin/sleep", &codex).unwrap();
+        crate::testsync::copy_program(Path::new("/bin/sh"), &codex);
         let folder = |name: &str, n: usize| {
             let dir = home.join(name);
             std::fs::create_dir_all(&dir).unwrap();
@@ -768,16 +772,19 @@ mod tests {
         };
         let run = |dir: &Path| {
             use std::os::unix::process::CommandExt;
-            let mut sleep = std::process::Command::new(&codex);
-            sleep.arg("60").current_dir(dir);
+            let mut agent = std::process::Command::new(&codex);
+            agent
+                .args(["-c", "read _"])
+                .current_dir(dir)
+                .stdin(std::process::Stdio::piped());
             // On a session of its own, for the reason above.
             unsafe {
-                sleep.pre_exec(|| match libc::setsid() {
+                agent.pre_exec(|| match libc::setsid() {
                     -1 => Err(std::io::Error::last_os_error()),
                     _ => Ok(()),
                 });
             }
-            sleep.spawn().unwrap()
+            agent.spawn().unwrap()
         };
         let (alone, shared) = (folder("alone", 1), folder("shared", 2));
         let mut running = [run(&alone), run(&shared), run(&shared)];
@@ -802,6 +809,7 @@ mod tests {
         }
         let here = bond(running[0].id(), &alone);
         for child in &mut running {
+            assert_eq!(child.try_wait().unwrap(), None, "a stand-in had ended");
             let _ = child.kill();
             let _ = child.wait();
         }
