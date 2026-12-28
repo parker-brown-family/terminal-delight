@@ -136,6 +136,90 @@ fn human_turn_chords_keep_shell_bytes_and_never_leak_from_agents(cx: &mut TestAp
 /// Both CLI carets must lead to the human's turns, skipping replies and the
 /// empty composer. The window's key dispatch is held in main.rs beside its
 /// other chord wiring tests.
+/// The keys a full-screen program reads, as the bytes that reach it. A program
+/// that turns application cursor keys on knows only that form of a plain arrow:
+/// sent the other, `less` beeps and a curses program reads Escape, `[`, `A`.
+#[gpui::test]
+fn keys_reach_a_program_in_the_form_it_asked_for(cx: &mut TestAppContext) {
+    use std::io::{Read, Write};
+    let mut attached = Pane::attached(cx);
+    attached
+        .host
+        .set_read_timeout(Some(std::time::Duration::from_secs(2)))
+        .unwrap();
+    // The startup input guard is 150 ms of wall time.
+    std::thread::sleep(std::time::Duration::from_millis(160));
+    let mut wrong = Vec::new();
+    for app in [false, true] {
+        attached
+            .host
+            .write_all(if app { b"\x1b[?1h" } else { b"\x1b[?1l" })
+            .unwrap();
+        let view = attached.pane.view.clone();
+        let cx = &mut *attached.pane.cx;
+        assert!(crate::testsync::soon(|| {
+            cx.run_until_parked();
+            view.read_with(cx, |v, _| {
+                let mode = v.session.term.lock().mode();
+                mode.contains(crate::vt::TermMode::APP_CURSOR) == app
+            })
+        }));
+        let plain = |a: &'static [u8], b: &'static [u8]| if app { b } else { a };
+        for (key, control, shift, want) in [
+            ("up", false, false, plain(b"\x1b[A", b"\x1bOA")),
+            ("down", false, false, plain(b"\x1b[B", b"\x1bOB")),
+            ("right", false, false, plain(b"\x1b[C", b"\x1bOC")),
+            ("left", false, false, plain(b"\x1b[D", b"\x1bOD")),
+            // Held with a modifier, an arrow has one form in both modes.
+            ("right", true, false, b"\x1b[1;5C"),
+            ("tab", false, false, b"\t"),
+            ("tab", false, true, b"\x1b[Z"),
+            ("delete", false, false, b"\x1b[3~"),
+            ("delete", true, false, b"\x1b[3;5~"),
+            ("space", true, false, b"\0"),
+            ("[", true, false, b"\x1b"),
+            ("\\", true, false, b"\x1c"),
+            ("]", true, false, b"\x1d"),
+            ("^", true, false, b"\x1e"),
+            ("6", true, false, b"\x1e"),
+            ("/", true, false, b"\x1f"),
+        ] {
+            attached.pane.keystroke(gpui::Keystroke {
+                modifiers: gpui::Modifiers {
+                    control,
+                    shift,
+                    ..Default::default()
+                },
+                key: key.into(),
+                key_char: None,
+            });
+            // A letter behind each key marks where its bytes end, so a key that
+            // sends nothing is a wrong answer here and not a wait.
+            attached.pane.keystroke(gpui::Keystroke {
+                modifiers: Default::default(),
+                key: "z".into(),
+                key_char: Some("z".into()),
+            });
+            let mut got = Vec::new();
+            while got.last() != Some(&b'z') {
+                let mut one = [0];
+                attached.host.read_exact(&mut one).unwrap();
+                got.push(one[0]);
+            }
+            got.pop();
+            if got != want {
+                wrong.push(format!(
+                    "{key} (control {control}, shift {shift}, application cursor {app}): \
+                     {:?}, want {:?}",
+                    String::from_utf8_lossy(&got),
+                    String::from_utf8_lossy(want)
+                ));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
 #[gpui::test]
 fn human_prompt_navigation_walks_claude_and_codex_turns(cx: &mut TestAppContext) {
     for (mode, caret) in [

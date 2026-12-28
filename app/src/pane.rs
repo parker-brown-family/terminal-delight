@@ -9231,7 +9231,11 @@ impl TerminalView {
         if k.key == "enter" && !k.control && !k.shift && !k.alt && self.mode.is_agent() {
             self.draft_images.borrow_mut().clear();
         }
-        if let Some(bytes) = keystroke_bytes(ks) {
+        let app_cursor = {
+            let term = self.session.term.lock();
+            term.mode().contains(TermMode::APP_CURSOR)
+        };
+        if let Some(bytes) = keystroke_bytes(ks, app_cursor) {
             self.send(bytes, cx);
         }
         Handled::Declined
@@ -12136,9 +12140,12 @@ pub fn highlight_runs(
 }
 
 /// Cursor & nav keys carry modifiers in xterm's CSI 1;<mod> form, so ctrl+→/←
-/// skip by word, shift+→/← extend selection, and so on. Split out of
-/// `keystroke_bytes` so the workspace can re-encode a chord it declined.
-pub(crate) fn cursor_key_bytes(ks: &Keystroke) -> Option<Vec<u8>> {
+/// skip by word, shift+→/← extend selection, and so on.
+///
+/// Pressed plain they have two forms, and a program picks: one that turned
+/// application cursor keys on (`app_cursor`) reads `ESC O A` and takes
+/// `ESC [ A` for three keys. `less`, `man` and every curses program do.
+fn cursor_key_bytes(ks: &Keystroke, app_cursor: bool) -> Option<Vec<u8>> {
     let fin = match ks.key.as_str() {
         "up" => b'A',
         "down" => b'B',
@@ -12152,7 +12159,7 @@ pub(crate) fn cursor_key_bytes(ks: &Keystroke) -> Option<Vec<u8>> {
     // xterm modifier code: 1 + shift(1) + alt(2) + ctrl(4)
     let code = 1 + u8::from(m.shift) + u8::from(m.alt) * 2 + u8::from(m.control) * 4;
     Some(if code == 1 {
-        vec![0x1b, b'[', fin]
+        vec![0x1b, if app_cursor { b'O' } else { b'[' }, fin]
     } else {
         format!("\x1b[1;{code}{}", fin as char).into_bytes()
     })
@@ -12312,8 +12319,33 @@ fn function_key_bytes(key: &str, m: &gpui::Modifiers) -> Option<Vec<u8>> {
     Some(seq.into_bytes())
 }
 
-/// gpui Keystroke → PTY bytes.
-fn keystroke_bytes(ks: &Keystroke) -> Option<Vec<u8>> {
+/// The control character Ctrl makes of a key, as xterm sends it: a letter's
+/// place in the alphabet, the five marks that follow Z in ASCII, and the
+/// digits and `/` that stand in for marks a keyboard makes awkward to reach.
+fn control_byte(key: &str) -> Option<u8> {
+    if key == "space" {
+        return Some(0);
+    }
+    let mut chars = key.chars();
+    let (Some(c), None) = (chars.next(), chars.next()) else {
+        return None;
+    };
+    Some(match c.to_ascii_lowercase() {
+        c @ 'a'..='z' => c as u8 - b'a' + 1,
+        '@' | '2' => 0,
+        '[' | '3' => 0x1b,
+        '\\' | '4' => 0x1c,
+        ']' | '5' => 0x1d,
+        '^' | '6' => 0x1e,
+        '_' | '/' | '7' => 0x1f,
+        '?' | '8' => 0x7f,
+        _ => return None,
+    })
+}
+
+/// gpui Keystroke → PTY bytes. `app_cursor` is whether the program turned
+/// application cursor keys on.
+fn keystroke_bytes(ks: &Keystroke, app_cursor: bool) -> Option<Vec<u8>> {
     let m = &ks.modifiers;
     if let Some(bytes) = function_key_bytes(ks.key.as_str(), m) {
         return Some(bytes);
@@ -12359,11 +12391,8 @@ fn keystroke_bytes(ks: &Keystroke) -> Option<Vec<u8>> {
         out.extend(base);
         return Some(out);
     }
-    if m.control && ks.key.chars().count() == 1 {
-        let c = ks.key.chars().next().unwrap().to_ascii_lowercase();
-        if c.is_ascii_lowercase() {
-            return Some(vec![c as u8 - b'a' + 1]);
-        }
+    if let Some(byte) = control_byte(ks.key.as_str()).filter(|_| m.control) {
+        return Some(vec![byte]);
     }
     if m.control && matches!(ks.key.as_str(), "pageup" | "pagedown") {
         return None; // workspace: tab switching
@@ -12372,16 +12401,18 @@ fn keystroke_bytes(ks: &Keystroke) -> Option<Vec<u8>> {
     // `cursor_key_bytes` as CSI 1;5 so readline/zsh word-jump works in every
     // pane, split or not. Pane focus is alt+arrows, which costs the terminal
     // nothing it had a use for.
-    if let Some(bytes) = cursor_key_bytes(ks) {
+    if let Some(bytes) = cursor_key_bytes(ks, app_cursor) {
         return Some(bytes);
     }
     let seq: &[u8] = match ks.key.as_str() {
         "enter" => b"\r",
         "backspace" => &[0x7f],
+        "tab" if m.shift => b"\x1b[Z",
         "tab" => b"\t",
         "escape" => &[0x1b],
         "pageup" => b"\x1b[5~",
         "pagedown" => b"\x1b[6~",
+        "delete" if m.control => b"\x1b[3;5~",
         "delete" => b"\x1b[3~",
         "space" => b" ",
         _ => return ks.key_char.as_ref().map(|s| s.as_bytes().to_vec()),
@@ -20148,7 +20179,7 @@ mod tests {
             } else {
                 c.to_string()
             });
-            keystroke_bytes(&k)
+            keystroke_bytes(&k, false)
         };
         crate::keylayer::hold_tab_keys(crate::keylayer::TabKeys::default());
         assert_eq!(
@@ -20191,7 +20222,7 @@ mod tests {
 
     #[test]
     fn keystroke_bytes_encodes_the_pty_protocol() {
-        let bytes = |s: &str| keystroke_bytes(&Keystroke::parse(s).unwrap());
+        let bytes = |s: &str| keystroke_bytes(&Keystroke::parse(s).unwrap(), false);
         assert_eq!(bytes("ctrl-c"), Some(vec![3]));
         // Ctrl+U must stay readline's kill-line. Ctrl+SHIFT+U is TD's usage
         // panel, and the Shift guard on that chord is the only thing keeping the
@@ -20228,7 +20259,7 @@ mod tests {
         let alt_char = |c: &str| {
             let mut k = Keystroke::parse(&format!("alt-{c}")).unwrap();
             k.key_char = Some(c.to_string());
-            keystroke_bytes(&k)
+            keystroke_bytes(&k, false)
         };
         // alt+r opens the FOCUS reader now that the 👓 glyph is retired, so the
         // Workspace owns it — it must NOT reach the shell as readline's
