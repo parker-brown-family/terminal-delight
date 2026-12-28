@@ -581,9 +581,22 @@ fn mcp_status_line(bits: u8) -> String {
 /// The per-user control directory. Runtime state, so `$XDG_RUNTIME_DIR` (a
 /// tmpfs that dies with the session) — never the config dir, which persists.
 fn ctl_dir() -> PathBuf {
-    let base = std::env::var("XDG_RUNTIME_DIR")
-        .unwrap_or_else(|_| format!("/tmp/terminal-delight-{}", unsafe { libc::getuid() }));
-    PathBuf::from(base).join("terminal-delight")
+    ctl_dir_under(std::env::var_os("XDG_RUNTIME_DIR"))
+}
+
+/// [`ctl_dir`] told what the environment says. Set and empty is unset, as it is
+/// to the session host: joined to a name it is a path relative to wherever each
+/// process was started, so a window and `ctl` would look in different folders.
+fn ctl_dir_under(runtime: Option<std::ffi::OsString>) -> PathBuf {
+    runtime
+        .filter(|dir| !dir.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            PathBuf::from(format!("/tmp/terminal-delight-{}", unsafe {
+                libc::getuid()
+            }))
+        })
+        .join("terminal-delight")
 }
 
 /// This process's socket path. Keyed by pid so `ctl --pid N` needs no lookup
@@ -930,8 +943,8 @@ const BARE_RPC: &str = "mcp rpc ";
 /// it. A version negotiation would be tidier and is not worth a handshake on a
 /// wire whose every other verb has been stable since it was written; this is
 /// the one verb that has ever been added to it.
-fn is_unknown_verb(reply: &std::io::Result<String>) -> bool {
-    matches!(reply, Ok(r) if r.starts_with("err ") && r.contains("unknown command"))
+fn is_unknown_verb(reply: &str) -> bool {
+    reply.starts_with("err ") && reply.contains("unknown command")
 }
 
 /// Serve one connection: read a line, answer a line. Short timeouts on both
@@ -1818,13 +1831,39 @@ fn discover_in(dir: &Path) -> Vec<(u32, PathBuf)> {
 /// budget: the queue-and-mirror verbs answer within a tick, but `mcp rpc` waits
 /// on the gpui main thread and needs the server's snapshot budget plus slack.
 fn send_within(path: &Path, line: &str, budget: Duration) -> std::io::Result<String> {
-    let mut s = UnixStream::connect(path)?;
+    exchange(path, line, budget).map_err(|e| match e {
+        NoReply::Unreached(e) | NoReply::Unanswered(e) => e,
+    })
+}
+
+/// Why a round trip brought nothing back, split on what a caller must know
+/// before it sends the line again.
+#[derive(Debug)]
+enum NoReply {
+    /// No connection was made, so the line went nowhere.
+    Unreached(std::io::Error),
+    /// The window had the connection. It may have acted on the line.
+    Unanswered(std::io::Error),
+}
+
+/// [`send_within`], keeping apart the two ways of failing.
+fn exchange(path: &Path, line: &str, budget: Duration) -> Result<String, NoReply> {
+    let mut s = UnixStream::connect(path).map_err(NoReply::Unreached)?;
     let _ = s.set_read_timeout(Some(budget));
     let _ = s.set_write_timeout(Some(budget));
-    writeln!(s, "{line}")?;
     let mut reply = String::new();
-    BufReader::new(&mut s).read_line(&mut reply)?;
-    Ok(reply.trim().to_string())
+    let read = writeln!(s, "{line}").and_then(|()| BufReader::new(&mut s).read_line(&mut reply));
+    match read {
+        // Every reply is a line, `none` included, so an end with nothing before
+        // it is a window that went away. Read as an empty reply, it had the
+        // relay print a blank line and the agent wait for good.
+        Ok(0) => Err(NoReply::Unanswered(std::io::Error::new(
+            std::io::ErrorKind::UnexpectedEof,
+            "it closed without answering",
+        ))),
+        Ok(_) => Ok(reply.trim().to_string()),
+        Err(e) => Err(NoReply::Unanswered(e)),
+    }
 }
 
 /// One request/response round trip against a socket.
@@ -2773,7 +2812,7 @@ pub fn run_mcp_cli(args: &[String]) -> i32 {
     // refuse a call meant for a different instance, and lets a pane-scoped verb
     // act on the pane we are actually in. A caller that could locate nothing
     // sends the bare form and is served as before — degraded, never blocked.
-    let mut prefix = match &located {
+    let prefix = match &located {
         Some(l) => format!(
             "mcp from {} {} rpc ",
             l.session,
@@ -2781,15 +2820,16 @@ pub fn run_mcp_cli(args: &[String]) -> i32 {
         ),
         None => BARE_RPC.to_string(),
     };
-    // Both move when the window under us is replaced — see the rebind in the
-    // loop. Resolved once and then frozen was the whole of issue 391: the
-    // relay held a path to a window that had gone and died on the next call.
-    let mut pid = pid;
-    let mut path = socket_path(pid);
-
-    // The server's own budget is 5 s; allow slack for the queue and the write so
-    // a busy UI reads as slow, never as a dropped connection.
-    let budget = Duration::from_secs(10);
+    let mut relay = Relay {
+        pid,
+        dir: ctl_dir(),
+        bare: prefix == BARE_RPC,
+        named: prefix,
+        // The server's own budget is 5 s; allow slack for the queue and the
+        // write so a busy UI reads as slow, never as a dropped connection.
+        budget: Duration::from_secs(10),
+    };
+    let session = located.map(|l| l.session);
     let stdin = std::io::stdin();
     let mut out = std::io::stdout();
     let mut line = String::new();
@@ -2803,73 +2843,121 @@ pub fn run_mcp_cli(args: &[String]) -> i32 {
         if req.is_empty() {
             continue;
         }
-        let mut sent = send_within(&path, &format!("{prefix}{req}"), budget);
-        // A window from a build that predates `mcp from` calls it an unknown
-        // command. That window is running somebody's terminals and cannot be
-        // replaced without ending them, so the relay steps back to the form it
-        // does understand and stays stepped back for the rest of the run.
-        //
-        // Without this the agent hangs: an `err` line is logged to stderr and
-        // nothing is written to stdout, so the tool call never returns. The
-        // relay is whatever `~/.local/bin` points at while the windows are
-        // whatever was running before the cutover, so new-relay-old-window is
-        // the NORMAL state for as long as it takes to restart them — not an
-        // edge case, and not one to leave as a hang.
-        if is_unknown_verb(&sent) && prefix != BARE_RPC {
-            eprintln!(
-                "terminal-delight mcp: window {pid} predates `mcp from` — \
-                 falling back to the unnamed form for this run. It cannot refuse \
-                 a call meant for another instance, and pane-scoped verbs will \
-                 need an explicit pid. Restart that window to get both back."
-            );
-            prefix = BARE_RPC.to_string();
-            sent = send_within(&path, &format!("{prefix}{req}"), budget);
-        }
-        // THE WINDOW WENT AWAY UNDER US. Until now this was fatal: the target
-        // was resolved once before the loop, so a window replaced mid-session —
-        // a build cutover, a bounce, a crash — left the relay holding a path to
-        // a corpse, and the next tool call exited 2. The agent then lost every
-        // `mcp__terminal-delight__*` tool for the REST of its session, because
-        // a client that watches a server's stdio close does not un-fail it when
-        // a replacement relay comes up healthy. Observed 2026-09-21: a relay
-        // died on a cutover, a replacement was spawned three seconds later on
-        // the new build and served a call, and the session never saw the tools
-        // again. Issue 391.
-        //
-        // So: ask once more where our session is, and only ever for OUR session
-        // (see `rebound_window`). One retry, not a loop — a window that is
-        // there answers the second call, and anything else is a real failure
-        // that the caller is owed promptly rather than after a spin.
-        if sent.is_err() {
-            if let Some(next) = located.as_ref().and_then(|l| rebound_window(&l.session)) {
-                if next != pid {
-                    eprintln!(
-                        "terminal-delight mcp: window {pid} went away; session is \
-                         now window {next} — reconnected"
-                    );
-                    pid = next;
-                    path = socket_path(pid);
-                    sent = send_within(&path, &format!("{prefix}{req}"), budget);
-                }
+        let find = || session.as_deref().and_then(rebound_window);
+        if let Some(answer) = relay.answer(req, find) {
+            if writeln!(out, "{answer}").is_err() || out.flush().is_err() {
+                return 0; // client hung up mid-answer
             }
         }
+    }
+}
+
+/// The window an agent's calls go to, and how they are addressed.
+///
+/// `pid` moves when the window under us is replaced. Resolved once and then
+/// frozen was the whole of issue 391: the relay held a path to a window that
+/// had gone and died on the next call.
+struct Relay {
+    pid: u32,
+    dir: PathBuf,
+    /// The prefix that says who is calling.
+    named: String,
+    /// Send [`BARE_RPC`] instead: we could not locate ourselves, or this window
+    /// does not know the named form.
+    bare: bool,
+    budget: Duration,
+}
+
+impl Relay {
+    fn send(&self, req: &str) -> Result<String, NoReply> {
+        let prefix = if self.bare { BARE_RPC } else { &self.named };
+        exchange(
+            &self.dir.join(format!("ctl-{}.sock", self.pid)),
+            &format!("{prefix}{req}"),
+            self.budget,
+        )
+    }
+
+    /// [`Relay::send`], stepping back to the bare form for a window from a build
+    /// that predates `mcp from` and calls it an unknown command. That window is
+    /// running somebody's terminals and cannot be replaced without ending them.
+    /// The relay is whatever `~/.local/bin` points at while the windows are
+    /// whatever was running before the cutover, so new-relay-old-window is the
+    /// NORMAL state for as long as it takes to restart them.
+    fn ask(&mut self, req: &str) -> Result<String, NoReply> {
+        let sent = self.send(req);
         match sent {
-            // A notification: JSON-RPC says answer nothing, so write nothing.
-            Ok(r) if r == MCP_NONE => {}
-            // A protocol-level refusal from ctl (never from the MCP handler,
-            // which answers in JSON-RPC). Log it; emitting it on stdout would
-            // corrupt the framing the client is parsing.
-            Ok(r) if r.starts_with("err ") => eprintln!("terminal-delight mcp: {r}"),
-            Ok(r) => {
-                if writeln!(out, "{r}").is_err() || out.flush().is_err() {
-                    return 0; // client hung up mid-answer
+            Ok(r) if !self.bare && is_unknown_verb(&r) => {
+                eprintln!(
+                    "terminal-delight mcp: window {} predates `mcp from` — \
+                     falling back to the unnamed form until it is replaced. It \
+                     cannot refuse a call meant for another instance, and \
+                     pane-scoped verbs will need an explicit pid. Restart that \
+                     window to get both back.",
+                    self.pid
+                );
+                self.bare = true;
+                self.send(req)
+            }
+            sent => sent,
+        }
+    }
+
+    /// One line from the agent, and the line it is owed back: `None` only for a
+    /// notification, which JSON-RPC says to answer with nothing.
+    ///
+    /// EVERY OTHER CALL IS ANSWERED, and the relay outlives every failure. A
+    /// client that watches a server's stdio close does not un-fail it when a
+    /// replacement comes up healthy, so exiting cost the agent every
+    /// terminal-delight tool for the rest of its session (issue 391); and a
+    /// request nobody answers leaves the agent waiting on it.
+    ///
+    /// `find` says where OUR session is now, and never another's (see
+    /// [`rebound_window`]). A window that has gone is looked for once per call,
+    /// so a call made while one window is replacing another fails, and the next
+    /// one finds the new window.
+    fn answer(&mut self, req: &str, find: impl FnOnce() -> Option<u32>) -> Option<String> {
+        let mut sent = self.ask(req);
+        if sent.is_err() {
+            if let Some(next) = find().filter(|next| *next != self.pid) {
+                eprintln!(
+                    "terminal-delight mcp: window {} went away; session is now \
+                     window {next} — reconnected",
+                    self.pid
+                );
+                self.pid = next;
+                // The new window gets to be asked by name whatever the old one knew.
+                self.bare = self.named == BARE_RPC;
+                // Only a call that never left us is sent again. One the old
+                // window had in hand may have been carried out, and doing it
+                // twice would prompt an agent or start a team twice.
+                if matches!(sent, Err(NoReply::Unreached(_))) {
+                    sent = self.ask(req);
                 }
             }
-            Err(e) => {
-                eprintln!("terminal-delight mcp: window {pid} unreachable ({e})");
-                return 2;
-            }
         }
+        let why = match sent {
+            Ok(r) if r == MCP_NONE => return None,
+            // A protocol-level refusal from ctl (never from the MCP handler,
+            // which answers in JSON-RPC). It goes back as an error, since the
+            // line itself would corrupt the framing the client is parsing.
+            Ok(r) => match r.strip_prefix("err ") {
+                Some(refusal) => format!("terminal-delight refused the call: {refusal}"),
+                None => return Some(r),
+            },
+            Err(NoReply::Unreached(e)) => format!(
+                "terminal-delight window {} is not there ({e}); nothing was done. \
+                 If it is being replaced, ask again in a moment",
+                self.pid
+            ),
+            Err(NoReply::Unanswered(e)) => format!(
+                "the terminal-delight window took the call and did not answer \
+                 ({e}); it may or may not have been carried out, so look before \
+                 repeating it"
+            ),
+        };
+        eprintln!("terminal-delight mcp: {why}");
+        crate::mcp::error_response(req, -32000, &why)
     }
 }
 
@@ -4466,9 +4554,8 @@ mod tests {
     /// the one place it costs the most.
     #[test]
     fn only_an_unknown_verb_makes_the_relay_step_back() {
-        let unknown =
-            Ok("err unknown command \"mcp from 1 - rpc {}\" — try: ping | whoami | …".to_string());
-        assert!(is_unknown_verb(&unknown));
+        let unknown = "err unknown command \"mcp from 1 - rpc {}\" — try: ping | whoami | …";
+        assert!(is_unknown_verb(unknown));
 
         for real_answer in [
             "err ui gone".to_string(),
@@ -4478,11 +4565,10 @@ mod tests {
             MCP_NONE.to_string(),
         ] {
             assert!(
-                !is_unknown_verb(&Ok(real_answer.clone())),
+                !is_unknown_verb(&real_answer),
                 "would have retried a real answer: {real_answer}"
             );
         }
-        assert!(!is_unknown_verb(&Err(std::io::Error::other("gone"))));
     }
 
     /// The refusal an old window actually produces is the one being matched.
@@ -4495,7 +4581,7 @@ mod tests {
         )
         .expect_err("a misspelled verb is unknown");
         assert!(
-            is_unknown_verb(&Ok(format!("err {err}"))),
+            is_unknown_verb(&format!("err {err}")),
             "the fallback would not recognise this parser's own refusal: {err}"
         );
     }
@@ -4674,6 +4760,137 @@ mod tests {
             "a window whose pid disagrees with its socket name is not proven"
         );
         mismatched.join().unwrap();
+    }
+
+    fn relay(dir: &Path, pid: u32) -> Relay {
+        Relay {
+            pid,
+            dir: dir.to_path_buf(),
+            named: "mcp from S 7 rpc ".into(),
+            bare: false,
+            budget: Duration::from_secs(5),
+        }
+    }
+
+    /// A stand-in window that takes one line per entry in `says` and hands back
+    /// what it heard. An empty entry hangs up without answering, which is what
+    /// a window that dies mid-call does.
+    fn scripted_window(
+        dir: &Path,
+        pid: u32,
+        says: &'static [&'static str],
+    ) -> thread::JoinHandle<Vec<String>> {
+        let listener = UnixListener::bind(dir.join(format!("ctl-{pid}.sock"))).unwrap();
+        thread::spawn(move || {
+            let mut heard = vec![];
+            for reply in says {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut line = String::new();
+                BufReader::new(stream.try_clone().unwrap())
+                    .read_line(&mut line)
+                    .unwrap();
+                heard.push(line.trim().to_string());
+                if !reply.is_empty() {
+                    writeln!(stream, "{reply}").unwrap();
+                }
+            }
+            heard
+        })
+    }
+
+    const CALL: &str = r#"{"jsonrpc":"2.0","id":41,"method":"tools/call"}"#;
+    const NOTICE: &str = r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#;
+
+    /// The error an agent is handed for request 41, or a failure saying what it
+    /// got instead.
+    fn refusal(answer: Option<String>) -> String {
+        let answer = answer.expect("a request with an id is owed an answer");
+        let v: serde_json::Value = serde_json::from_str(&answer).expect("JSON-RPC, on one line");
+        assert_eq!(v["id"], 41, "{answer}");
+        v["error"]["message"]
+            .as_str()
+            .unwrap_or_else(|| panic!("not an error: {answer}"))
+            .to_string()
+    }
+
+    /// A window that dies with a call in hand. The relay read the closed
+    /// connection as an empty reply and printed a blank line, so the agent
+    /// waited on that call for good. And the call is not sent to the window
+    /// that replaced it: the dead one may already have prompted the agent or
+    /// started the team it asked for.
+    #[test]
+    fn a_call_its_window_died_on_is_answered_and_not_sent_twice() {
+        let dir = tmp("relay-died");
+        let old = scripted_window(dir.path(), 1, &[""]);
+        let new = scripted_window(dir.path(), 2, &["second"]);
+        let mut relay = relay(dir.path(), 1);
+        let why = refusal(relay.answer(CALL, || Some(2)));
+        assert!(
+            why.contains("may or may not have been carried out"),
+            "{why}"
+        );
+        assert_eq!(old.join().unwrap(), [format!("mcp from S 7 rpc {CALL}")]);
+        // The next call goes to the replacement, which never heard the first.
+        let next = r#"{"id":42}"#;
+        assert_eq!(relay.answer(next, || None).as_deref(), Some("second"));
+        assert_eq!(new.join().unwrap(), [format!("mcp from S 7 rpc {next}")]);
+    }
+
+    /// While one window is replacing another there is nothing to call. The
+    /// relay exited then, and the agent lost these tools for its whole session.
+    #[test]
+    fn a_relay_outlives_the_gap_between_two_windows() {
+        let dir = tmp("relay-gap");
+        let mut relay = relay(dir.path(), 1);
+        let why = refusal(relay.answer(CALL, || None));
+        assert!(why.contains("nothing was done"), "{why}");
+        assert_eq!(relay.answer(NOTICE, || None), None, "nothing is owed");
+        // The new window is up: this call never left the relay, so it is sent.
+        let new = scripted_window(dir.path(), 2, &["here"]);
+        assert_eq!(relay.answer(CALL, || Some(2)).as_deref(), Some("here"));
+        assert_eq!(new.join().unwrap().len(), 1);
+    }
+
+    /// The control socket's own refusals are answers too. They went to stderr
+    /// alone, and the call was never answered.
+    #[test]
+    fn a_refusal_from_the_control_socket_reaches_the_caller() {
+        let dir = tmp("relay-err");
+        let window = scripted_window(dir.path(), 1, &["err ui gone", "err ui gone", MCP_NONE]);
+        let mut relay = relay(dir.path(), 1);
+        let why = refusal(relay.answer(CALL, || None));
+        assert!(why.ends_with("ui gone"), "{why}");
+        assert_eq!(relay.answer(NOTICE, || None), None);
+        assert_eq!(relay.answer(NOTICE, || None), None);
+        window.join().unwrap();
+    }
+
+    /// Stepping back to the unnamed form is about the window that needed it.
+    /// Kept for good, a relay went on calling a new window anonymously, which
+    /// skips the check that a call was meant for this window.
+    #[test]
+    fn a_new_window_is_asked_by_name_whatever_the_old_one_knew() {
+        let dir = tmp("relay-step-back");
+        let old = scripted_window(dir.path(), 1, &["err unknown command \"mcp from\"", "old"]);
+        let mut relay = relay(dir.path(), 1);
+        assert_eq!(relay.answer(CALL, || None).as_deref(), Some("old"));
+        assert_eq!(old.join().unwrap()[1], format!("mcp rpc {CALL}"));
+        std::fs::remove_file(dir.join("ctl-1.sock")).unwrap();
+        let new = scripted_window(dir.path(), 2, &["new"]);
+        assert_eq!(relay.answer(CALL, || Some(2)).as_deref(), Some("new"));
+        assert_eq!(new.join().unwrap(), [format!("mcp from S 7 rpc {CALL}")]);
+    }
+
+    /// The window, `ctl` and the session host must agree on one folder.
+    #[test]
+    fn an_empty_runtime_folder_is_an_unset_one() {
+        let unset = ctl_dir_under(None);
+        assert!(unset.is_absolute());
+        assert_eq!(ctl_dir_under(Some("".into())), unset);
+        assert_eq!(
+            ctl_dir_under(Some("/run/user/7".into())),
+            Path::new("/run/user/7/terminal-delight")
+        );
     }
 
     /// A relay whose window went away finds its session again — and a rebind
