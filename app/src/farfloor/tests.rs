@@ -338,11 +338,56 @@ fn a_far_prompts_stage_is_read_from_the_far_windows_own_words() {
     let (id, stage) = stage_of(&refused);
     assert_eq!(id, None);
     assert!(matches!(stage, FarStage::Failed { why } if why.contains("does not let yours")));
-    // A shape nobody can read is a failure, never a quiet "held".
+    // A shape nobody can read has ended, never a quiet "held".
     assert!(matches!(
         stage_of(&said(serde_json::json!({}))).1,
-        FarStage::Failed { .. }
+        FarStage::Unknown { .. }
     ));
+}
+
+/// A sender that is told "it did not go through" sends again. That is only said
+/// when the line never reached the far window.
+#[test]
+fn a_prompt_that_may_have_arrived_is_not_called_a_failure() {
+    let ended = |trip: Result<&str, &str>| {
+        let trip = trip.map(str::to_string).map_err(str::to_string);
+        stage_after_sending("farbox", trip)
+    };
+    for never in [
+        Err("ssh: connect to host box port 22: Connection refused"),
+        Err("me@box: Permission denied (publickey)."),
+        Err("ssh: Could not resolve hostname box: Name or service not known"),
+        Ok("no-terminal-delight\n"),
+        Ok("41\terr unreachable (Connection refused) \u{2014} swept stale socket"),
+        Ok("41\terr no control socket (older build \u{2014} reopen this terminal)"),
+        Ok("41\t{\"id\":1,\"error\":{\"code\":-32601,\"message\":\"method not found\"}}"),
+    ] {
+        let (id, stage) = ended(never);
+        assert!(
+            matches!(stage, FarStage::Failed { .. }),
+            "{never:?}: {stage:?}"
+        );
+        assert_eq!(id, None);
+    }
+    for maybe in [
+        Err("box did not answer in 20s"),
+        Err("client_loop: send disconnect: Broken pipe"),
+        Err("Connection to box closed by remote host."),
+        Ok(""),
+        Ok("41\terr busy (timed out) \u{2014} the window did not answer, and its socket is kept"),
+        Ok("41\t{\"id\":1,\"res"),
+        Ok("41\t{\"id\":1}"),
+    ] {
+        let (_, stage) = ended(maybe);
+        assert!(
+            matches!(stage, FarStage::Unknown { .. }),
+            "{maybe:?}: {stage:?}"
+        );
+        assert!(!stage.is_open(), "the sender is not held up");
+    }
+    let taken =
+        "41\t{\"id\":1,\"result\":{\"structuredContent\":{\"prompt_id\":9,\"stage\":\"waiting\"}}}";
+    assert_eq!(ended(Ok(taken)).0, Some(9));
 }
 
 #[test]
@@ -397,7 +442,7 @@ fn a_prompt_whose_far_window_closed_ends_as_not_known_rather_than_holding_its_se
     }
     assert!(book.window_missed(1, "err unreachable"));
     let sent = book.of_sender(1, 4).unwrap();
-    assert!(matches!(&sent.stage, FarStage::Failed { why } if why.contains("not known")));
+    assert!(matches!(&sent.stage, FarStage::Unknown { why } if why.contains("not known")));
     assert!(
         !book.busy(4, "farbox", "seat:22"),
         "the sender may try again"

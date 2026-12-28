@@ -130,35 +130,12 @@ impl Sharing {
         format!("{SHARING_HEADER}\n{body}")
     }
 
-    /// Write the file whole. The temporary file it is written to first is
-    /// this process's own, named by pid and a counter and created new, so two
-    /// windows saving at once never write into one another's copy. A change
-    /// a person makes goes through [`Sharing::update`], which holds the lock
-    /// around the read as well; this is the write alone.
+    /// Write the file whole. A change a person makes goes through
+    /// [`Sharing::update`], which holds the lock around the read as well; this
+    /// is the write alone.
     pub fn save(&self, config: &Path) -> Result<(), String> {
-        use std::io::Write;
-        use std::sync::atomic::{AtomicU64, Ordering};
-        static SEQ: AtomicU64 = AtomicU64::new(0);
-        std::fs::create_dir_all(config).map_err(|e| e.to_string())?;
-        let path = sharing_path(config);
-        let tmp = config.join(format!(
-            ".sharing.toml.{}.{}.tmp",
-            std::process::id(),
-            SEQ.fetch_add(1, Ordering::Relaxed)
-        ));
-        let written = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&tmp)
-            .and_then(|mut f| f.write_all(self.to_toml().as_bytes()));
-        if let Err(e) = written {
-            let _ = std::fs::remove_file(&tmp);
-            return Err(e.to_string());
-        }
-        std::fs::rename(&tmp, &path).map_err(|e| {
-            let _ = std::fs::remove_file(&tmp);
-            e.to_string()
-        })
+        crate::session::write_atomic(&sharing_path(config), &self.to_toml())
+            .map_err(|e| e.to_string())
     }
 
     /// Change one machine's ceiling in the file, read and written under one
@@ -554,6 +531,9 @@ exit 0
     .to_string()
 }
 
+/// How an answer that came and says nothing this build can use begins.
+const UNREAD_ANSWER: &str = "the far window gave no answer";
+
 /// One window's reply line, split into its pid and the JSON-RPC result.
 /// An `err …` line, or a JSON-RPC error, is `Err` with the far side's words.
 pub fn parse_reply_line(line: &str) -> Option<(u32, Result<serde_json::Value, String>)> {
@@ -569,7 +549,7 @@ pub fn parse_reply_line(line: &str) -> Option<(u32, Result<serde_json::Value, St
             return Some((
                 pid,
                 Err(format!(
-                    "an answer this build cannot read: {}",
+                    "{UNREAD_ANSWER} this build can read: {}",
                     clip(rest, 120)
                 )),
             ))
@@ -585,7 +565,7 @@ pub fn parse_reply_line(line: &str) -> Option<(u32, Result<serde_json::Value, St
     }
     match value.get("result") {
         Some(result) => Some((pid, Ok(result.clone()))),
-        None => Some((pid, Err("an answer with no result".into()))),
+        None => Some((pid, Err(format!("{UNREAD_ANSWER} with a result in it")))),
     }
 }
 
@@ -675,6 +655,9 @@ pub enum FarStage {
     },
     /// It did not arrive, or ended without finishing. In the far side's words.
     Failed { why: String },
+    /// The agent there may have it and may not. Told that it failed, a sender
+    /// sends it again, and the agent does the work twice.
+    Unknown { why: String },
 }
 
 impl FarStage {
@@ -771,7 +754,7 @@ impl FarBook {
         if s.misses < WINDOW_GONE_MISSES {
             return false;
         }
-        s.stage = FarStage::Failed {
+        s.stage = FarStage::Unknown {
             why: format!(
                 "the window that took it on the far machine stopped answering ({why}). Whether the agent finished is not known; ask it, or look at that machine."
             ),
@@ -826,7 +809,7 @@ pub fn stage_of(result: &serde_json::Value) -> (Option<u64>, FarStage) {
                 .and_then(|v| v.as_str())
                 .map(str::to_string),
         },
-        "expired" => FarStage::Failed {
+        "expired" => FarStage::Unknown {
             why: "its record expired on the far machine, so how it ended is not known".into(),
         },
         "failed" => FarStage::Failed {
@@ -836,7 +819,7 @@ pub fn stage_of(result: &serde_json::Value) -> (Option<u64>, FarStage) {
                 .unwrap_or("it failed there")
                 .to_string(),
         },
-        "" => FarStage::Failed {
+        "" => FarStage::Unknown {
             why: "the far window answered in a shape this build cannot read".into(),
         },
         other => FarStage::Held {
@@ -844,6 +827,46 @@ pub fn stage_of(result: &serde_json::Value) -> (Option<u64>, FarStage) {
         },
     };
     (id, stage)
+}
+
+/// Where a prompt stands after the trip that carries it to `machine`. Only a
+/// trip that ended before the far window had the line is a failure.
+pub fn stage_after_sending(machine: &str, trip: Result<String, String>) -> (Option<u64>, FarStage) {
+    /// How ssh says that it never got in.
+    const NEVER_IN: [&str; 9] = [
+        "connect to host",
+        "Could not resolve",
+        "Permission denied",
+        "Host key verification failed",
+        "host key is known for",
+        "IDENTIFICATION HAS CHANGED",
+        "kex_exchange_identification",
+        "could not run ssh",
+        "is not an ssh destination",
+    ];
+    let (arrived, why) = match trip {
+        Err(why) => (
+            !NEVER_IN.iter().any(|w| why.contains(w)),
+            crate::far::trouble_words(machine, machine, &why),
+        ),
+        Ok(out) => match out.lines().find_map(parse_reply_line) {
+            Some((_, Ok(result))) => return stage_of(&result),
+            Some((_, Err(why))) => (
+                why.starts_with("err busy") || why.starts_with(UNREAD_ANSWER),
+                why,
+            ),
+            None if out.trim() == "no-terminal-delight" => {
+                (false, "Terminal Delight is not installed there".into())
+            }
+            None => (true, format!("{UNREAD_ANSWER} this build can read")),
+        },
+    };
+    let stage = if arrived {
+        FarStage::Unknown { why }
+    } else {
+        FarStage::Failed { why }
+    };
+    (None, stage)
 }
 
 #[cfg(test)]
