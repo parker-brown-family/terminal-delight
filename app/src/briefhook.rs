@@ -497,7 +497,8 @@ fn backup_path(settings: &Path, now_secs: u64) -> PathBuf {
 
 /// Write `root` over `path`: the backup first, then the new text beside the
 /// file and renamed over it, so a reader never sees half a settings file. The
-/// file keeps the mode it had.
+/// file keeps the mode it had. A `path` that is a link, as a dotfiles manager
+/// leaves it, stays one: the file it leads to is the one replaced.
 fn write_settings(
     path: &Path,
     root: &serde_json::Value,
@@ -513,9 +514,10 @@ fn write_settings(
     }
     let mut text = serde_json::to_string_pretty(root).map_err(|e| e.to_string())?;
     text.push('\n');
-    let tmp = path.with_file_name(format!(
+    let real = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let tmp = real.with_file_name(format!(
         ".{}.td-{}.part",
-        path.file_name()
+        real.file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default(),
         std::process::id()
@@ -524,7 +526,7 @@ fn write_settings(
     if let Some(m) = mode {
         let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(m));
     }
-    std::fs::rename(&tmp, path).map_err(|e| e.to_string())
+    std::fs::rename(&tmp, &real).map_err(|e| e.to_string())
 }
 
 fn shell_quote(raw: &str) -> String {
@@ -720,6 +722,25 @@ mod tests {
         assert_eq!(install(&s, &cmd, 2000).unwrap(), Outcome::Unchanged);
         assert_eq!(std::fs::read_to_string(&s).unwrap(), before);
         assert!(!d.join("settings.json.td-backup.2000").exists());
+    }
+
+    /// Dotfiles are often kept in a repository and linked into place. Renaming
+    /// over the link left a plain file there and the repository's copy as it was.
+    #[test]
+    fn a_settings_file_that_is_a_link_stays_one() {
+        let d = crate::testsync::Scratch::new("briefhook-link");
+        let kept = d.join("dotfiles");
+        std::fs::create_dir(&kept).unwrap();
+        let (real, link) = (kept.join("claude.json"), d.join("settings.json"));
+        std::fs::write(&real, THEIRS).unwrap();
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        install(&link, &hook_command(Path::new("/opt/td")), 1).unwrap();
+        assert_eq!(std::fs::read_link(&link).unwrap(), real);
+        assert_eq!(status(&real), HookState::Installed);
+        uninstall(&link, 2).unwrap();
+        assert_eq!(std::fs::read_link(&link).unwrap(), real);
+        assert_eq!(status(&real), HookState::Absent);
+        assert_eq!(std::fs::read_dir(&kept).unwrap().count(), 1);
     }
 
     /// A binary that moved gets its hook rewritten, not a second one beside it.

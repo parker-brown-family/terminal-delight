@@ -356,6 +356,12 @@ pub fn scrub(line: &str) -> String {
                 i = end + 1;
                 continue;
             }
+            // Never closed: the value held a line break and the log was read a
+            // line at a time, so the rest of this line is still the value.
+            if c != '\'' {
+                out.push_str(GONE);
+                break;
+            }
         }
         if at_token_start {
             // A link: letters, then "://".
@@ -383,14 +389,33 @@ pub fn scrub(line: &str) -> String {
     out
 }
 
-/// The index of the quote closing one opened just before `from`, if it is on
-/// the same line. A `'` closes only where a token ends, so an apostrophe
-/// inside a quoted word does not close it early.
+/// The index of the quote closing one opened just before `from`, if there is
+/// one. Each kind closes where the value it holds cannot be cut short:
+///
+/// - `"` is how `{:?}` writes a string, which puts a backslash before a quote
+///   inside it, so an escaped one is not the end.
+/// - a backtick has no escape, and the text inside may hold one, so it runs to
+///   the last on the line. That can take some of TD's own wording between two
+///   such spans, which is the safe way to be wrong.
+/// - `'` closes only where a token ends, so an apostrophe inside a quoted word
+///   does not close it early.
 fn closing(chars: &[char], from: usize, quote: char) -> Option<usize> {
-    (from..chars.len()).find(|&j| {
-        chars[j] == quote
-            && (quote != '\'' || chars.get(j + 1).is_none_or(|n| !n.is_alphanumeric()))
-    })
+    match quote {
+        '`' => chars[from..]
+            .iter()
+            .rposition(|c| *c == '`')
+            .map(|at| from + at),
+        '"' => {
+            let mut escaped = false;
+            (from..chars.len()).find(|&j| {
+                let ends = chars[j] == '"' && !escaped;
+                escaped = chars[j] == '\\' && !escaped;
+                ends
+            })
+        }
+        _ => (from..chars.len())
+            .find(|&j| chars[j] == quote && chars.get(j + 1).is_none_or(|n| !n.is_alphanumeric())),
+    }
 }
 
 /// Where a path ends. A path printed with `display()` carries no quotes and
@@ -758,6 +783,28 @@ mod tests {
             scrub("session 'work' and \"Some Title\" and `ls -la`"),
             format!("session {GONE} and {GONE} and {GONE}"),
         );
+    }
+
+    /// A quoted value can hold a quote of its own, or a line break. Mutation:
+    /// ending a span at the first quote of its kind leaks `hunter2` here.
+    #[test]
+    fn a_quoted_value_cannot_end_its_own_scrubbing() {
+        let value = "say \"hunter2\" or C:\\";
+        assert_eq!(
+            scrub(&format!("refused {value:?} at step 3")),
+            format!("refused {GONE} at step 3")
+        );
+        assert_eq!(
+            scrub("it is inside 'x' of `echo `hunter2` now` (bytes 2..4)"),
+            format!("it is inside {GONE} of {GONE} (bytes 2..4)")
+        );
+        for open in ['"', '`'] {
+            assert_eq!(
+                scrub(&format!("terminal-delight: no such tab: {open}hunter2 is")),
+                format!("terminal-delight: no such tab: {GONE}")
+            );
+        }
+        assert_eq!(scrub("the '90s, 3 panes"), "the '90s, 3 panes");
     }
 
     #[test]

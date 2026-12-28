@@ -215,3 +215,20 @@ fn a_corrupted_saved_copy_is_not_offered_as_the_captured_revision() {
     assert!(page.contains("content hash no longer matches"));
     assert!(!page.contains(">Open captured revision</a>"));
 }
+
+/// A record is appended to while the machine can lose power, so its last line
+/// can stop inside a character. Only that line is lost.
+#[test]
+fn a_record_torn_inside_a_character_keeps_its_artifacts() {
+    let scratch = crate::testsync::Scratch::new("artifact-torn");
+    let href = "https://example.com/kept";
+    keep(scratch.path(), "conversation", &rec(href, 10), href);
+    let path = scratch.path().join("conversation.ws");
+    let mut bytes = fs::read(&path).unwrap();
+    bytes.extend_from_slice("{\"t\":\"said\",\"title\":\"é".as_bytes());
+    bytes.pop();
+    fs::write(&path, bytes).unwrap();
+    let archive = load(scratch.path());
+    assert_eq!(archive.entries.len(), 1, "{:?}", archive.problems);
+    assert_eq!(archive.problems.len(), 1, "and the torn line is reported");
+}

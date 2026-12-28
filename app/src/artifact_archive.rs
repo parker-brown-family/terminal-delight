@@ -287,7 +287,9 @@ fn read_records(path: &Path) -> io::Result<(Vec<Rec>, Vec<String>)> {
     if bytes.len() as u64 > RECORD_LIMIT {
         return Err(io::Error::other("record exceeds archive scan limit"));
     }
-    let text = std::str::from_utf8(&bytes).map_err(io::Error::other)?;
+    // A tear can fall inside a character. That costs its line, which is
+    // reported below, and not every artifact in the conversation.
+    let text = String::from_utf8_lossy(&bytes);
     let mut records = Vec::new();
     let mut problems = Vec::new();
     for (i, line) in text
