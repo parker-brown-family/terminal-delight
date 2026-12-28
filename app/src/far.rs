@@ -100,6 +100,15 @@ impl FarSession {
     }
 }
 
+/// What marks a window as a throwaway one: a quick window, a torn-off pane, a
+/// demo. Such a window owns its own terminals on this machine.
+const THROWAWAY: [&str; 4] = [
+    "TD_SCRATCH",
+    "TD_SEED_CWD",
+    "TD_SEED_RESUME",
+    "TD_DEMO_STATE",
+];
+
 /// The far session this process is showing, if it is a far window. Read once:
 /// the environment a window starts with is the whole of the claim.
 ///
@@ -110,15 +119,7 @@ pub fn current() -> Option<&'static FarSession> {
     static FAR: OnceLock<Option<FarSession>> = OnceLock::new();
     FAR.get_or_init(|| {
         let get = |k: &str| std::env::var(k).ok().filter(|v| !v.trim().is_empty());
-        if [
-            "TD_SCRATCH",
-            "TD_SEED_CWD",
-            "TD_SEED_RESUME",
-            "TD_DEMO_STATE",
-        ]
-        .iter()
-        .any(|k| get(k).is_some())
-        {
+        if THROWAWAY.iter().any(|k| get(k).is_some()) {
             return None;
         }
         FarSession::from_env(&get)
@@ -506,9 +507,14 @@ pub fn ask_via(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     let mut child = cmd.spawn().map_err(|e| format!("could not run ssh: {e}"))?;
-    if let (Some(bytes), Some(mut stdin)) = (input, child.stdin.take()) {
-        use std::io::Write;
-        let _ = stdin.write_all(bytes);
+    // On a thread of its own and never joined: a far machine that has stopped
+    // reading would otherwise hold this call here, before the budget below has
+    // begun. Ending ssh ends the write.
+    if let (Some(bytes), Some(mut stdin)) = (input.map(<[u8]>::to_vec), child.stdin.take()) {
+        std::thread::spawn(move || {
+            use std::io::Write;
+            let _ = stdin.write_all(&bytes);
+        });
     }
     // Drained on threads of their own: a reply larger than a pipe would
     // otherwise stall the far command against a reader that is only waiting.
@@ -976,6 +982,26 @@ pub fn find_machine<'a>(machines: &'a [Machine], word: &str) -> Option<&'a Machi
         .or_else(|| machines.iter().find(|m| m.ssh.as_deref() == Some(word)))
 }
 
+/// The window that shows `far`: this binary, told where its host is.
+///
+/// Everything that would make it a throwaway window is taken out. The shells
+/// of a quick or torn-off window inherit what that window was started with,
+/// and [`current`] reads any one of these as "not a far window": the command
+/// would open a local window instead, and a seeded one would start the
+/// torn-off agent a second time.
+fn window_command(exe: &Path, far: &FarSession) -> Command {
+    let mut cmd = Command::new(exe);
+    cmd.env(ENV_NAME, &far.name)
+        .env(ENV_DEST, &far.dest)
+        .env(ENV_SESSION, &far.session)
+        .env("TD_SESSION", far.local_key())
+        .env_remove("TD_NO_SESSIOND");
+    for var in THROWAWAY {
+        cmd.env_remove(var);
+    }
+    cmd
+}
+
 /// `terminal-delight remote <machine> [session]`: open a window here on
 /// another machine's session.
 ///
@@ -1050,16 +1076,7 @@ pub fn run_remote_cli(args: &[String]) -> i32 {
         "terminal-delight: opening {}'s session {} here",
         far.name, far.session
     );
-    let err = Command::new(exe)
-        .env(ENV_NAME, &far.name)
-        .env(ENV_DEST, &far.dest)
-        .env(ENV_SESSION, &far.session)
-        .env("TD_SESSION", far.local_key())
-        // A far window is never a scratch one and never a demo.
-        .env_remove("TD_SCRATCH")
-        .env_remove("TD_DEMO_STATE")
-        .env_remove("TD_NO_SESSIOND")
-        .exec();
+    let err = window_command(&exe, &far).exec();
     eprintln!("terminal-delight remote: {err}");
     1
 }
