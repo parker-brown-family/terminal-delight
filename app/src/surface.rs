@@ -2972,6 +2972,35 @@ fn parse_edge(v: &Value) -> Option<Edge> {
     })
 }
 
+/// What one line of a patch is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PatchLine {
+    FileName,
+    Added,
+    Removed,
+    Other,
+}
+
+/// The lines of a patch, each with what it is. The two file names come before
+/// the first `@@`. After it, a line that begins `---` is a removed line that
+/// began `--`.
+pub fn patch_lines(patch: &str) -> impl Iterator<Item = (&str, PatchLine)> {
+    let mut in_body = false;
+    patch.lines().map(move |line| {
+        in_body |= line.starts_with("@@");
+        let sort = if !in_body && (line.starts_with("+++") || line.starts_with("---")) {
+            PatchLine::FileName
+        } else if line.starts_with('+') {
+            PatchLine::Added
+        } else if line.starts_with('-') {
+            PatchLine::Removed
+        } else {
+            PatchLine::Other
+        };
+        (line, sort)
+    })
+}
+
 fn parse_hunk(index: usize, v: &Value) -> Option<Hunk> {
     let m = v.as_object()?;
     let file = m.get("file").and_then(Value::as_str)?.to_string();
@@ -2982,20 +3011,10 @@ fn parse_hunk(index: usize, v: &Value) -> Option<Hunk> {
         .to_string();
     // Counted here rather than trusted: an agent's own +/− tally is a number it
     // can get wrong, and the patch is right there.
-    // The two file names come before the first `@@`. After it, a line that
-    // begins `---` is a removed line that began `--`.
-    let mut in_body = false;
-    let (added, removed) = patch.lines().fold((0, 0), |(a, r), line| {
-        in_body |= line.starts_with("@@");
-        if !in_body && (line.starts_with("+++") || line.starts_with("---")) {
-            (a, r)
-        } else if line.starts_with('+') {
-            (a + 1, r)
-        } else if line.starts_with('-') {
-            (a, r + 1)
-        } else {
-            (a, r)
-        }
+    let (added, removed) = patch_lines(&patch).fold((0, 0), |(a, r), (_, sort)| match sort {
+        PatchLine::Added => (a + 1, r),
+        PatchLine::Removed => (a, r + 1),
+        PatchLine::FileName | PatchLine::Other => (a, r),
     });
     Some(Hunk {
         id: m
@@ -3919,6 +3938,13 @@ mod tests {
         };
         assert_eq!((c.hunks[0].added, c.hunks[0].removed), (1, 2));
         assert_eq!((c.hunks[1].added, c.hunks[1].removed), (1, 1));
+        // The card colours a line by the same reading it is counted by.
+        let sorts: Vec<_> = patch_lines(&c.hunks[0].patch).map(|(_, s)| s).collect();
+        use PatchLine::{Added, FileName, Other, Removed};
+        assert_eq!(
+            sorts,
+            [FileName, FileName, Other, Removed, Removed, Added, Other]
+        );
     }
 
     #[test]

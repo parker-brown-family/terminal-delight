@@ -3285,12 +3285,7 @@ impl TerminalView {
             Ok(i) => i,
             Err(i) => i,
         };
-        let to = line
-            .text()
-            .char_indices()
-            .position(|(i, _)| i >= byte)
-            .unwrap_or(line.chars())
-            .min(line.chars());
+        let to = line.letter_drawn_at(byte);
         // One call, both halves: the caret moves and the selection goes.
         // See [`crate::workbench::Line::place`] — this was a `seek` with a
         // `clear_mark` remembered beside it, and `seek` was public.
