@@ -91,8 +91,9 @@ reaches 1.0. Until then, `0.x` minor bumps may include breaking changes.
 
 ### Side panel and documents
 
-- **What you write in the side panel is saved when its tab or its window closes.** It
-  is never saved over a file that has changed on disk since you opened it.
+- **What you write in the side panel is saved when you hide the panel, and when the
+  terminal's tab or the window closes.** It is never saved over a file that has
+  changed on disk since you opened it.
 - **Find looks through what you have written**, where it used to search the file as
   it was before.
 - **A file with both kinds of line ending keeps each line's own**, and Enter in front

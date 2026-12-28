@@ -1563,6 +1563,9 @@ impl Workspace {
         self.flyout.open = false;
         self.flyout.adding = false;
         self.flyout.resize = None;
+        // Nothing can be written where nobody can see it, and nothing would
+        // say that it was still unsaved.
+        self.edits_leave(|_| true);
         self.flyout_faces(cx);
         if self.flyout.focused {
             self.flyout.focused = false;
@@ -2191,8 +2194,8 @@ impl Workspace {
         saved.is_ok()
     }
 
-    /// Save every edit in `which`, as Esc does, because the tab it is in or the
-    /// window is going. One that was refused is kept rather than tried again: a
+    /// Save every edit in `which`, as Esc does, because the tab it is in, the
+    /// panel or the window is going. One that was refused is kept rather than tried again: a
     /// second try writes over the other writer's change, and only a person may
     /// ask for that. Says which hold writing that is still not saved.
     pub(crate) fn edits_leave(&mut self, which: impl Fn(&Target) -> bool) -> HashSet<Target> {
@@ -7938,19 +7941,23 @@ case \"$1 $2\" in
         page
     }
 
-    /// Writing in the side panel is saved when the whole tab it is in is closed
-    /// and when the window is. What another program wrote since is not written
-    /// over: that text waits, unsaved, for the tab to come back from the trash.
+    /// Writing in the side panel is saved when the whole tab it is in is closed,
+    /// when the panel is hidden and when the window goes. What another program
+    /// wrote since is not written over: that text waits, unsaved, for the tab to
+    /// come back from the trash.
     #[gpui::test]
-    fn closing_the_tab_or_the_window_saves_what_was_being_written(cx: &mut gpui::TestAppContext) {
+    fn closing_the_tab_the_panel_or_the_window_saves_what_was_being_written(
+        cx: &mut gpui::TestAppContext,
+    ) {
         let _warp = crate::warp::WARP_SERIAL
             .lock()
             .unwrap_or_else(|p| p.into_inner());
         let (ws, cx) = flyout_window(cx);
         redraw(cx);
         let dir = crate::testsync::Scratch::new("flyout-leave");
-        let [mine, theirs, last] = ["mine.md", "theirs.md", "last.md"].map(|n| dir.join(n));
-        for f in [&mine, &theirs, &last] {
+        let [mine, theirs, put_by, last] =
+            ["mine.md", "theirs.md", "put-by.md", "last.md"].map(|n| dir.join(n));
+        for f in [&mine, &theirs, &put_by, &last] {
             std::fs::write(f, "# Page\n").unwrap();
         }
         let read = |p: &Path| std::fs::read_to_string(p).unwrap();
@@ -7977,6 +7984,18 @@ case \"$1 $2\" in
             assert_eq!(ws.flyout.live.len(), 1, "only the refused one is held");
             assert!(ws.editing(&refused));
         });
+
+        // Put away, the panel says nothing about what is in it, so it is saved
+        // then, and the writing goes on when it comes back.
+        let hidden = write_an_x(&ws, &put_by, cx);
+        cx.update(|w, cx| ws.update(cx, |ws, cx| ws.flyout_close(w, cx)));
+        assert_eq!(
+            read(&put_by),
+            "x# Page\n",
+            "saved when the panel was hidden"
+        );
+        assert_eq!(read(&theirs), "# Theirs\n");
+        ws.read_with(cx, |ws, _| assert!(ws.editing(&hidden)));
 
         write_an_x(&ws, &last, cx);
         drop(ws);
