@@ -16,6 +16,9 @@ reaches 1.0. Until then, `0.x` minor bumps may include breaking changes.
 - **A change an agent gave up on is not made later.** When the window was busy, a
   pane change or an opened document could land after the agent had been told it
   failed.
+- **`get_pane_config` says when words came from another pane.** Its answer carries
+  each pane's title, which the program in the pane chooses, and had no `UNTRUSTED
+  TERMINAL DATA` warning.
 - **Text an agent sends cannot press keys.** Words sent to a pane through
   `ctl bench say` or the composer, and a new agent's first prompt, could carry
   control characters that a terminal acts on. They are taken out first.
