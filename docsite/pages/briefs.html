@@ -102,11 +102,11 @@ Each [L&lt;n&gt;] is the line in that file where the block starts.
 <p>A document on a pane marked off-limits to agents is skipped unless it is the caller's own pane.</p>
 
 <h3>What the agent is told</h3>
-<p>The launcher hands a Claude agent its briefing through <code>--append-system-prompt</code>, and writes it to <code>$XDG_STATE_HOME/terminal-delight/surfaces/$TD_SESSION/briefing.txt</code>. When the kit could be written, the briefing carries this paragraph, with the kit's <code>SKILL.md</code> in place of <code>&lt;kit&gt;</code>:<sup><a href="#s10">10</a></sup></p>
-<blockquote><p>DECISION BRIEFS. When what you finish is something the person has to read and then decide on — an audit, a review, a comparison of options, a findings write-up, a proposal — build it as a decision brief: one self-contained HTML page, drawn rather than written, that they read inside this window. Read &lt;kit&gt; before you start; Terminal Delight wrote it for you, with the assets it names beside it. Keep it SHORT and DRAWN: five minutes to read, a figure for every argument, prose only as captions, depth in modals. The page is yours to lay out; the surface only points at it, as an `artifact` whose href is the file's absolute path and whose mime is text/html. A click on that card opens the page over the bench, where the person notes any element, stamps CONCUR on a decision, and presses ↪ to paste the notes into your prompt as [anchor] lines, each anchor an element id in your file. A question with a few short answers is a `decision` surface, not a brief; one brief per decision is the rate.</p></blockquote>
-<p>When the kit could not be written, the paragraph is left out. A Codex launch gets the same briefing as its first message, ahead of anything you typed in the panel.</p>
+<p>The launcher hands a Claude agent its briefing through <code>--append-system-prompt</code>, and a Codex agent the same briefing as its first message, ahead of anything you typed in the panel. Both are written to <code>$XDG_STATE_HOME/terminal-delight/surfaces/$TD_SESSION/briefing.txt</code>. The briefing says how the bench works and does not mention briefs. Those are a skill, <code>briefing</code>, which Terminal Delight offers to every Claude and Codex started in its panes, so the agent finds it the way it finds any other skill.<sup><a href="#s10">10</a></sup></p>
+<p>A <a href="/launching">local program</a> has no skills to look through, so its briefing says it in words. It is written beside the other, to <code>briefing-local.txt</code>, and carries a paragraph that begins <code>BRIEFS AND JUDGEMENT CALLS. Read &lt;kit&gt; before you start</code>, with the path of the kit's <code>SKILL.md</code> in place of <code>&lt;kit&gt;</code>. If the kit can't be written, the launch stops and says why.</p>
+<p>The <b>TD Skills</b> panel has a switch for all of these skills and one for this one. With either off, no agent is offered the kit and a local program's briefing leaves the paragraph out.</p>
 <h3>An agent you started by typing</h3>
-<p>Claude Code runs a <code>SessionStart</code> hook at the start of every session and hands what it prints to the model. <code>terminal-delight briefing</code> prints the briefing a LAUNCH AGENT pane gets, the same text byte for byte, after writing the kit. It prints nothing outside a Terminal Delight pane, and nothing in a pane the launcher started, whose command line carries <code>TD_BRIEFED=1</code>, so the hook is quiet in every other Claude session on the machine.</p>
+<p>Claude Code runs a <code>SessionStart</code> hook at the start of every session and hands what it prints to the model. <code>terminal-delight briefing</code> prints the briefing a LAUNCH AGENT pane gets, the same text byte for byte. It prints nothing outside a Terminal Delight pane, and nothing in a pane the launcher started, whose command line carries <code>TD_BRIEFED=1</code>, so the hook is quiet in every other Claude session on the machine.</p>
 <p>Nothing installs the hook until you say so. On the bench of a Claude agent the launcher did not start, while the hook is not installed, Terminal Delight asks once, <b>NOT TOLD ABOUT THE WORKBENCH</b>, with <b>TELL THEM</b> and <b>NO THANKS</b>. Yes adds one entry to <code>~/.claude/settings.json</code>, beside whatever hooks are there, and keeps the file as it was as <code>settings.json.td-backup.&lt;time&gt;</code>. It takes effect from the next agent you start by typing. Either answer is kept in <code>~/.config/terminal-delight/briefing.toml</code>, and the bench stops asking. From a terminal instead:<sup><a href="#s11">11</a></sup></p>
 <pre><code>terminal-delight briefing hook status
 terminal-delight briefing hook on
@@ -114,20 +114,19 @@ terminal-delight briefing hook off</code></pre>
 <p>The hook names the binary the way you reach it (the AppImage you downloaded, or the <code>terminal-delight</code> on your <code>PATH</code>), and a binary that has since moved fails silently instead of putting an error in front of every Claude session. A typed <code>codex</code> is not told.</p>
 
 <h3>The kit</h3>
-<p>The binary carries the decision-brief kit and writes it to <code>$XDG_DATA_HOME/terminal-delight/skills/decision-brief/</code>, or <code>~/.local/share/terminal-delight/skills/decision-brief/</code>, each time LAUNCH AGENT starts an agent and each time <code>terminal-delight briefing</code> briefs a typed one. Only files whose bytes changed are rewritten, so the kit on disk is the one the running build carries.<sup><a href="#s12">12</a></sup></p>
+<p>The binary carries the kit. Claude and Codex are offered the copy under <code>$XDG_DATA_HOME/terminal-delight/skill-manager/&lt;version&gt;/bundle/</code> (<code>~/.local/share</code> when that isn't set), where the version is worked out from the kit's own bytes, so two builds never share one. A local program is sent to <code>$XDG_DATA_HOME/terminal-delight/skills/</code>, written each time LAUNCH AGENT starts one. Only files whose bytes changed are rewritten.<sup><a href="#s12">12</a></sup></p>
 <table>
   <thead><tr><th>File</th><th>What it is</th></tr></thead>
   <tbody>
-    <tr><td><code>SKILL.md</code></td><td>The workbench edition of the skill: the loop, the budget and the checks.</td></tr>
-    <tr><td><code>assets/base.css</code></td><td>The look: glass over an Omarchy wallpaper, and every component a brief uses.</td></tr>
-    <tr><td><code>assets/notes.js</code>, <code>assets/notes.css</code></td><td>The notes: an anchor on every element, the concur stamp, the map, and saving into the file.</td></tr>
-    <tr><td><code>reference/pictures.md</code></td><td>How to draw a brief, and what each kind of figure is for.</td></tr>
-    <tr><td><code>reference/glass.md</code>, <code>layout.md</code>, <code>evidence.md</code>, <code>notes-markup.html</code></td><td>The look, the layout, confidence labels, and the markup the notes need.</td></tr>
-    <tr><td><code>scripts/brief-wall</code></td><td>Picks a random Omarchy theme and wallpaper and prints the style block that dresses the brief in it. Needs <code>vips</code> and Omarchy's themes; without them the brief keeps a plain glow.</td></tr>
-    <tr><td><code>SOURCE</code></td><td>Which version of the skill this edition was taken from.</td></tr>
+    <tr><td><code>briefing/SKILL.md</code></td><td>The skill an agent reads: when to write a brief, how, and the checks it must pass.</td></tr>
+    <tr><td><code>briefing/scripts/brief.py</code></td><td>Starts a brief, checks it, records a decision nobody made, and re-reads what was approved.</td></tr>
+    <tr><td><code>briefing/reference/</code></td><td>One page per subject: evidence, judgement calls, feedback, looks, Markdown briefs.</td></tr>
+    <tr><td><code>decision-brief/assets/base.css</code></td><td>The look: glass over an Omarchy wallpaper, and every component a brief uses.</td></tr>
+    <tr><td><code>decision-brief/assets/notes.js</code>, <code>notes.css</code></td><td>The notes: an anchor on every element, the concur stamp, the map, and saving into the file.</td></tr>
+    <tr><td><code>decision-brief/scripts/brief-wall</code></td><td>Picks a random Omarchy theme and wallpaper and prints the style block that dresses the brief in it. Needs <code>vips</code> and Omarchy's themes; without them the brief keeps a plain glow.</td></tr>
+    <tr><td><code>fancy-pants-brief/scripts/fancy-pants</code></td><td>Checks a finished page: glass, sections, and notes that work.</td></tr>
   </tbody>
 </table>
-<p>The workbench edition asks for less than the skill it comes from: five minutes of reading, at most three read-first items, a figure for every argument, and no paragraph over three sentences on the page.</p>
 
 <h3>Keys</h3>
 <table class="keys">
@@ -155,7 +154,7 @@ terminal-delight briefing hook off</code></pre>
 <p>The recording was made from a real window on a hidden workspace, with a mock agent playing back made-up work. The keys were sent to the window through the compositor; the scrolling, the two notes and the concur went through Terminal Delight's control socket (<code>ctl doc scroll</code>, <code>ctl doc note add</code>, <code>ctl doc concur</code>), which drives the same notes layer a click does. The brief in the film is <a href="/assets/briefs/telemetry-cache.html">here to open in your browser</a>, and its notes work there too.</p>
 
 <h3>What would prove this wrong</h3>
-<p>Open a Markdown file, note a paragraph, and close and reopen it: if the note is gone, or the <code>.md</code> changed, this page is wrong. Over a brief with notes, beside an agent on its bench, <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Enter</kbd> must leave the map in the composer, unsent. And launch a Claude agent from LAUNCH AGENT and open <code>briefing.txt</code> in the session's surfaces folder: if it has no DECISION BRIEFS paragraph, or the <code>SKILL.md</code> it names is missing, the agent was never told.</p>
+<p>Open a Markdown file, note a paragraph, and close and reopen it: if the note is gone, or the <code>.md</code> changed, this page is wrong. Over a brief with notes, beside an agent on its bench, <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Enter</kbd> must leave the map in the composer, unsent. And start a Claude agent from LAUNCH AGENT and type <code>/briefing</code>: if Claude offers no such skill while both switches are on, the agent was never told.</p>
 </section>
 
 <ol data-sources>
@@ -168,7 +167,7 @@ terminal-delight briefing hook off</code></pre>
 <li id="s7">Who is beside the document: <a href="https://github.com/parker-brown-family/terminal-delight/blob/main/app/src/docopen.rs">docopen.rs</a>; where the map lands and what the bar says: <a href="https://github.com/parker-brown-family/terminal-delight/blob/main/app/src/pane.rs">pane.rs</a> and <a href="https://github.com/parker-brown-family/terminal-delight/blob/main/app/src/lang/chrome.rs">lang/chrome.rs</a>.</li>
 <li id="s8">The brief map: <a href="https://github.com/parker-brown-family/terminal-delight/blob/main/app/src/docview/notes.rs">docview/notes.rs</a>; the Markdown map: <a href="https://github.com/parker-brown-family/terminal-delight/blob/main/app/src/docview/md_notes.rs">docview/md_notes.rs</a>.</li>
 <li id="s9"><code>document_notes</code>: <a href="https://github.com/parker-brown-family/terminal-delight/blob/main/app/src/mcp.rs">mcp.rs</a>.</li>
-<li id="s10">The briefing and its paragraph: <a href="https://github.com/parker-brown-family/terminal-delight/blob/main/app/src/launcher.rs">launcher.rs</a> and <code>brief_paragraph</code> in <a href="https://github.com/parker-brown-family/terminal-delight/blob/main/app/src/surface.rs">surface.rs</a>.</li>
+<li id="s10">Offering the skill: <a href="https://github.com/parker-brown-family/terminal-delight/blob/main/app/src/skills.rs">skills.rs</a>; the briefing and a local program's paragraph: <a href="https://github.com/parker-brown-family/terminal-delight/blob/main/app/src/launcher.rs">launcher.rs</a> and <code>brief_paragraph</code> in <a href="https://github.com/parker-brown-family/terminal-delight/blob/main/app/src/surface.rs">surface.rs</a>.</li>
 <li id="s11">The typed-agent hook and the bench's question: <a href="https://github.com/parker-brown-family/terminal-delight/blob/main/app/src/briefhook.rs">briefhook.rs</a>.</li>
 <li id="s12">The kit and when it is written: <a href="https://github.com/parker-brown-family/terminal-delight/blob/main/app/src/briefkit.rs">briefkit.rs</a>.</li>
 </ol>

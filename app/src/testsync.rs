@@ -171,6 +171,20 @@ impl Drop for Scratch {
     }
 }
 
+/// A person's settings file with a slip in it is not lost to the next press:
+/// `save` writes the new file, and theirs is beside it, word for word.
+#[cfg(test)]
+pub fn keeps_a_slip(theirs: &str, save: impl FnOnce(&std::path::Path)) {
+    let dir = Scratch::new("a-slip");
+    let path = dir.path().join("settings.toml");
+    std::fs::write(&path, theirs).unwrap();
+    save(&path);
+    let now = std::fs::read_to_string(&path).unwrap();
+    assert!(now.parse::<toml::Table>().is_ok() && now != theirs, "{now}");
+    let kept = dir.path().join("settings.toml.unreadable");
+    assert_eq!(std::fs::read_to_string(kept).unwrap(), theirs);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

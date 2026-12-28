@@ -1938,13 +1938,26 @@ fn exchange(path: &Path, line: &str, budget: Duration) -> Result<String, NoReply
 
 /// One request/response round trip against a socket.
 fn send(path: &Path, line: &str) -> std::io::Result<String> {
-    let mut wait = Duration::from_millis(800);
-    // The window may be asking the desktop shell about the press.
-    if line.starts_with("request-tab") {
-        wait += ANSWER_WAIT;
-    }
-    send_within(path, line, wait)
+    send_within(path, line, patience(line, false))
 }
+
+/// How long to wait for the answer to `line`. `alone`: it goes to one window.
+fn patience(line: &str, alone: bool) -> Duration {
+    let wait = Duration::from_millis(800);
+    if line.starts_with("request-tab") {
+        // The window may be asking the desktop shell about the press.
+        wait + ANSWER_WAIT
+    } else if alone && line.starts_with(BARE_RPC) {
+        // This is how a prompt from another machine arrives. Given up on while
+        // the window is busy, it may be typed in all the same.
+        RPC_WAIT
+    } else {
+        wait
+    }
+}
+
+/// How long a tool call is waited for.
+const RPC_WAIT: Duration = Duration::from_secs(10);
 
 /// Ask the Hyprland IPC socket a `j/…` question. Direct socket, not `hyprctl`:
 /// no PATH dependency, and the reply is the same JSON.
@@ -2197,8 +2210,9 @@ pub fn run_cli(args: &[String]) -> i32 {
     };
 
     let mut ok = 0;
+    let wait = patience(&line, targets.len() == 1);
     for (pid, path) in &targets {
-        match send(path, &line) {
+        match send_within(path, &line, wait) {
             Ok(reply) => {
                 println!("{pid}\t{reply}");
                 if !reply.starts_with("err") {
@@ -2904,7 +2918,7 @@ pub fn run_mcp_cli(args: &[String]) -> i32 {
         named: prefix,
         // The server's own budget is 5 s; allow slack for the queue and the
         // write so a busy UI reads as slow, never as a dropped connection.
-        budget: Duration::from_secs(10),
+        budget: RPC_WAIT,
     };
     let session = located.map(|l| l.session);
     let stdin = std::io::stdin();
@@ -4005,6 +4019,18 @@ mod tests {
         assert_eq!(settle_paint_toggle(&[false, true]), "paint off");
         assert_eq!(settle_paint_toggle(&[true, true]), "paint off");
         assert_eq!(settle_paint_toggle(&[false, false]), "paint on");
+    }
+
+    /// A prompt from another machine waits as long as the relay does. A line
+    /// sent to every window does not, or one stuck window holds up the rest.
+    #[test]
+    fn a_tool_call_to_one_window_is_waited_for() {
+        let rpc = format!("{BARE_RPC}{{}}");
+        assert_eq!(patience(&rpc, true), RPC_WAIT);
+        for (line, alone) in [(rpc.as_str(), false), ("ping", true)] {
+            assert!(patience(line, alone) < Duration::from_secs(1), "{line}");
+        }
+        assert!(patience("request-tab {}", true) > ANSWER_WAIT);
     }
 
     #[test]

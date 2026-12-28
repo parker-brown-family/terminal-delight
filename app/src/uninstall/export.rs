@@ -26,6 +26,7 @@ const MACHINE: &str = "bound to this machine";
 const SESSION_BACKUPS: &str = "older copies of sessions; the current sessions are included";
 const OTHER_SETTINGS: &str = "copy of another program's settings";
 const NOT_REGULAR: &str = "not a regular file";
+const GONE: &str = "gone before it could be copied";
 const NOT_IN_UPDATE_BACKUP: &str = "history an update only adds to; not part of an update backup";
 
 const HELP: &str = "Usage: terminal-delight admin export [--records] [--to DIR] [--json]
@@ -400,8 +401,20 @@ fn walk(
         } else {
             format!("{rel}/{name}")
         };
-        let meta = fs::symlink_metadata(&path)
-            .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+        let meta = match fs::symlink_metadata(&path) {
+            Ok(meta) => meta,
+            // An update takes its backup while the window is still saving, and
+            // a save's temporary file lives for milliseconds: listed above,
+            // renamed into place by now.
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                found.excluded.push(Excluded {
+                    path: label(tree, &rel),
+                    reason: GONE,
+                });
+                continue;
+            }
+            Err(e) => return Err(format!("cannot read {}: {e}", path.display())),
+        };
         let kind = meta.file_type();
         let left_out = matches!(tree, Tree::State)
             && !rel.contains('/')
@@ -923,6 +936,31 @@ mod tests {
             .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
             .filter(|n| n.starts_with("terminal-delight-export-") || n.contains(".partial-"))
             .collect()
+    }
+
+    /// An update backs the settings up while the window is saving them.
+    #[test]
+    fn a_save_in_progress_does_not_fail_the_export() {
+        let f = fixture();
+        populate(&f.roots);
+        let saved = f.roots.config.join("sessions/x.toml");
+        let done = std::sync::atomic::AtomicBool::new(false);
+        let failed = std::thread::scope(|s| {
+            s.spawn(|| {
+                while !done.load(Ordering::Relaxed) {
+                    let tmp = crate::session::staging_path(&saved);
+                    fs::write(&tmp, b"[session]\n").unwrap();
+                    fs::rename(&tmp, &saved).unwrap();
+                }
+            });
+            let failed = (0..300).find_map(|_| {
+                let mut found = Found::default();
+                walk(Tree::Config, &f.roots.config, "", None, None, &mut found).err()
+            });
+            done.store(true, Ordering::Relaxed);
+            failed
+        });
+        assert_eq!(failed, None);
     }
 
     #[test]

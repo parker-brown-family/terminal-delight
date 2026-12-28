@@ -172,6 +172,10 @@ fn far_stage_words(id: u64, machine: &str, stage: &FarStage) -> String {
         FarStage::Failed { why } => {
             format!("prompt {id}: it did not go through on {machine}: {why}")
         }
+        FarStage::Unknown { why } => format!(
+            "prompt {id}: how it went on {machine} is not known. {why}\nLook at that agent \
+             before you send it again."
+        ),
     }
 }
 
@@ -627,6 +631,9 @@ impl Workspace {
         if let Some(first) = key
             .as_deref()
             .and_then(|k| self.far_floor.book.by_key(machine, k))
+            // Never heard from: sent again under its key. The far window knows
+            // the key if it has the prompt, and answers with that one.
+            .filter(|f| f.far.is_some() || !matches!(f.stage, FarStage::Unknown { .. }))
         {
             let mut data = serde_json::to_value(&first.stage).unwrap_or_default();
             data["prompt_id"] = first.id.into();
@@ -702,24 +709,7 @@ impl Workspace {
                 })
                 .await;
             let _ = this.update(cx, |ws: &mut Workspace, cx| {
-                let stage = match sent {
-                    Err(why) => (
-                        None,
-                        FarStage::Failed {
-                            why: far::trouble_words(&machine_name, &machine_name, &why),
-                        },
-                    ),
-                    Ok(out) => match out.lines().find_map(farfloor::parse_reply_line) {
-                        Some((_, Ok(result))) => farfloor::stage_of(&result),
-                        Some((_, Err(why))) => (None, FarStage::Failed { why }),
-                        None => (
-                            None,
-                            FarStage::Failed {
-                                why: "the far machine gave no answer this build can read".into(),
-                            },
-                        ),
-                    },
-                };
+                let stage = farfloor::stage_after_sending(&machine_name, sent);
                 if let Some(s) = ws.far_floor.book.get_mut(id) {
                     s.far = stage.0.map(|far_id| (far_window, far_id));
                     s.stage = stage.1;
@@ -1577,6 +1567,7 @@ impl Workspace {
         };
         let mut cmd = std::process::Command::new(exe);
         cmd.args(["remote", name, session])
+            .env(far::ENV_PRESSED, "1")
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null());

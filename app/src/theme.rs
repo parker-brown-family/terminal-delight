@@ -1515,10 +1515,9 @@ impl Grade {
         }
     }
 
-    /// True when every channel sits at neutral — the grade is the identity and
-    /// takes `resolve`'s fast path. NB: `warp`/`tracking`/`phosphor` are NOT paint
-    /// grades, so they're deliberately excluded — a curved-but-ungraded pane
-    /// still fast-paths, and so does one whose borders glow more than the house.
+    /// True when every paint channel sits at neutral: the grade is the identity,
+    /// and a painter can skip it. NB: `warp`/`tracking`/`phosphor` are NOT paint
+    /// grades, so they're deliberately excluded.
     pub fn is_neutral(&self) -> bool {
         const EPS: f32 = 1e-3;
         [
@@ -3331,33 +3330,6 @@ pub fn resolve(cx: &App, choice: &ThemeChoice) -> Arc<Theme> {
     } else {
         choice.color
     };
-    // Plain with no overrides and no signature leaves the theme's colours alone.
-    let identity_colour = choice.dynamic.is_plain()
-        && seed.is_none()
-        && text_over.is_none()
-        && comp_over.is_none()
-        && human_over.is_none();
-    // Fast path: stock theme, no recolour, default mode, no syntax, neutral
-    // grade, flat warp, and no tracking override — i.e. nothing to restate, so the
-    // shared base Arc is returned untouched. Warp/tracking are excluded from
-    // `is_neutral` (they're not paint grades), so guard them explicitly here:
-    // a curved or rolling pane must take the full path so `th.warp`/tracking get set.
-    // So must a pane with the CRT off: the base still carries its scanlines.
-    if identity_colour
-        && !choice.invert
-        && mode.is_default()
-        && !choice.syntax
-        && choice.note.is_default()
-        && choice.grade.is_neutral()
-        && choice.grade.warp.abs() < 1e-3
-        && choice.grade.glare.is_none()
-        && choice.grade.tracking.is_none()
-        && !choice.grade.crawl
-        && choice.grade.crt
-        && choice.id != CLEAN
-    {
-        return base;
-    }
     // Layer 1 — the THEME: its own seed recolour (the theme's built-in
     // seed→palette behaviour). No seed → the theme as authored.
     let mut th = match seed {
@@ -5407,8 +5379,7 @@ mod tests {
         assert!((Grade::default().warp - WARP_DEFAULT).abs() < 1e-6);
         assert_eq!(Grade::default().tracking, None);
         assert!(Grade::neutral().warp.abs() < 1e-6, "reset = flat");
-        // warp/tracking are NOT paint grades — a curved-but-ungraded pane still
-        // takes resolve()'s neutral fast path (is_neutral ignores them).
+        // warp/tracking are NOT paint grades: is_neutral ignores them.
         let curved = Grade {
             warp: 1.4,
             ..Grade::neutral()
@@ -5857,10 +5828,34 @@ warp = 1.5
         }
     }
 
-    /// A stock theme with nothing else changed takes resolve's fast path, which
-    /// hands back the authored theme untouched — and the authored theme says
-    /// the default. Picking a different paper has to knock it off that path, or
-    /// the button lights and the note stays the colour it was.
+    /// The dials a person set are the dials the theme carries, for a stock theme
+    /// with nothing else changed too. Resolve once handed such a theme back as
+    /// authored, and the authored one carries the house grade: Reset dimmed the
+    /// pane, and glow, see-through and linger did nothing.
+    #[gpui::test]
+    fn a_stock_theme_carries_the_dials_it_was_given(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            crate::palette::init_shipped(cx);
+            init_embedded(cx, house_outer());
+            let with = |grade: Grade| ThemeChoice {
+                syntax: false,
+                grade,
+                ..ThemeChoice::default()
+            };
+            let reset = resolve(cx, &with(Grade::neutral()));
+            assert!(reset.grade == Grade::neutral(), "{:?}", reset.grade);
+            for (k, _) in Grade::CHANNELS {
+                let mut grade = Grade::neutral();
+                let (min, max, _) = k.range();
+                grade.set(k, min + (max - min) * 0.3);
+                let th = resolve(cx, &with(grade));
+                assert!(th.grade == grade, "{k:?}: {:?}", th.grade);
+            }
+        });
+    }
+
+    /// Picking a different paper is a change like any other, or the button
+    /// lights and the note stays the colour it was.
     #[gpui::test]
     fn a_note_paper_alone_still_resolves(cx: &mut gpui::TestAppContext) {
         cx.update(|cx| {

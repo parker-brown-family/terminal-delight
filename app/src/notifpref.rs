@@ -73,13 +73,18 @@ pub fn save(p: Prefs) {
 
 fn save_to(path: &Path, p: Prefs) {
     if let Ok(body) = toml::to_string(&p) {
-        let _ = crate::session::write_atomic(path, &body);
+        let _ = crate::session::write_settings::<Prefs>(path, &body);
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_switch_keeps_a_file_with_a_slip_in_it() {
+        crate::testsync::keeps_a_slip("sound = ture\n", |path| save_to(path, Prefs::default()));
+    }
 
     /// The branch that runs on every machine that has never opened the panel.
     /// It is NOT the all-false struct a derived `Default` would have given.

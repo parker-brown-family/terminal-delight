@@ -125,11 +125,14 @@ pub fn clear(dir: &str) {
 }
 
 fn mutate(f: impl FnOnce(&mut HashMap<String, String>)) {
-    let path = config_path();
-    let mut m = load_from(&path);
+    mutate_at(&config_path(), f);
+}
+
+fn mutate_at(path: &Path, f: impl FnOnce(&mut HashMap<String, String>)) {
+    let mut m = load_from(path);
     f(&mut m);
     if let Ok(body) = toml::to_string(&m) {
-        let _ = crate::session::write_atomic(&path, &body);
+        let _ = crate::session::write_settings::<HashMap<String, String>>(path, &body);
     }
 }
 
@@ -173,6 +176,15 @@ pub fn resolve(map: &HashMap<String, String>, cwd: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_new_logo_keeps_a_map_with_a_slip_in_it() {
+        crate::testsync::keeps_a_slip("\"/work/app = \"/logos/app.png\"\n", |path| {
+            mutate_at(path, |m| {
+                m.insert("/work".into(), "/logos/work.png".into());
+            });
+        });
+    }
 
     /// A map whose logo paths all exist (the existence filter must not hide
     /// the case under test), keyed by the given dirs. Each call gets its OWN

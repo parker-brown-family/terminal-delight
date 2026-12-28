@@ -36,6 +36,20 @@ pub(crate) struct UpdateState {
     sessions: Option<update::Sessions>,
 }
 
+impl UpdateState {
+    /// Take what a check of `channel` found. False when the person has picked
+    /// the other channel since it was asked: this answer would offer the old
+    /// channel's build under the new one's name, and the check the pick asked
+    /// for was refused while this one ran.
+    fn answered(&mut self, channel: Channel, found: Result<Check, String>) -> bool {
+        let wanted = self.choices.channel == channel;
+        if wanted {
+            self.check = Some(found);
+        }
+        wanted
+    }
+}
+
 impl Workspace {
     pub(crate) fn open_updates(&mut self, cx: &mut Context<Self>) {
         self.update_menu = true;
@@ -161,8 +175,11 @@ impl Workspace {
                 if let Ok(roots) = Roots::current() {
                     ws.update.record = update::load_record(&roots);
                 }
-                ws.update.check = Some(done);
-                cx.notify();
+                if ws.update.answered(channel, done) {
+                    cx.notify();
+                } else {
+                    ws.update_check(cx);
+                }
             });
         })
         .detach();
@@ -468,9 +485,13 @@ impl Workspace {
         cx.background_executor()
             .spawn(async move {
                 let found = update::check(choices.channel, &BuildInfo::this());
+                // Nothing was learnt, so nothing is written down: the panel
+                // goes on saying when a check last got through, and the next
+                // look, six hours on, asks again.
+                let Ok(found) = found else { return };
                 let mut rec = update::load_record(&roots);
                 rec.last_check = Some(update::now_unix());
-                if let Ok(Check { offer: Some(o), .. }) = &found {
+                if let Some(o) = &found.offer {
                     let key = format!("{}:{}", o.channel.word(), o.describe());
                     if o.is_update() && rec.last_announced.as_deref() != Some(&key) {
                         notify::tell(&title.replace("{version}", &o.describe()), body);
@@ -1123,7 +1144,17 @@ fn ago(secs: u64) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::offers_host_restart;
+    use super::*;
+
+    #[test]
+    fn a_check_of_the_channel_no_longer_picked_is_not_shown() {
+        let mut u = UpdateState::default();
+        u.choices.channel = Channel::Dev;
+        assert!(!u.answered(Channel::Stable, Err("the old channel".into())));
+        assert!(u.check.is_none(), "shown under the new channel's name");
+        assert!(u.answered(Channel::Dev, Err("offline".into())));
+        assert_eq!(u.check.unwrap().err().as_deref(), Some("offline"));
+    }
 
     #[test]
     fn restart_the_session_host_is_offered_only_where_it_changes_something() {

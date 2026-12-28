@@ -363,7 +363,10 @@ pub(crate) fn load_choices(roots: &Roots) -> Choices {
 }
 
 pub(crate) fn save_choices(roots: &Roots, c: &Choices) -> Result<(), String> {
-    write_toml(&choices_path(roots), c)
+    let text = toml::to_string_pretty(c).map_err(|e| e.to_string())?;
+    let path = choices_path(roots);
+    crate::session::write_settings::<Choices>(&path, &text)
+        .map_err(|e| format!("cannot write {}: {e}", path.display()))
 }
 
 pub(crate) fn load_record(roots: &Roots) -> Record {
@@ -374,20 +377,10 @@ pub(crate) fn load_record(roots: &Roots) -> Record {
 }
 
 pub(crate) fn save_record(roots: &Roots, r: &Record) -> Result<(), String> {
-    write_toml(&record_path(roots), r)
-}
-
-fn write_toml<T: Serialize>(path: &Path, v: &T) -> Result<(), String> {
-    let text = toml::to_string_pretty(v).map_err(|e| e.to_string())?;
-    let dir = path.parent().ok_or("no parent directory")?;
-    fs::create_dir_all(dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
-    let tmp = dir.join(format!(
-        ".{}.{}.tmp",
-        path.file_name().unwrap_or_default().to_string_lossy(),
-        std::process::id()
-    ));
-    fs::write(&tmp, text).map_err(|e| format!("cannot write {}: {e}", tmp.display()))?;
-    fs::rename(&tmp, path).map_err(|e| format!("cannot replace {}: {e}", path.display()))
+    let text = toml::to_string_pretty(r).map_err(|e| e.to_string())?;
+    let path = record_path(roots);
+    crate::session::write_atomic(&path, &text)
+        .map_err(|e| format!("cannot write {}: {e}", path.display()))
 }
 
 // ---------------------------------------------------------------- installs
@@ -1189,6 +1182,10 @@ pub(crate) fn backup(roots: &Roots, label: &str) -> Result<PathBuf, String> {
     let mut keep: Vec<PathBuf> = vec![report.dir.clone()];
     keep.extend(rec.previous.and_then(|k| k.backup));
     keep.extend(rec.last_backup);
+    // The last install's backup is often the one that goes back with the
+    // previous build. Counted twice, it cost an older one its place.
+    keep.sort();
+    keep.dedup();
     prune_backups(&base, &keep);
     Ok(report.dir)
 }
@@ -2686,6 +2683,50 @@ mod tests {
             b"orgs"
         );
         assert!(!dir.join("state/conversations").exists());
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    /// The backup of the last install is usually the previous build's too.
+    #[test]
+    fn five_backups_are_kept_when_one_is_named_twice() {
+        let home = tmp("prune");
+        let r = roots(&home);
+        fs::create_dir_all(&r.config).unwrap();
+        fs::write(r.config.join("ui.toml"), b"x").unwrap();
+        for _ in 0..KEEP_BACKUPS + 2 {
+            let dir = backup(&r, "0.5.7").unwrap();
+            let rec = Record {
+                previous: Some(Kept {
+                    path: home.join("td"),
+                    describe: "x".into(),
+                    wire: None,
+                    backup: Some(dir.clone()),
+                }),
+                last_backup: Some(dir),
+                ..Default::default()
+            };
+            save_record(&r, &rec).unwrap();
+        }
+        let left = fs::read_dir(backups_dir(&r)).unwrap().count();
+        assert_eq!(left, KEEP_BACKUPS);
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    /// `updates.toml` is written like every other settings file: through a
+    /// link, and never over a hand edit with a slip in it.
+    #[test]
+    fn the_channel_choice_is_saved_through_a_link() {
+        let home = tmp("choices");
+        let r = roots(&home);
+        fs::create_dir_all(&r.config).unwrap();
+        let theirs = home.join("dotfiles.toml");
+        fs::write(&theirs, "channel = dev").unwrap();
+        std::os::unix::fs::symlink(&theirs, choices_path(&r)).unwrap();
+        set_channel(&r, Channel::Dev).unwrap();
+        assert!(choices_path(&r).is_symlink());
+        assert_eq!(load_choices(&r).channel, Channel::Dev);
+        let kept = r.config.join("updates.toml.unreadable");
+        assert_eq!(fs::read_to_string(kept).unwrap(), "channel = dev");
         let _ = fs::remove_dir_all(&home);
     }
 

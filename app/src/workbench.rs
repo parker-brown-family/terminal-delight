@@ -765,6 +765,33 @@ impl Line {
         Some(self.byte_at(lo)..self.byte_at(hi))
     }
 
+    /// The text as a box draws it, and the bytes its caret covers.
+    ///
+    /// The caret is a colour behind a letter. Past the last letter there is
+    /// none, and behind a line break nothing is drawn, so in either place it is
+    /// given a space to stand on.
+    pub fn drawn(&self) -> (String, std::ops::Range<usize>) {
+        let at = self.byte_at(self.caret);
+        let mut text = format!("{} ", self.text);
+        if self.caret_on_break() {
+            text.insert(at, ' ');
+        }
+        let len = text[at..].chars().next().map_or(0, char::len_utf8);
+        (text, at..at + len)
+    }
+
+    /// Which letter a byte of [`Self::drawn`]'s text is, for a press on it.
+    pub fn letter_drawn_at(&self, byte: usize) -> usize {
+        let past = self.caret_on_break() && byte > self.byte_at(self.caret);
+        let byte = byte - usize::from(past);
+        let letter = self.text.char_indices().position(|(i, _)| i >= byte);
+        letter.unwrap_or(self.chars())
+    }
+
+    fn caret_on_break(&self) -> bool {
+        self.sel_range().is_none() && self.text[self.byte_at(self.caret)..].starts_with('\n')
+    }
+
     /// What is selected, for the clipboard.
     pub fn selected_text(&self) -> Option<&str> {
         let r = self.sel_bytes()?;
@@ -7348,6 +7375,36 @@ mod tests {
         assert!(line.is_empty());
         line.apply(Edit::Undo);
         assert_eq!(line.text(), original);
+    }
+
+    /// Nothing is drawn behind a line break, so a caret on one is given a space.
+    /// A press then has one letter more to count past, and still lands on the
+    /// letter that was pressed.
+    #[test]
+    fn the_caret_can_be_seen_at_the_end_of_every_line() {
+        let mut l = Line::holding("né\n\nend");
+        for (at, drawn, under) in [
+            (0, "né\n\nend ", "n"),
+            (1, "né\n\nend ", "é"),
+            (2, "né \n\nend ", " "),
+            (3, "né\n \nend ", " "),
+            (4, "né\n\nend ", "e"),
+            (7, "né\n\nend ", " "),
+        ] {
+            l.place(at);
+            let (text, caret) = l.drawn();
+            assert_eq!((text.as_str(), &text[caret]), (drawn, under), "at {at}");
+            let shown: Vec<usize> = text
+                .char_indices()
+                .filter(|(_, c)| c.is_alphabetic())
+                .map(|(i, _)| l.letter_drawn_at(i))
+                .collect();
+            assert_eq!(shown, [0, 1, 4, 5, 6], "caret at {at}");
+            assert_eq!(l.letter_drawn_at(text.len()), 7);
+        }
+        l.place(2);
+        l.apply(Edit::Extend(Motion::Right));
+        assert_eq!(l.drawn().0, "né\n\nend ", "a selection shows no caret");
     }
 
     #[test]

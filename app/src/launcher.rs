@@ -82,6 +82,18 @@ impl Harness {
         Harness::ALL.into_iter().find(|h| h.label() == word)
     }
 
+    /// The file its briefing is written to in the session's folder. A local
+    /// model's briefing names the brief kit and the others' does not, and a
+    /// launch line reads its file only once the new shell gets to it, so the
+    /// two never share one: started together, each would read whichever was
+    /// written last.
+    pub fn briefing_file(self) -> &'static str {
+        match self {
+            Harness::Local => "briefing-local.txt",
+            Harness::Claude | Harness::Codex => "briefing.txt",
+        }
+    }
+
     pub fn models(self, cwd: &Path) -> crate::model_catalog::Snapshot {
         crate::model_catalog::snapshot(self, cwd, None)
     }
@@ -517,7 +529,7 @@ impl Recipe {
             .transpose()
             .map_err(|e| crate::lang::fill(p.launcher_err_kit, &[("e", &e.to_string())]))?;
         let text = session_briefing(dir, skill.as_deref());
-        write_briefing(dir, &text)
+        write_briefing(dir, self.harness.briefing_file(), &text)
             .map_err(|e| crate::lang::fill(p.launcher_err_briefing, &[("e", &e.to_string())]))
     }
 
@@ -776,22 +788,12 @@ pub fn typeable(dir: &Path, line: String) -> Result<String, String> {
 /// Beside the pane's surfaces rather than in `/tmp`: it belongs to this pane,
 /// it is useful to read when something is not working, and it is swept with
 /// everything else when the session goes.
-pub fn write_briefing(dir: &Path, text: &str) -> std::io::Result<PathBuf> {
-    use std::io::Write as _;
-    use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
-    std::fs::create_dir_all(dir)?;
-    let path = dir.join("briefing.txt");
-    // A system prompt is an instruction to an agent: keep it to this user
-    // from the first byte, and re-assert it on a file that already existed
-    // with the old mode.
-    let mut f = std::fs::OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .mode(0o600)
-        .open(&path)?;
-    f.write_all(text.as_bytes())?;
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
+///
+/// Replaced whole, because an agent started a moment ago may be reading it.
+/// A system prompt is an instruction to an agent, so it is this user's alone.
+pub fn write_briefing(dir: &Path, name: &str, text: &str) -> std::io::Result<PathBuf> {
+    let path = dir.join(name);
+    crate::session::write_atomic(&path, text)?;
     Ok(path)
 }
 
@@ -1223,6 +1225,25 @@ mod tests {
         std::fs::write(&invalid, "command = [42]").unwrap();
         assert!(LocalAdapter::load_from(&invalid).is_err());
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A team can hold a local model beside a Claude. Their launch lines are
+    /// all made before the first shell reads its file.
+    #[test]
+    fn two_agents_started_together_each_read_their_own_briefing() {
+        let dir = crate::testsync::Scratch::new("two-briefings");
+        let kit = dir.path().join("kit");
+        let made = Harness::ALL.map(|h| {
+            let path = recipe(h, "medium")
+                .prepare_briefing(dir.path(), Some(&kit))
+                .unwrap();
+            (h, path)
+        });
+        for (h, path) in made {
+            let text = std::fs::read_to_string(path).unwrap();
+            let names_the_kit = text.contains(&kit.display().to_string());
+            assert_eq!(names_the_kit, h == Harness::Local, "{h:?}");
+        }
     }
 
     #[test]

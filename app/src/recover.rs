@@ -124,6 +124,72 @@ pub fn scan_dead(live: &HashSet<String>, home: &Path, limit: usize) -> Vec<DeadA
         .collect()
 }
 
+/// What the recovery screen shows, once it has been looked for.
+#[derive(Clone, Debug, Default)]
+pub struct Found {
+    pub dead: Vec<DeadAgent>,
+    /// Whether a plugin offers to harvest one of them.
+    pub can_harvest: bool,
+}
+
+/// Look for the agents that can be brought back: every conversation on disk
+/// that no process on this machine has open. `live` is what this window knows
+/// to be running or asleep in its own panes; the rest is asked of the machine,
+/// because an agent at work in another window is not dead, and bringing it
+/// back would put two of it on one conversation. Reads a thousand files or
+/// more, so never on the window's thread.
+pub fn look(mut live: HashSet<String>, home: &Path) -> Found {
+    live.extend(crate::agentrest_io::open_conversations(home));
+    Found {
+        dead: scan_dead(&live, home, 80),
+        can_harvest: crate::plugins::discover(home)
+            .iter()
+            .any(|m| m.action_for("graveyard").is_some()),
+    }
+}
+
+/// Made-up agents for a photograph (`TD_GRAVEYARD_DEMO`), never anybody's.
+pub fn demo() -> Found {
+    let made = |kind, sid: &str, cwd: &str, summary: &str, age: &str, kb: u64| DeadAgent {
+        kind,
+        session_id: sid.into(),
+        cwd: Some(cwd.into()),
+        resume_cmd: String::new(),
+        summary: Some(summary.into()),
+        age: age.into(),
+        bytes: kb * 1024,
+    };
+    Found {
+        dead: vec![
+            made(
+                AgentKind::Claude,
+                "a1b2c3d4",
+                "~/aurora/web",
+                "Wire up the onboarding flow and its tests",
+                "4d ago",
+                226,
+            ),
+            made(
+                AgentKind::Codex,
+                "e5f6a7b8",
+                "~/aurora/api",
+                "Refactor the billing service into modules",
+                "2d ago",
+                512,
+            ),
+            made(
+                AgentKind::Claude,
+                "c9d0e1f2",
+                "~/borealis/ml",
+                "Tune the ranking model hyperparameters",
+                "6h ago",
+                98,
+            ),
+        ],
+        can_harvest: true,
+    }
+}
+
 fn meta(p: &Path) -> (SystemTime, u64) {
     std::fs::metadata(p)
         .map(|m| (m.modified().unwrap_or(SystemTime::UNIX_EPOCH), m.len()))
@@ -294,7 +360,18 @@ mod tests {
         let mut live = HashSet::new();
         live.insert("bbbblive-1111-2222-3333-444455556666".to_string());
 
-        let dead = scan_dead(&live, &tmp, 50);
+        // One more is at work in another window: this test stands in for it.
+        let said = tmp.join(".claude/sessions");
+        std::fs::create_dir_all(&said).unwrap();
+        let (me, id) = (std::process::id(), "ccccelse-1111-2222-3333-444455556666");
+        std::fs::write(
+            said.join(format!("{me}.json")),
+            format!(r#"{{"pid":{me},"sessionId":"{id}"}}"#),
+        )
+        .unwrap();
+        std::fs::write(proj.join(format!("{id}.jsonl")), "{}").unwrap();
+
+        let dead = look(live, &tmp).dead;
         assert_eq!(dead.len(), 1, "only the dead session is listed");
         let a = &dead[0];
         assert_eq!(a.kind, AgentKind::Claude);

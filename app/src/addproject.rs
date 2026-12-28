@@ -892,19 +892,7 @@ fn append_block(path: &Path, header: &str, block: &str) -> Result<(), String> {
         text.push('\n');
     }
     text.push_str(block);
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    static N: AtomicUsize = AtomicUsize::new(0);
-    let tmp = path.with_extension(format!(
-        "toml.{}-{}.tmp",
-        std::process::id(),
-        N.fetch_add(1, Ordering::Relaxed)
-    ));
-    std::fs::write(&tmp, &text).map_err(|e| e.to_string())?;
-    let renamed = std::fs::rename(&tmp, path).map_err(|e| e.to_string());
-    if renamed.is_err() {
-        let _ = std::fs::remove_file(&tmp);
-    }
-    renamed
+    crate::session::write_atomic(path, &text).map_err(|e| e.to_string())
 }
 
 /// Remember an added project, once: the same folder on the same machine is

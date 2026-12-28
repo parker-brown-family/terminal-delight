@@ -167,10 +167,11 @@ fn save_changed_at(path: &Path, mine: &Prefs, changed: &[Answer]) -> Prefs {
             Ok(table) => table,
             // A file that is there and does not parse has nothing safe to
             // merge into. Write this window's whole copy, as every save did
-            // before, so one switch does not reset every other answer.
+            // before, so one switch does not reset every other answer. Theirs
+            // is kept beside it.
             Err(_) => {
                 if let Ok(body) = toml::to_string(mine) {
-                    let _ = crate::session::write_atomic(path, &body);
+                    let _ = crate::session::write_settings::<toml::Table>(path, &body);
                 }
                 return mine.clone();
             }
@@ -198,6 +199,13 @@ fn save_changed_at(path: &Path, mine: &Prefs, changed: &[Answer]) -> Prefs {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_answer_keeps_a_file_with_a_slip_in_it() {
+        crate::testsync::keeps_a_slip("rest_after_min = 30 minutes\n", |path| {
+            save_changed_at(path, &Prefs::default(), &[Answer::Rest]);
+        });
+    }
 
     #[test]
     fn an_absent_file_is_unset_and_resolves_to_the_shipped_answers() {

@@ -102,13 +102,20 @@ fn with_roots_on_disk(path: &Path, p: &Prefs) -> Prefs {
 fn save_to(path: &Path, p: &Prefs) {
     let p = &with_roots_on_disk(path, p);
     if let Ok(body) = toml::to_string(p) {
-        let _ = crate::session::write_atomic(path, &body);
+        let _ = crate::session::write_settings::<Prefs>(path, &body);
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_new_default_keeps_a_file_with_a_slip_in_it() {
+        crate::testsync::keeps_a_slip("roots = \"~/Work\"\n", |path| {
+            save_to(path, &Prefs::default())
+        });
+    }
 
     fn models(harness: Harness) -> Vec<crate::model_catalog::Model> {
         let ids = match harness {

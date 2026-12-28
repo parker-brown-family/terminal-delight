@@ -49,6 +49,9 @@ pub const ENV_NAME: &str = "TD_FAR_NAME";
 pub const ENV_DEST: &str = "TD_FAR_DEST";
 /// The session on that machine, by the key its own host uses.
 pub const ENV_SESSION: &str = "TD_FAR_SESSION";
+/// Set when a window's own button started `remote`: nobody is reading its
+/// stderr, so what stops it is said on the desktop as well.
+pub const ENV_PRESSED: &str = "TD_FAR_PRESSED";
 
 /// One session on another machine.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -980,7 +983,8 @@ fn window_command(exe: &Path, far: &FarSession) -> Command {
         .env(ENV_DEST, &far.dest)
         .env(ENV_SESSION, &far.session)
         .env("TD_SESSION", far.local_key())
-        .env_remove("TD_NO_SESSIOND");
+        .env_remove("TD_NO_SESSIOND")
+        .env_remove(ENV_PRESSED);
     for var in THROWAWAY {
         cmd.env_remove(var);
     }
@@ -995,26 +999,33 @@ fn window_command(exe: &Path, far: &FarSession) -> Command {
 /// with no arguments, so the window that opens is an ordinary one that knows
 /// where its host is.
 pub fn run_remote_cli(args: &[String]) -> i32 {
-    use std::os::unix::process::CommandExt;
     let (word, asked) = match args {
-        [m] => (m.as_str(), None),
-        [m, s] => (m.as_str(), Some(s.as_str())),
+        [m] => (m, None),
+        [m, s] => (m, Some(s.as_str())),
         _ => {
             eprintln!("{USAGE}");
             return 2;
         }
     };
+    let why = remote(word, asked);
+    eprintln!("terminal-delight remote: {why}");
+    if std::env::var_os(ENV_PRESSED).is_some() {
+        tell_desktop(&format!("{} did not open", word.to_uppercase()), &why);
+    }
+    1
+}
+
+/// Become the window onto `word`'s session. It returns only what stopped it.
+fn remote(word: &str, asked: Option<&str>) -> String {
+    use std::os::unix::process::CommandExt;
     let machines = match entry::load_machines(&instance::config_dir()) {
         Ok(m) => m,
-        Err(e) => {
-            eprintln!("terminal-delight remote: machines.toml: {e}");
-            return 1;
-        }
+        Err(e) => return format!("machines.toml: {e}"),
     };
     let Some(machine) = find_machine(&machines, word) else {
         let known: Vec<&str> = machines.iter().map(|m| m.name.as_str()).collect();
-        eprintln!(
-            "terminal-delight remote: no machine named {word:?} in {}{}",
+        return format!(
+            "no machine named {word:?} in {}{}",
             entry::machines_path(&instance::config_dir()).display(),
             if known.is_empty() {
                 String::new()
@@ -1022,28 +1033,17 @@ pub fn run_remote_cli(args: &[String]) -> i32 {
                 format!(" (it lists: {})", known.join(", "))
             }
         );
-        return 1;
     };
     let found = match probe(machine) {
         Ok(p) => p,
-        Err(e) => {
-            eprintln!("terminal-delight remote: {e}");
-            return 1;
-        }
+        Err(e) => return e,
     };
     if found.td.is_none() {
-        eprintln!(
-            "terminal-delight remote: {}: Terminal Delight is not installed there",
-            machine.name
-        );
-        return 1;
+        return format!("{}: Terminal Delight is not installed there", machine.name);
     }
     let session = match pick_session(&found, asked) {
         Ok(s) => s,
-        Err(e) => {
-            eprintln!("terminal-delight remote: {}: {e}", machine.name);
-            return 1;
-        }
+        Err(e) => return format!("{}: {e}", machine.name),
     };
     let far = FarSession {
         name: machine.name.clone(),
@@ -1052,18 +1052,13 @@ pub fn run_remote_cli(args: &[String]) -> i32 {
     };
     let exe = match std::env::current_exe() {
         Ok(p) => p,
-        Err(e) => {
-            eprintln!("terminal-delight remote: {e}");
-            return 1;
-        }
+        Err(e) => return e.to_string(),
     };
     eprintln!(
         "terminal-delight: opening {}'s session {} here",
         far.name, far.session
     );
-    let err = window_command(&exe, &far).exec();
-    eprintln!("terminal-delight remote: {err}");
-    1
+    window_command(&exe, &far).exec().to_string()
 }
 
 #[cfg(test)]

@@ -83,7 +83,7 @@ pub fn load(config: &Path) -> Prefs {
 
 pub fn save(config: &Path, p: &Prefs) -> Result<(), String> {
     let text = toml::to_string(p).map_err(|e| e.to_string())?;
-    crate::session::write_atomic(&prefs_path(config), &text).map_err(|e| e.to_string())
+    crate::session::write_settings::<Prefs>(&prefs_path(config), &text).map_err(|e| e.to_string())
 }
 
 /// One entry of `git worktree list --porcelain`.

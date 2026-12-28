@@ -2276,16 +2276,14 @@ fn changeset(c: &crate::surface::Changeset, sk: &Skin, th: &Theme) -> Div {
 
 /// Keep the entire patch available in the scrollable card.
 fn patch(text: &str, sk: &Skin, th: &Theme) -> Div {
-    let lines = text.lines();
-    div().flex().flex_col().children(lines.map(|line| {
-        let colour = if line.starts_with("+++") || line.starts_with("---") {
-            sk.ink.ink_faint
-        } else if line.starts_with('+') {
-            th.accent
-        } else if line.starts_with('-') {
-            th.complement
-        } else {
-            th.text.alpha(0.75)
+    let lines = crate::surface::patch_lines(text);
+    div().flex().flex_col().children(lines.map(|(line, sort)| {
+        use crate::surface::PatchLine;
+        let colour = match sort {
+            PatchLine::FileName => sk.ink.ink_faint,
+            PatchLine::Added => th.accent,
+            PatchLine::Removed => th.complement,
+            PatchLine::Other => th.text.alpha(0.75),
         };
         div()
             .text_size(px(sk.pt(Step::Small)))
@@ -3408,21 +3406,7 @@ pub fn composer(
     // font as a side effect of not measuring anything.
     let body: gpui::AnyElement = match line {
         Some(l) if !l.is_empty() || open => {
-            // A space to hold the caret when it sits past the last character.
-            // Without it there is nothing at that index to put a background
-            // behind, and the caret at the end of a line — where it is most of
-            // the time — would simply not draw.
-            let text = format!("{} ", l.text());
-            let at = text
-                .char_indices()
-                .nth(l.caret())
-                .map(|(i, _)| i)
-                .unwrap_or(l.text().len());
-            let next = text[at..]
-                .chars()
-                .next()
-                .map(|c| at + c.len_utf8())
-                .unwrap_or(text.len());
+            let (text, at) = l.drawn();
             let caret = gpui::HighlightStyle {
                 background_color: Some(th.human.alpha(if live { 0.85 } else { 0.35 })),
                 color: Some(if live { th.bg } else { th.text }),
@@ -3444,7 +3428,7 @@ pub fn composer(
             // moment one character was highlighted.
             let spans = match l.sel_bytes() {
                 Some(r) => vec![(r, selection)],
-                None => vec![(at..next, caret)],
+                None => vec![(at, caret)],
             };
             let styled = gpui::StyledText::new(text).with_highlights(spans);
             // The layout handle is filled in during prepaint and shared by
@@ -3670,17 +3654,7 @@ pub fn note_box(
     // the composer's technique, and the reason is the same one written out at
     // length there: a line wraps, and anything that positions a caret by
     // arithmetic is computing a column on a single axis that does not exist.
-    let text = format!("{} ", line.text());
-    let at = text
-        .char_indices()
-        .nth(line.caret())
-        .map(|(i, _)| i)
-        .unwrap_or(line.text().len());
-    let next = text[at..]
-        .chars()
-        .next()
-        .map(|c| at + c.len_utf8())
-        .unwrap_or(text.len());
+    let (text, at) = line.drawn();
     let caret = gpui::HighlightStyle {
         background_color: Some(mine.alpha(if focused { 0.85 } else { 0.35 })),
         color: Some(if focused { th.bg } else { th.text }),
@@ -3694,7 +3668,7 @@ pub fn note_box(
     // the whole string any more.
     let spans = match line.sel_bytes() {
         Some(r) => vec![(r, selection)],
-        None => vec![(at..next, caret)],
+        None => vec![(at, caret)],
     };
     raised(
         sk.panel()
@@ -4467,6 +4441,11 @@ fn title_echoes_subtitle(title: &str, subtitle: &str) -> bool {
 /// content, so the fix is not to hide it — it is to drop only the PART
 /// already shown as the title, never the whole thing.
 ///
+/// A title that is only the start of the layman's first sentence is left
+/// alone: "Ready" over " for tomorrow, except the signing key." is half a
+/// sentence. The cut is made where a line or a sentence ends, or where the
+/// title was itself cut and the body reads on from it.
+///
 /// Cuts at `title_echo_end`'s own byte offset within the trimmed layman —
 /// the exact boundary the match validated, nothing recomputed and nothing
 /// trimmed further. When the title is the LONGER side (it fully contains a
@@ -4480,10 +4459,14 @@ fn layman_without_echoed_title<'a>(title: &str, layman: &'a str) -> &'a str {
         return layman;
     };
     let rest = &trimmed[end..];
-    if rest.is_empty() {
-        layman
-    } else {
+    let line_ends = rest.trim_start_matches([' ', '\t', '\r']).starts_with('\n');
+    let sentence_ends = title.ends_with(['.', '!', '?', ':', '\u{3002}', '\u{ff01}', '\u{ff1f}']);
+    let title_was_cut =
+        title.ends_with('\u{2026}') || title.chars().count() >= crate::surface::TITLE_MAX_CHARS;
+    if !rest.is_empty() && (line_ends || sentence_ends || title_was_cut) {
         rest
+    } else {
+        layman
     }
 }
 
@@ -4710,6 +4693,13 @@ mod tests {
             ),
             "se the source line ran long",
         );
+        // A title that is the first words of a sentence takes nothing from it.
+        for layman in [
+            "Ready. The key is signed.",
+            "Ready for tomorrow, except the key.",
+        ] {
+            assert_eq!(layman_without_echoed_title("Ready", layman), layman);
+        }
         // Accepted limitation, documented rather than silently wrong: when
         // the title is the LONGER side and fully contains a short,
         // single-line layman, there is nothing past the echoed part to

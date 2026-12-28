@@ -736,37 +736,59 @@ fn sleep(
 /// probe did to pane 111 on 2026-10-26.
 pub fn conversation_holder(session: &str) -> Option<i32> {
     let home = std::path::PathBuf::from(std::env::var_os("HOME")?);
-    let dir = home.join(".claude/sessions");
-    let claude = std::fs::read_dir(dir).ok().and_then(|entries| {
-        entries.flatten().find_map(|entry| {
-            let name = entry.file_name();
-            let pid: i32 = name.to_str()?.strip_suffix(".json")?.parse().ok()?;
-            let text = std::fs::read_to_string(entry.path()).ok()?;
-            let report = agentrest::parse_self_report(&text, pid)?;
-            (report.session_id.as_deref() == Some(session)
-                && std::path::Path::new(&format!("/proc/{pid}")).exists())
-            .then_some(pid)
+    claudes_running(&home)
+        .find_map(|(pid, id)| (id == session).then_some(pid))
+        .or_else(|| {
+            codex_rollouts_open(&home).find_map(|(pid, path)| {
+                crate::session::is_codex_rollout_of(&path, &home, session).then_some(pid)
+            })
         })
-    });
-    claude.or_else(|| codex_holder(&home, session))
 }
 
-/// A live process holding Codex conversation `session`'s rollout open. Read
-/// from `/proc`, once, when a key wakes a pane: a scan, but not on any tick.
-fn codex_holder(home: &std::path::Path, session: &str) -> Option<i32> {
-    std::fs::read_dir("/proc")
-        .ok()?
+/// Every conversation a live process on this machine has open, whichever
+/// window or terminal it is in. One pass over `/proc`, so ask from a thread
+/// that can wait.
+pub fn open_conversations(home: &std::path::Path) -> std::collections::HashSet<String> {
+    let codex =
+        codex_rollouts_open(home).filter_map(|(_, path)| crate::session::rollout_uuid(&path));
+    claudes_running(home)
+        .map(|(_, id)| id)
+        .chain(codex)
+        .collect()
+}
+
+/// The Claude Codes running now, each with its conversation, by the file each
+/// keeps about itself.
+fn claudes_running(home: &std::path::Path) -> impl Iterator<Item = (i32, String)> {
+    let files = std::fs::read_dir(home.join(".claude/sessions"));
+    files.into_iter().flatten().flatten().filter_map(|entry| {
+        let name = entry.file_name();
+        let pid: i32 = name.to_str()?.strip_suffix(".json")?.parse().ok()?;
+        let text = std::fs::read_to_string(entry.path()).ok()?;
+        let report = agentrest::parse_self_report(&text, pid)?;
+        let id = report.session_id?;
+        (!pid_ended(pid, report.started)).then_some((pid, id))
+    })
+}
+
+/// The Codex rollouts live processes hold open. Read from `/proc`: a scan,
+/// for a person's key or press and not for any tick.
+fn codex_rollouts_open(home: &std::path::Path) -> impl Iterator<Item = (i32, std::path::PathBuf)> {
+    let root = home.join(".codex/sessions");
+    let processes = std::fs::read_dir("/proc");
+    processes
+        .into_iter()
         .flatten()
-        .find_map(|entry| {
-            let pid: i32 = entry.file_name().to_str()?.parse().ok()?;
-            let fds = std::fs::read_dir(entry.path().join("fd")).ok()?;
-            fds.flatten()
-                .any(|fd| {
-                    std::fs::read_link(fd.path()).is_ok_and(|target| {
-                        crate::session::is_codex_rollout_of(&target, home, session)
-                    })
-                })
-                .then_some(pid)
+        .flatten()
+        .flat_map(move |entry| {
+            let pid: Option<i32> = entry.file_name().to_str().and_then(|n| n.parse().ok());
+            let fds = pid.and_then(|_| std::fs::read_dir(entry.path().join("fd")).ok());
+            let root = root.clone();
+            let held = fds.into_iter().flatten().flatten().filter_map(move |fd| {
+                let path = std::fs::read_link(fd.path()).ok()?;
+                path.starts_with(&root).then_some((pid?, path))
+            });
+            held.collect::<Vec<_>>()
         })
 }
 
@@ -868,6 +890,41 @@ pub fn save_store(session: &str, store: &Store) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A conversation is open while the process that said so runs: this test,
+    /// here. A report left behind by one that was killed does not count, not
+    /// even when its pid is another process's now.
+    #[test]
+    fn a_conversation_is_open_while_the_process_that_said_so_runs() {
+        const RUNS: &str = "aaaa1111-1111-2222-3333-444455556666";
+        const KILLED: &str = "bbbb2222-1111-2222-3333-444455556666";
+        const REUSED: &str = "cccc3333-1111-2222-3333-444455556666";
+        const CODEX: &str = "dddd4444-1111-7222-8333-444455556666";
+        const SHUT: &str = "eeee5555-1111-7222-8333-444455556666";
+        let dir = crate::testsync::Scratch::new("open-conversations");
+        let home = dir.path().to_path_buf();
+        let said = home.join(".claude/sessions");
+        std::fs::create_dir_all(&said).unwrap();
+        let me = std::process::id() as i32;
+        let start = start_of(me).unwrap();
+        let report = |pid: i32, id: &str, start: u64| {
+            let text = format!(r#"{{"pid":{pid},"sessionId":"{id}","procStart":"{start}"}}"#);
+            std::fs::write(said.join(format!("{pid}.json")), text).unwrap();
+        };
+        report(me, REUSED, start + 1);
+        report(i32::MAX, KILLED, start);
+        let days = home.join(".codex/sessions/2026/12/28");
+        std::fs::create_dir_all(&days).unwrap();
+        let rollout = |id: &str| days.join(format!("rollout-2026-12-28T08-04-22-{id}.jsonl"));
+        std::fs::write(rollout(SHUT), "{}").unwrap();
+        assert!(open_conversations(&home).is_empty());
+        let held = std::fs::File::create(rollout(CODEX)).unwrap();
+        report(me, RUNS, start);
+        let open = open_conversations(&home);
+        drop(held);
+        let want = [RUNS, CODEX].map(String::from);
+        assert_eq!(open, want.into_iter().collect());
+    }
 
     /// The wakes ride the rest store's own file and come back whole, and a
     /// file an older window wrote, with no wakes in it, still loads.
