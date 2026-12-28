@@ -51,6 +51,10 @@ reaches 1.0. Until then, `0.x` minor bumps may include breaking changes.
 - **A machine that stops answering cannot hold a call forever**, and the way to take
   back a restricted agent's permission stays open for as long as the agent runs.
 - **An oddly worded usage limit no longer closes the window.**
+- **A Markdown page nested thousands of levels deep opens as plain text.** Drawing
+  it could run the window out of memory for the call stack and close it.
+- **An empty Codex prompt is not shown as your last message.**
+- `zbus`, which talks to the desktop, is 5.19.1, for RUSTSEC-2026-0724.
 
 ## [0.5.6] — 2026-12-24
 

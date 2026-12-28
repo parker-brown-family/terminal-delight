@@ -47,6 +47,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 
+use comrak::arena_tree::NodeEdge;
 use comrak::nodes::{AstNode, ListType, NodeValue};
 use comrak::{parse_document, Anchorizer, Arena, Options};
 use gpui::{
@@ -185,6 +186,28 @@ fn md_options() -> Options<'static> {
     options
 }
 
+/// How many nodes deep a page may go before it is shown as written. A list
+/// inside a list is two; no page written to be read comes near this.
+const DEEPEST: usize = 100;
+
+/// Whether the tree goes deeper than [`DEEPEST`]. Everything past this point
+/// walks down into it by recursion (the blocks, the elements, the layout), and
+/// comrak limits how deep lists go but not quotes, so a file of a few thousand
+/// `>` would run the window out of stack. This walk itself does not recurse.
+fn too_deep<'a>(root: &'a AstNode<'a>) -> bool {
+    let mut depth = 0usize;
+    for edge in root.traverse() {
+        match edge {
+            NodeEdge::Start(_) => depth += 1,
+            NodeEdge::End(_) => depth -= 1,
+        }
+        if depth > DEEPEST {
+            return true;
+        }
+    }
+    false
+}
+
 /// Parse, and alongside the render tree emit per-block anchor metadata
 /// (a fingerprint and the line the block starts on). Was markdown-delight's
 /// `parse_with_meta(text)`; it now also takes the document's folder and
@@ -192,6 +215,18 @@ fn md_options() -> Options<'static> {
 pub fn parse(text: &str, dir: Option<&Path>) -> MdDoc {
     let arena = Arena::new();
     let root = parse_document(&arena, text, &md_options());
+    if too_deep(root) {
+        return MdDoc {
+            blocks: vec![Block::Code(lines_of(text))],
+            meta: vec![BlockMeta {
+                fp: fingerprint(text),
+                line: 0,
+                items: Vec::new(),
+            }],
+            dir: dir.map(Path::to_path_buf),
+            anchors: Vec::new(),
+        };
+    }
 
     let mut blocks = Vec::new();
     let mut meta = Vec::new();
@@ -1819,6 +1854,18 @@ mod tests {
             setting.contains("default-features = false"),
             "comrak's defaults bring clap, syntect and the onig C library: {line}"
         );
+    }
+
+    /// The window builds a page by walking down into it, so a file nested far
+    /// enough used to end the process. It is shown as written instead.
+    #[test]
+    fn a_page_nested_too_deep_to_draw_is_shown_as_written() {
+        let deep = format!("{} the end", ">".repeat(20_000));
+        let doc = parse(&deep, None);
+        assert_eq!(doc.blocks.len(), 1);
+        assert_eq!(block_plain(&doc.blocks[0]), deep);
+        // Nesting a person would write is still nesting.
+        assert!(matches!(only(&parse("> > > > a", None)), Block::Quote(_)));
     }
 
     #[test]

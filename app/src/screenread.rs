@@ -225,7 +225,7 @@ pub const ASKED_LINES: usize = 6;
 pub fn human_message(rows: &[String], max_lines: usize) -> Vec<String> {
     let strip = |t: &str| -> String {
         t.trim_start()
-            .trim_start_matches(['\u{276f}', '>', '\u{258c}', '\u{00b7}', ' '])
+            .trim_start_matches(['❯', '›', '»', '>', '▌', '·', ' '])
             .trim()
             .to_string()
     };
@@ -1241,6 +1241,20 @@ mod tests {
         // And the empty live input box is not a message.
         let idle: Vec<String> = ["❯", "  ", ""].iter().map(|s| s.to_string()).collect();
         assert!(human_message(&idle, ASKED_LINES).is_empty());
+    }
+
+    /// Codex marks a turn with `›`. The mark was recognised and never taken
+    /// off, so an empty prompt box read as a message saying `›`.
+    #[test]
+    fn a_codex_turn_is_read_without_its_mark_and_its_empty_box_is_not_a_message() {
+        let rows: Vec<String> = ["› fix the login bug", "", "• Ran cargo test", "", "›", ""]
+            .iter()
+            .map(|r| r.to_string())
+            .collect();
+        assert_eq!(
+            human_message(&rows, ASKED_LINES),
+            vec!["fix the login bug".to_string()]
+        );
     }
 
     /// The real thing, transcribed from a pane on 2026-09-17 — the question
