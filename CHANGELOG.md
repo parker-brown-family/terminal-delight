@@ -27,6 +27,8 @@ reaches 1.0. Until then, `0.x` minor bumps may include breaking changes.
   With no colour of its own, code colours off and everything else at rest, a pane kept
   the house's dimmer look whatever those said.
 - **Find and the logo picker ignore capitals you type**, accented ones included.
+- **The caret can be seen at the end of every line** in the message and note boxes on
+  the bench. Where a long line wrapped, or on an empty line, it was not drawn.
 
 ### Agents
 
@@ -71,7 +73,16 @@ reaches 1.0. Until then, `0.x` minor bumps may include breaking changes.
 - **An update to a bench card keeps the title and buttons it does not mention.**
   They went blank when an agent sent only the part that had changed.
 - **A changeset counts every changed line**, including one that starts with `--` or
-  `++` and so reads like the name of a file.
+  `++` and so reads like the name of a file, and colours it as added or removed.
+- **A bench card's short text ends at the end of a sentence**, where it could stop
+  partway through one.
+- **A prompt to another machine that may have arrived is not called a failure.** When
+  the connection broke after the words were sent, the prompt read as failed, and
+  sending it again could ask the agent twice.
+- **A session on another machine that does not open says why**, in Settings, where it
+  used to do nothing.
+- **Two agents started together each read their own briefing.** A local program and a
+  Claude or Codex started in one team shared a file, and both read the last one written.
 
 ### Files and history
 
@@ -86,9 +97,21 @@ reaches 1.0. Until then, `0.x` minor bumps may include breaking changes.
 - **A settings file with a slip in it is kept.** After a hand edit with a mistake in it,
   the next star, logo, default or switch replaced the whole file. Yours is now left
   beside it as `<file>.unreadable`.
-- **A settings file that is a link stays a link.** Turning on the briefing hook or
-  the default terminal replaced a linked Claude Code settings file or terminal
-  list with a plain copy, and left the dotfiles repository behind it unchanged.
+- **A settings file that is a link stays a link.** Saving a setting, turning on the
+  briefing hook or choosing the default terminal replaced the link with a plain copy,
+  and left the dotfiles repository behind it unchanged.
+- **Settings shows what another window last saved.** The Worktrees, Providers and
+  Threads pages kept what was there when the window opened, so a switch turned on in
+  one window read as off in the next.
+- **Uninstalling works when your settings are links.** With Claude Code's settings or
+  the Hyprland bindings linked in from a dotfiles repository, the first step was
+  refused and everything after it waited, so nothing was removed.
+- **An export or an update no longer fails because a file was being saved** while the
+  folder was read.
+- **Updating keeps the last five backups of your settings**, as it says. It kept four.
+- **The updater offers only the channel you picked.** Switching while a check was
+  running could show the other channel's build. A daily check made with no network is
+  made again six hours on, and is not shown as a check that got through.
 - **Diagnostics hide the whole of a quoted value.** A quote inside a quoted value
   used to end the hiding early.
 - **A file with a space in its name is one file in the project's readings.** It was
