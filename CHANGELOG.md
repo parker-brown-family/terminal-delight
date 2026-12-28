@@ -59,6 +59,10 @@ reaches 1.0. Until then, `0.x` minor bumps may include breaking changes.
 - **An answer with quotation marks in it is recorded whole.**
 - **An answer with a comma in it is still that answer.** Options whose labels held
   a comma, or one label inside another, could be recorded as the wrong choice.
+- **An update to a bench card keeps the title and buttons it does not mention.**
+  They went blank when an agent sent only the part that had changed.
+- **A changeset counts every changed line**, including one that starts with `--` or
+  `++` and so reads like the name of a file.
 
 ### Files and history
 
