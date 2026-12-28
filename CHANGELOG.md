@@ -23,6 +23,9 @@ reaches 1.0. Until then, `0.x` minor bumps may include breaking changes.
   clicked.
 - **Italic, struck-through and curly-underlined text is drawn that way**, and text a
   program hides is not shown.
+- **Reset and the glow, blur, linger and see-through sliders work on a plain theme.**
+  With no colour of its own, code colours off and everything else at rest, a pane kept
+  the house's dimmer look whatever those said.
 - **Find and the logo picker ignore capitals you type**, accented ones included.
 
 ### Agents
@@ -80,6 +83,9 @@ reaches 1.0. Until then, `0.x` minor bumps may include breaking changes.
 - **The record of your answers survives a torn line or a bad byte.**
 - **A private page stays private while it is being saved.** Its temporary copy and its
   backup could be read by others for a moment.
+- **A settings file with a slip in it is kept.** After a hand edit with a mistake in it,
+  the next star, logo, default or switch replaced the whole file. Yours is now left
+  beside it as `<file>.unreadable`.
 - **A settings file that is a link stays a link.** Turning on the briefing hook or
   the default terminal replaced a linked Claude Code settings file or terminal
   list with a plain copy, and left the dotfiles repository behind it unchanged.
@@ -128,6 +134,13 @@ reaches 1.0. Until then, `0.x` minor bumps may include breaking changes.
   pane again to repair its picture, or an agent woke another that was asleep, the rest
   of what you were typing went to that pane. A document an agent opens beside itself
   leaves your keyboard alone too.
+- **The graveyard lists only agents that run nowhere on the machine.** Opened in a
+  second window, it called every agent of the first window dead and offered to start
+  each again on the same conversation. It now asks which conversations are open in any
+  window or terminal, asks again when you press a row, and is read once in the
+  background, where it used to read every saved conversation each time it was drawn.
+- **The agent wall lists the agents its `asleep` chip counts.** Pressing the chip showed
+  an empty wall and took the chips away with it.
 - **"Close this tab?" closes the tab it asked about.** When the program in an earlier
   tab ended while the question was up, the question moved to the next tab and Enter
   closed that one. A name being typed and an open tab menu could move the same way.

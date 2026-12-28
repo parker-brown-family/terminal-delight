@@ -707,12 +707,7 @@ impl Workspace {
                     seat: v.seat,
                     name,
                     project: project.clone(),
-                    // A sleeping agent's pane runs a shell, so its card reads
-                    // the sleep record: the harness and model it will wake as.
-                    program: match v.sleep_record() {
-                        Some(a) => a.program.clone().unwrap_or_else(|| "AGENT".to_string()),
-                        None => v.mode.label().to_string(),
-                    },
+                    program: v.program_label(),
                     model: vit.and_then(|x| x.model.clone()).or_else(|| {
                         v.sleep_record().and_then(|a| a.model.as_deref()).map(|m| {
                             crate::vitals::model_name(m).unwrap_or_else(|| m.to_uppercase())

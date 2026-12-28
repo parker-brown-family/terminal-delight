@@ -23,7 +23,7 @@
   <li>Codex: <code>~/.codex/sessions/**/rollout-*.jsonl</code></li>
 </ul>
 <p>Newest first, up to 80 each time it opens. Ids that aren't plain letters, digits, <code>-</code> and <code>_</code> are left out, since they would be typed into a shell. The graveyard only reads these files; it never changes one.</p>
-<p>A sleeping agent's conversation also counts as live, so it isn't offered here: resurrecting it would put a second agent on the conversation when the first one wakes. <a href="/rest">Resting agents</a> has how an agent comes to be asleep.<sup><a href="#s3">3</a></sup></p>
+<p>In 0.5.7 a conversation open anywhere else on the machine, in another window or another terminal, counts as live too; before that, a second window listed the first one's agents. A sleeping agent's conversation also counts as live, so it isn't offered here: resurrecting it would put a second agent on the conversation when the first one wakes. <a href="/rest">Resting agents</a> has how an agent comes to be asleep.<sup><a href="#s3">3</a></sup></p>
 
 <h3>The panel</h3>
 <p>The header reads <code>🪦 DEAD AGENTS</code>, then the split by program (<code>12 claude · 3 codex</code>), the card-size slider it shares with the <a href="/agent-wall">agent wall</a>, and <code>&lt;n&gt; recoverable</code>. That count is conversations found here; the same words on the bay count what's held there. Under it: <code>click a row to resurrect it — or ⬇ .cdx to harvest its context into a portable package</code>. Chips filter by project: <code>ALL</code>, then one per directory name, each with its count. Rows are grouped by project with <code>&lt;n&gt; dead</code> on each group.<sup><a href="#s2">2</a></sup></p>
@@ -35,13 +35,13 @@
 </div>
 
 <h3>Resurrect</h3>
-<p>Clicking a row, or its <code>RESURRECT ⏎</code>, opens a new tab in the row's directory, in the branch of the left bar you're in, and types <code>claude --resume &lt;id&gt;</code> or <code>codex resume &lt;id&gt;</code>. If the session is already running that conversation somewhere, it isn't started twice; you're shown that pane instead.<sup><a href="#s2">2</a></sup></p>
+<p>Clicking a row, or its <code>RESURRECT ⏎</code>, opens a new tab in the row's directory, in the branch of the left bar you're in, and types <code>claude --resume &lt;id&gt;</code> or <code>codex resume &lt;id&gt;</code>. If this window is already running that conversation, it isn't started twice; you're shown that pane instead. If it was started somewhere else since the list was made, the panel says so and starts nothing (0.5.7).<sup><a href="#s2">2</a></sup></p>
 
 <h3>Harvest</h3>
 <p>When context-delight's <code>cdx-mcp</code> is on the machine, installed as a <a href="/plugins">plugin</a> or found on your <code>PATH</code>, in <code>~/.local/bin</code> or in <code>~/.cargo/bin</code>, each row also has <code>⬇ .cdx</code>. It packs the conversation into <code>~/.local/share/context-delight/&lt;id&gt;.cdx</code>, and the result is reported under the header.<sup><a href="#s4">4</a></sup></p>
 
 <h3>What would prove this wrong</h3>
-<p>If a conversation that an open pane is running ever shows up here, the live check above has failed, and resurrecting it would start a second agent on the same conversation.</p>
+<p>If a conversation that an agent is running, in this window or outside it, ever shows up here, the live check above has failed, and resurrecting it would start a second agent on the same conversation.</p>
 </section>
 
 <ol data-sources>

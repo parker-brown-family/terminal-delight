@@ -60,6 +60,10 @@ pub struct SelfReport {
     /// When the status last changed, in Unix milliseconds.
     pub since_ms: Option<u64>,
     pub session_id: Option<String>,
+    /// When the process started, in clock ticks since boot, as `/proc` says
+    /// it. With the pid it names one process: a report left by a Claude that
+    /// was killed is not about whatever has its pid now.
+    pub started: Option<u64>,
 }
 
 /// Parse a Claude Code session registry file.
@@ -77,6 +81,9 @@ pub fn parse_self_report(text: &str, pid: i32) -> Option<SelfReport> {
             .and_then(|s| s.as_str())
             .filter(|s| crate::session::safe_resume_id(s))
             .map(str::to_owned),
+        started: v
+            .get("procStart")
+            .and_then(|s| s.as_u64().or_else(|| s.as_str()?.parse().ok())),
     })
 }
 
@@ -1788,6 +1795,7 @@ mod tests {
             status: Some("idle".into()),
             since_ms: Some(1_000),
             session_id: Some(SID.into()),
+            started: None,
         };
         assert!(said_the_same(Some(&idle), Some(&idle.clone())));
         let busy = SelfReport {
@@ -1946,6 +1954,7 @@ mod tests {
             status: Some(status.into()),
             since_ms: Some(now - 60_000),
             session_id: None,
+            started: None,
         };
         assert_eq!(report("idle").idle_for(now), Some(Duration::from_secs(60)));
         for other in ["busy", "waiting", "shell", "blocked", "running", ""] {

@@ -6534,6 +6534,15 @@ impl TerminalView {
             .or(self.rest.stopping.as_ref().map(|s| &s.asleep))
     }
 
+    /// The program in this pane. A sleeping agent's pane runs a shell, so it
+    /// is named by its sleep record: the program it will wake as.
+    pub(crate) fn program_label(&self) -> String {
+        match self.sleep_record() {
+            Some(a) => a.program.clone().unwrap_or_else(|| "AGENT".to_string()),
+            None => self.mode.label().to_string(),
+        }
+    }
+
     pub fn agent_status(&self) -> crate::hud::AgentStatus {
         // The window's own word comes first: an asleep pane's screen is a shell,
         // and a resting one's is a frozen frame, so neither is the screen's call.

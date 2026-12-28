@@ -5224,6 +5224,12 @@ struct Workspace {
     dead_menu: bool,
     /// Manifest filter: show every dead agent, or just one project. Transient.
     dead_filter: Option<String>,
+    /// What the look for dead agents found; `None` while it is still looking.
+    dead_found: Option<recover::Found>,
+    /// That look, on a thread of its own. A new one replaces it.
+    dead_look: Option<gpui::Task<()>>,
+    /// Why the last press on a row brought nothing back.
+    dead_says: Option<&'static str>,
     /// Tiles handed over by the desktop (`ctl adopt …`, i.e. td-send) awaiting
     /// a window context: queued by the window-less ctl ticker, drained by
     /// render() via defer_in.
@@ -7389,6 +7395,9 @@ impl Workspace {
             new_window_saved: uiconfig::NewWindow::path().exists(),
             dead_menu: false,
             dead_filter: None,
+            dead_found: None,
+            dead_look: None,
+            dead_says: None,
             pending_adopts: Vec::new(),
             pending_tab_presses: Vec::new(),
             tab_request: None,
@@ -10909,22 +10918,82 @@ impl Workspace {
         });
     }
 
+    /// Open the list of agents that can be brought back, and look for them.
+    pub(crate) fn open_dead(&mut self, cx: &mut Context<Self>) {
+        self.dead_filter = None;
+        self.dead_says = None;
+        self.dead_menu = true;
+        self.look_for_dead(cx);
+    }
+
+    /// Look for them away from the window's thread: it reads the start of
+    /// eighty conversations and the dates of a thousand more, which used to
+    /// happen again each time the window was drawn.
+    fn look_for_dead(&mut self, cx: &mut Context<Self>) {
+        self.dead_found = None;
+        // What runs or sleeps in this window's own panes. A sleeping agent is
+        // not dead: bringing it back would put a second process on its
+        // conversation when it wakes.
+        let mut live = std::collections::HashSet::new();
+        for pane in self.every_view() {
+            let p = pane.read(cx);
+            if p.mode.is_agent() {
+                live.extend(
+                    p.runtime()
+                        .resume
+                        .as_deref()
+                        .and_then(session::resume_session_id),
+                );
+            }
+            live.extend(p.sleep_record().map(|a| a.session.clone()));
+        }
+        let home = session::home_dir();
+        self.dead_look = Some(cx.spawn(async move |this, cx| {
+            let found = cx
+                .background_executor()
+                .spawn(async move { recover::look(live, &home) })
+                .await;
+            let _ = this.update(cx, |ws, cx| {
+                ws.dead_found = Some(found);
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
     /// Bring a dead agent back: open a fresh tab whose shell resumes its saved
     /// conversation (`claude --resume` / `codex resume`) in its original cwd —
-    /// the same restore path a reboot uses. Never writes to a live PTY.
+    /// the same restore path a reboot uses. Never writes to a live PTY. Not
+    /// when it has been started somewhere since the list was made.
     ///
     /// Seated in the branch you are standing in, because the tab whose agent
     /// died is the one you are looking at when you press this.
     fn resurrect_agent(
         &mut self,
-        cwd: Option<String>,
-        resume: String,
+        agent: &recover::DeadAgent,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let running = agentrest_io::conversation_holder(&agent.session_id).is_some();
+        self.bring_back(agent, running, window, cx);
+    }
+
+    fn bring_back(
+        &mut self,
+        agent: &recover::DeadAgent,
+        running: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if running {
+            self.dead_says = Some(self.lang.strings().dead_running);
+            self.look_for_dead(cx);
+            return;
+        }
         self.dead_menu = false;
         let seat = Seat::Branch(self.place_of(self.active));
-        self.adopt_pane(cwd, Some(resume), seat, window, cx);
+        let resume = Some(agent.resume_cmd.clone());
+        self.adopt_pane(agent.cwd.clone(), resume, seat, window, cx);
     }
 
     /// The landing half of `ctl adopt` — and the body resurrection shares:
@@ -35326,6 +35395,7 @@ impl Render for Workspace {
         {
             GRAVEYARD_DEMO_ARMED.store(true, std::sync::atomic::Ordering::Relaxed);
             self.dead_menu = true;
+            self.dead_found = Some(recover::demo());
             eprintln!(
                 "terminal-delight: TD_GRAVEYARD_DEMO — auto-opening graveyard (fictional data)"
             );
@@ -35950,9 +36020,7 @@ impl Render for Workspace {
                 MouseButton::Left,
                 cx.listener(|ws, _: &MouseDownEvent, _w, cx| {
                     cx.stop_propagation();
-                    ws.dead_filter = None;
-                    ws.dead_menu = true;
-                    cx.notify();
+                    ws.open_dead(cx);
                 }),
             );
         // 🔔 the notifications panel. It sits beside the graveyard rather than
@@ -38634,7 +38702,7 @@ impl Render for Workspace {
                         McpFilter::Group(id) => key == Some(id),
                         McpFilter::Ungrouped => key.is_none(),
                     };
-                    let mode_lbl = p.mode.label().to_string();
+                    let mode_lbl = p.program_label();
                     let program_matches = program_filt
                         .as_deref()
                         .is_none_or(|program| program == mode_lbl.as_str());
@@ -38878,7 +38946,7 @@ impl Render for Workspace {
 
             // ---- state chips: generated from matching live agents in the
             // current group/program context. Hidden entirely at zero. ----
-            let show_state_chips = visible_agent_total > 0;
+            let show_state_chips = visible_agent_total > 0 || state_filt.is_some();
             let mut state_chips = div()
                 .id("mcp-state-chips")
                 .flex()
@@ -38892,6 +38960,7 @@ impl Render for Workspace {
                 state_chips = state_chips.child(
                     div()
                         .id("mcps-all")
+                        .debug_selector(|| "mcps-all".into())
                         .flex()
                         .flex_row()
                         .items_center()
@@ -39024,7 +39093,7 @@ impl Render for Workspace {
                 tab.root.leaves(&mut leaves);
                 let tab_visible = leaves.iter().any(|leaf| {
                     let p = leaf.read(cx);
-                    let mode_lbl = p.mode.label().to_string();
+                    let mode_lbl = p.program_label();
                     let program_matches = program_filt
                         .as_deref()
                         .is_none_or(|program| program == mode_lbl.as_str());
@@ -39032,7 +39101,7 @@ impl Render for Workspace {
                         return false;
                     }
                     if let Some(state) = state_filt {
-                        p.mode.is_agent() && p.agent_status().state == state
+                        p.counts_as_agent() && p.agent_status().state == state
                     } else {
                         true
                     }
@@ -39061,14 +39130,14 @@ impl Render for Workspace {
                 for leaf in leaves {
                     let id = leaf.entity_id();
                     let p = leaf.read(cx);
-                    let is_agent = p.mode.is_agent();
-                    let mode_lbl = p.mode.label().to_string();
+                    let is_agent = p.counts_as_agent();
+                    let mode_lbl = p.program_label();
                     let title = p
                         .name
                         .clone()
                         .filter(|n| !n.is_empty())
                         .or_else(|| (!p.title.is_empty()).then(|| p.shown_title()))
-                        .unwrap_or_else(|| p.mode.label().to_string());
+                        .unwrap_or_else(|| mode_lbl.clone());
                     let rt = p.runtime();
                     let exposed = threshing_floor::visible_to_some_agent(&self.mcp, &p.party());
                     let status = p.agent_status();
@@ -39451,6 +39520,7 @@ impl Render for Workspace {
                     // ---- the card: a Star Wars CCG-style portrait ----
                     let row = div()
                         .id(SharedString::from(format!("mcp-row-{ri}")))
+                        .debug_selector(move || format!("mcp-row-{ri}"))
                         .w(px(228. * cs))
                         .min_w(px(228. * cs))
                         .max_w(px(228. * cs))
@@ -40264,73 +40334,11 @@ impl Render for Workspace {
             let gs = self.card_scale;
             let home_path = session::home_dir();
             let home_str = home_path.to_string_lossy().into_owned();
-            // live = the resume ids of every currently-open agent pane.
-            let mut live: std::collections::HashSet<String> = std::collections::HashSet::new();
-            for tab in &self.tabs {
-                let mut leaves = vec![];
-                tab.root.leaves(&mut leaves);
-                for leaf in leaves {
-                    let p = leaf.read(cx);
-                    let rt = p.runtime();
-                    if p.mode.is_agent() {
-                        if let Some(id) = rt.resume.as_deref().and_then(session::resume_session_id)
-                        {
-                            live.insert(id);
-                        }
-                    }
-                    // A sleeping agent is not dead: offering it for resurrection
-                    // would put a second process on its conversation when it wakes.
-                    if let Some(asleep) = p.rest.dormancy.asleep() {
-                        live.insert(asleep.session.clone());
-                    }
-                }
-            }
-            let mut dead = recover::scan_dead(&live, &home_path, 80);
-            // leak-safe demo data for screenshots (never real session paths/ids).
-            if std::env::var("TD_GRAVEYARD_DEMO").is_ok() {
-                let mk = |kind, sid: &str, cwd: &str, summary: &str, age: &str, kb: u64| {
-                    recover::DeadAgent {
-                        kind,
-                        session_id: sid.into(),
-                        cwd: Some(cwd.into()),
-                        resume_cmd: String::new(),
-                        summary: Some(summary.into()),
-                        age: age.into(),
-                        bytes: kb * 1024,
-                    }
-                };
-                dead = vec![
-                    mk(
-                        recover::AgentKind::Claude,
-                        "a1b2c3d4",
-                        "~/aurora/web",
-                        "Wire up the onboarding flow and its tests",
-                        "4d ago",
-                        226,
-                    ),
-                    mk(
-                        recover::AgentKind::Codex,
-                        "e5f6a7b8",
-                        "~/aurora/api",
-                        "Refactor the billing service into modules",
-                        "2d ago",
-                        512,
-                    ),
-                    mk(
-                        recover::AgentKind::Claude,
-                        "c9d0e1f2",
-                        "~/borealis/ml",
-                        "Tune the ranking model hyperparameters",
-                        "6h ago",
-                        98,
-                    ),
-                ];
-            }
-            // only offer ⬇ harvest if a discovered plugin advertises the
-            // "graveyard" surface (the built-in context-delight one does).
-            let can_harvest = plugins::discover(&home_path)
-                .iter()
-                .any(|m| m.action_for("graveyard").is_some());
+            let looking = self.dead_found.is_none();
+            let recover::Found {
+                mut dead,
+                can_harvest,
+            } = self.dead_found.clone().unwrap_or_default();
 
             // group dead agents by project (the cwd's last path segment), the way
             // the agent wall groups by tab group — a stable colour per project.
@@ -40464,13 +40472,13 @@ impl Render for Workspace {
                 .items_start()
                 .gap_2();
             if dead.is_empty() {
-                list = list.child(
-                    div()
-                        .w_full()
-                        .py_2()
-                        .text_color(th.text.alpha(0.6))
-                        .child(s.no_recoverable),
-                );
+                list = list.child(div().w_full().py_2().text_color(th.text.alpha(0.6)).child(
+                    if looking {
+                        s.settings.wt_busy
+                    } else {
+                        s.no_recoverable
+                    },
+                ));
             }
             // The scan is newest-first with projects interleaved; stable-sort by each
             // project's first-seen order (the `groups` order) so a project's agents
@@ -40572,8 +40580,6 @@ impl Render for Workspace {
                         ("kb", &(da.bytes / 1024).to_string()),
                     ],
                 );
-                let cwd_click = da.cwd.clone();
-                let resume_click = da.resume_cmd.clone();
                 let sid_harvest = da.session_id.clone();
                 list = list.child(
                     div()
@@ -40731,12 +40737,7 @@ impl Render for Workspace {
                             MouseButton::Left,
                             cx.listener(move |ws, _: &MouseDownEvent, window, cx| {
                                 cx.stop_propagation();
-                                ws.resurrect_agent(
-                                    cwd_click.clone(),
-                                    resume_click.clone(),
-                                    window,
-                                    cx,
-                                );
+                                ws.resurrect_agent(&da, window, cx);
                             }),
                         ),
                 );
@@ -40784,21 +40785,22 @@ impl Render for Workspace {
                                 .text_color(th.complement)
                                 .child(s.dead_agents),
                         )
-                        .child(
+                        // No count while it is still looking: 0 would be a count.
+                        .children((!looking).then(|| {
                             div()
                                 .text_size(sk.text_px(10. * gs))
                                 .text_color(th.text.alpha(0.55))
-                                .child(format!("{n_claude} claude \u{00b7} {n_codex} codex")),
-                        )
+                                .child(format!("{n_claude} claude \u{00b7} {n_codex} codex"))
+                        }))
                         .child(div().flex_1().min_w(px(0.)))
                         // text-size scrubber — same A──●──A control as the FOCUS
                         // reader + agent wall; shares the card_scale preference.
                         .child(self.card_scale_slider(th.accent, th.text, cx))
-                        .child(
+                        .children((!looking).then(|| {
                             div()
                                 .text_color(th.text.alpha(0.7))
-                                .child(format!("{n} {}", s.recoverable)),
-                        ),
+                                .child(format!("{n} {}", s.recoverable))
+                        })),
                 )
                 .child(
                     div()
@@ -40806,6 +40808,13 @@ impl Render for Workspace {
                         .text_color(th.accent.alpha(0.85))
                         .child(s.dead_hint),
                 )
+                .children(self.dead_says.map(|why| {
+                    div()
+                        .text_size(sk.text_px(9. * gs))
+                        .text_color(th.complement)
+                        .font_weight(gpui::FontWeight::BOLD)
+                        .child(why)
+                }))
                 .when_some(self.harvest_status.clone(), |d, msg| {
                     d.child(
                         div()
@@ -41323,9 +41332,7 @@ impl Render for Workspace {
                     cx.listener(|ws, _: &MouseDownEvent, _w, cx| {
                         cx.stop_propagation();
                         ws.more_menu = false;
-                        ws.dead_filter = None;
-                        ws.dead_menu = true;
-                        cx.notify();
+                        ws.open_dead(cx);
                     }),
                 ))
                 .child(
@@ -53624,6 +53631,85 @@ mod tests {
         );
     }
 
+    /// The wall's chip says one agent is asleep. Pressing it shows that agent,
+    /// under the program it will wake as, though its pane runs a shell. The
+    /// chips stay up while one is chosen, so a choice that matches nothing can
+    /// be taken back.
+    #[gpui::test]
+    fn the_wall_lists_the_agents_its_chip_counted(cx: &mut gpui::TestAppContext) {
+        let _warp = crate::warp::WARP_SERIAL
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let (ws, cx) = window_of_tabs(2, cx);
+        let sleeper = ws.read_with(cx, pane_at(0));
+        sleeper.update(cx, |v, _| {
+            v.rest.dormancy = agentrest::Dormancy::Asleep(agentrest::Asleep {
+                since_ms: 1,
+                session: "00000000-0000-4000-8000-000000000000".into(),
+                wake_file: "/nonexistent".into(),
+                model: None,
+                program: Some("CLAUDE".into()),
+            });
+            assert_eq!(v.program_label(), "CLAUDE");
+        });
+        for (state, program, rows) in [
+            (None, None, 2),
+            (Some(hud::AgentState::Asleep), None, 1),
+            (Some(hud::AgentState::Asleep), Some("CLAUDE"), 1),
+            (None, Some("CLAUDE"), 1),
+            (Some(hud::AgentState::Working), Some("SHELL"), 0),
+        ] {
+            ws.update(cx, |ws, cx| {
+                ws.mcp_menu = true;
+                ws.mcp_state_filter = state;
+                ws.mcp_program_filter = program.map(String::from);
+                cx.notify();
+            });
+            settle(cx);
+            let shown = ["mcp-row-0", "mcp-row-1"].map(|row| cx.debug_bounds(row).is_some());
+            assert_eq!(shown, [rows > 0, rows > 1], "{state:?} {program:?}");
+            assert!(
+                cx.debug_bounds("mcps-all").is_some(),
+                "{state:?} {program:?}"
+            );
+        }
+    }
+
+    /// An agent on the list was started in another window since it was made.
+    /// Pressing its row says so and opens nothing; one that is still dead
+    /// comes back in a tab of its own.
+    #[gpui::test]
+    fn an_agent_running_elsewhere_is_not_started_again(cx: &mut gpui::TestAppContext) {
+        let _warp = crate::warp::WARP_SERIAL
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let (ws, cx) = window_of_tabs(1, cx);
+        let mut agent = recover::demo().dead.remove(0);
+        agent.resume_cmd = "true".into();
+        agent.cwd = None;
+        let _fork = crate::testsync::forks_and_locks();
+        cx.update(|w, cx| {
+            ws.update(cx, |ws, cx| {
+                ws.dead_menu = true;
+                ws.dead_found = Some(recover::demo());
+                ws.bring_back(&agent, true, w, cx);
+                // The look it starts would read this machine's own agents.
+                assert!(ws.dead_look.take().is_some(), "it looks again");
+                assert!(ws.dead_found.is_none(), "the old list is not true");
+                assert_eq!(ws.tabs.len(), 1, "nothing was started");
+                assert!(ws.dead_menu, "and the list is still up, with the reason");
+                assert_eq!(ws.dead_says, Some(lang::EN.dead_running));
+                ws.bring_back(&agent, false, w, cx);
+                assert_eq!(ws.tabs.len(), 2);
+                assert!(!ws.dead_menu);
+            });
+        });
+        for pane in ws.read_with(cx, |ws, _| ws.every_view()) {
+            let stop = pane.read_with(cx, |v, _| v.fixture_shutdown());
+            cx.on_quit(stop);
+        }
+    }
+
     /// A plugin is a program that may take ten seconds over each answer, so the
     /// window never waits for one itself.
     #[test]
@@ -53631,6 +53717,7 @@ mod tests {
         for (door, call) in [
             ("fn harvest_agent(", "plugins::harvest("),
             ("fn fetch_savings(", "plugins::savings("),
+            ("fn look_for_dead(", "recover::look("),
         ] {
             let body = live_fn(door);
             let off = body

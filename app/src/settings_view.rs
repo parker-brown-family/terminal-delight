@@ -2669,10 +2669,7 @@ impl Workspace {
                         sk,
                         "st-open-recover",
                         Some(Host::Recover),
-                        |ws, _, _| {
-                            ws.dead_filter = None;
-                            ws.dead_menu = true;
-                        },
+                        |ws, _, cx| ws.open_dead(cx),
                         cx,
                     ),
                 )],
