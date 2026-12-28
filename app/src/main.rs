@@ -6074,7 +6074,9 @@ fn wire_pane(pane: &Entity<TerminalView>, window: &mut Window, cx: &mut Context<
         ws.save(cx);
     })
     .detach();
-    window.focus(&pane.focus_handle(cx), cx);
+    // A new pane does not take the keyboard. Most of them are asked for by a
+    // person, and that caller gives it to them once they are in the tree; the
+    // rest are made behind somebody typing somewhere else.
 }
 
 /// The pid a host reported for a pane's shell, as far as this window may use
@@ -8889,14 +8891,7 @@ impl Workspace {
             v.rest.keep_awake = keep_awake;
         });
         let old_id = old.entity_id();
-        for tab in &mut self.tabs {
-            if tab.root.replace_leaf(
-                &|e: &Entity<TerminalView>| e.entity_id() == old_id,
-                fresh.clone(),
-            ) {
-                break;
-            }
-        }
+        self.swap_leaf(old, &fresh, window, cx);
         // Remember the move, so a caller holding the old pid is told where
         // the agent went instead of "no pane with pid".
         if let Some(from_pid) = old.read(cx).shell_pid() {
@@ -9011,6 +9006,41 @@ impl Workspace {
         out
     }
 
+    /// Put `fresh` where `old` is: one pane, rebuilt. What was on the old one
+    /// goes to the new one (the keyboard, its tab's own choice of pane, the
+    /// reader), and what was somewhere else stays there. A repair or a wake that
+    /// took the keyboard would send the rest of somebody's sentence to it.
+    fn swap_leaf(
+        &mut self,
+        old: &Entity<TerminalView>,
+        fresh: &Entity<TerminalView>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (was, now) = (old.entity_id(), fresh.entity_id());
+        for tab in &mut self.tabs {
+            if tab.root.replace_leaf(
+                &|e: &Entity<TerminalView>| e.entity_id() == was,
+                fresh.clone(),
+            ) {
+                if tab.focused == Some(was) {
+                    tab.focused = Some(now);
+                }
+                break;
+            }
+        }
+        if self
+            .focus_read
+            .as_ref()
+            .is_some_and(|p| p.entity_id() == was)
+        {
+            self.focus_read = Some(fresh.downgrade());
+        }
+        if old.focus_handle(cx).is_focused(window) {
+            window.focus(&fresh.focus_handle(cx), cx);
+        }
+    }
+
     /// Take a pane again, from scratch, because what this window is drawing has
     /// stopped matching what the host holds.
     ///
@@ -9063,15 +9093,7 @@ impl Workspace {
             }
         };
         fresh.update(cx, |view, cx| view.adopt_presentation(carried, cx));
-        let old_id = old.entity_id();
-        for tab in &mut self.tabs {
-            if tab.root.replace_leaf(
-                &|e: &Entity<TerminalView>| e.entity_id() == old_id,
-                fresh.clone(),
-            ) {
-                break;
-            }
-        }
+        self.swap_leaf(old, &fresh, window, cx);
         cx.notify();
     }
 
@@ -13545,8 +13567,7 @@ impl Workspace {
             window,
             cx,
         );
-        // Keep a handle so we can focus it AFTER it's mounted in the tree —
-        // make_pane's focus-at-creation doesn't stick before the split inserts it.
+        // Keep a handle so we can focus it AFTER it's mounted in the tree.
         let fresh = new_pane.clone();
         self.tabs[self.active]
             .root
@@ -13617,25 +13638,26 @@ impl Workspace {
                 // reason, so the click still being dispatched cannot take the
                 // focus back.
                 shown.update(cx, |v, cx| v.set_face(workbench::Face::Document, cx));
-                let focus = shown.clone();
-                cx.defer_in(window, move |_ws, window, cx| {
-                    window.focus(&focus.focus_handle(cx), cx);
-                    cx.notify();
-                });
+                // An agent's own document moves nobody's keyboard.
+                let focus = (ev.by != Asker::Mcp).then(|| shown.clone());
+                let done = if focus.is_some() {
+                    "focused"
+                } else {
+                    "shown in"
+                };
+                if let Some(focus) = focus {
+                    cx.defer_in(window, move |_ws, window, cx| {
+                        window.focus(&focus.focus_handle(cx), cx);
+                        cx.notify();
+                    });
+                }
                 answer(format!(
-                    "ok focused pane {} — it already shows this file",
+                    "ok {done} pane {} — it already shows this file",
                     pane_name(shown.read(cx).pane_id())
                 ));
             }
             Beside::Split => {
-                let made = self.split_with_document(
-                    tab,
-                    &from,
-                    ev.target.clone(),
-                    ev.carry.clone(),
-                    window,
-                    cx,
-                );
+                let made = self.split_with_document(tab, &from, ev, window, cx);
                 answer(format!(
                     "ok beside pane {} — opened in pane {}",
                     pane_name(from.read(cx).pane_id()),
@@ -13666,7 +13688,7 @@ impl Workspace {
     /// Open `target` in a new pane to the RIGHT of `from` — a side-by-side
     /// row with a vertical divider, for reading beside the prompt — and give
     /// focus back to `from`, so the next keystroke still lands where the
-    /// person was typing.
+    /// person was typing. When an agent asked, focus is not touched at all.
     ///
     /// `carry` is a floating square's view being promoted. The square comes
     /// down and its view moves into the new pane, re-seated; the file is not
@@ -13679,11 +13701,11 @@ impl Workspace {
         &mut self,
         tab: usize,
         from: &Entity<TerminalView>,
-        target: docopen::DocTarget,
-        carry: Option<Entity<docview::DocumentView>>,
+        ev: &pane::OpenDoc,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Entity<TerminalView> {
+        let (target, carry) = (ev.target.clone(), ev.carry.clone());
         let cwd = from.read(cx).runtime().cwd;
         let new_pane = self.make_pane_in_mode(
             session::PaneRestore {
@@ -13715,13 +13737,16 @@ impl Workspace {
             SplitDir::Row,
             new_pane.clone(),
         );
-        // Deferred, for `split`'s reason: making the pane focused it, and the
-        // click that asked is still being dispatched.
-        let from = from.clone();
-        cx.defer_in(window, move |_ws, window, cx| {
-            window.focus(&from.focus_handle(cx), cx);
-            cx.notify();
-        });
+        // Deferred, for `split`'s reason: the click that asked is still being
+        // dispatched. An agent asks from its own pane, and the person may be
+        // typing in another.
+        if ev.by != docopen::Asker::Mcp {
+            let from = from.clone();
+            cx.defer_in(window, move |_ws, window, cx| {
+                window.focus(&from.focus_handle(cx), cx);
+                cx.notify();
+            });
+        }
         self.save(cx);
         cx.notify();
         new_pane
@@ -44111,6 +44136,175 @@ mod tests {
             assert!(second.read_with(cx, |v, cx| v.reading_view(cx).is_none()));
             assert!(second.read_with(cx, |v, _| v.has_float()), "it stays up");
         }
+    }
+
+    /// A window attached to a real host in this process: one tab, two `cat`
+    /// panes side by side, the person in the first. It saves nothing.
+    fn attached_window(
+        dir: &crate::testsync::Scratch,
+        cx: &mut gpui::TestAppContext,
+    ) -> (
+        Entity<Workspace>,
+        Arc<host::Host>,
+        &'static mut gpui::VisualTestContext,
+    ) {
+        cx.executor().allow_parking();
+        cx.update(|cx| {
+            theme::init_embedded(cx, theme::house_outer());
+            skin::init_embedded(cx);
+        });
+        let socket = dir.join("session-test.sock");
+        let host = host::cat_host(&socket, 1);
+        let link = hostctl::HostLink::attach_at(&socket);
+        let Ok(reached) = hostctl::reach(link, &socket, || false) else {
+            panic!("the host answers")
+        };
+        let window = cx.open_window(size(px(1200.), px(800.)), |w, cx| {
+            Workspace::build(true, true, None, Some(reached), w, cx)
+        });
+        let ws = window.root(cx).unwrap();
+        let cx = gpui::VisualTestContext::from_window(window.into(), cx).into_mut();
+        let held = host.clone();
+        cx.on_quit(move || {
+            for pane in held.list_panes() {
+                held.close_pane(pane.pane);
+            }
+        });
+        {
+            let _fork = crate::testsync::forks_and_locks();
+            cx.update(|w, cx| ws.update(cx, |ws, cx| ws.split(SplitDir::Row, w, cx)));
+        }
+        settle(cx);
+        let first = ws.read_with(cx, pane_at(0));
+        cx.update(|w, cx| w.focus(&first.focus_handle(cx), cx));
+        settle(cx);
+        (ws, host, cx)
+    }
+
+    fn settle(cx: &mut gpui::VisualTestContext) {
+        for _ in 0..2 {
+            cx.run_until_parked();
+            cx.update(|w, cx| {
+                w.refresh();
+                w.draw(cx).clear();
+            });
+        }
+        cx.run_until_parked();
+    }
+
+    /// A pane rebuilt behind a person — a repair, or a sleeping agent another
+    /// agent prompted — leaves the keyboard where they are typing. Rebuilt under
+    /// them, it is still the pane they are typing in.
+    #[gpui::test]
+    fn a_pane_rebuilt_takes_the_keyboard_only_if_it_had_it(cx: &mut gpui::TestAppContext) {
+        let _warp = crate::warp::WARP_SERIAL
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let dir = crate::testsync::Scratch::new("rebuilt-focus");
+        let (ws, host, cx) = attached_window(&dir, cx);
+        settle(cx);
+        let typing_in = |place: usize, cx: &mut gpui::VisualTestContext| {
+            let pane = ws.read_with(cx, pane_at(place));
+            cx.update(|w, cx| pane.focus_handle(cx).is_focused(w))
+        };
+        assert!(typing_in(0, cx), "the person is in the first pane");
+
+        // Asked before the next draw, which gives a lost keyboard to the pane
+        // its tab chose: a key pressed in between must not be dropped.
+        let retake = |place: usize, cx: &mut gpui::VisualTestContext| {
+            let old = ws.read_with(cx, pane_at(place));
+            let id = old
+                .read_with(cx, |v, _| v.pane_id())
+                .expect("a host's pane");
+            let (still, chosen) = cx.update(|w, cx| {
+                ws.update(cx, |ws, cx| {
+                    ws.reattach_pane(hostproto::PaneId(id), &old, w, cx);
+                    let first = ws.every_view()[0].clone();
+                    (
+                        first.focus_handle(cx).is_focused(w),
+                        ws.tabs[0].focused == Some(first.entity_id()),
+                    )
+                })
+            });
+            settle(cx);
+            let new = ws.read_with(cx, pane_at(place));
+            assert_ne!(old.entity_id(), new.entity_id(), "the pane was rebuilt");
+            assert!(still, "pane {place} rebuilt: the keyboard moved");
+            assert!(
+                chosen,
+                "pane {place} rebuilt: its tab forgot the pane chosen"
+            );
+        };
+        retake(1, cx);
+        retake(0, cx);
+        assert!(typing_in(0, cx), "and it is there after the draw");
+
+        // Another agent prompts the one asleep in the second pane.
+        let wake_file = dir.join("wake.sh");
+        std::fs::write(&wake_file, "true\n").unwrap();
+        let sleeper = ws.read_with(cx, pane_at(1));
+        sleeper.update(cx, |v, _| {
+            v.rest.dormancy = agentrest::Dormancy::Asleep(agentrest::Asleep {
+                since_ms: 1,
+                session: "00000000-0000-4000-8000-000000000000".into(),
+                wake_file,
+                model: None,
+                program: None,
+            });
+        });
+        {
+            let _fork = crate::testsync::forks_and_locks();
+            cx.update(|w, cx| ws.update(cx, |ws, cx| ws.wake_sleeper_as(&sleeper, false, w, cx)));
+        }
+        settle(cx);
+        assert_ne!(
+            sleeper.entity_id(),
+            ws.read_with(cx, pane_at(1)).entity_id(),
+            "the agent was woken in a pane of its own"
+        );
+        assert!(typing_in(0, cx), "a wake behind them took the keyboard");
+        drop(host);
+    }
+
+    fn pane_at(place: usize) -> impl Fn(&Workspace, &App) -> Entity<TerminalView> {
+        move |ws, _| ws.every_view()[place].clone()
+    }
+
+    /// A document opened beside a pane by the agent in it leaves the keyboard
+    /// with the person, who may be typing to another; opened by a press, it
+    /// goes back to the pane that was pressed.
+    #[gpui::test]
+    fn an_agents_document_beside_it_moves_nobodys_keyboard(cx: &mut gpui::TestAppContext) {
+        let _warp = crate::warp::WARP_SERIAL
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let dir = crate::testsync::Scratch::new("beside-focus");
+        let (ws, _host, cx) = attached_window(&dir, cx);
+        let person = ws.read_with(cx, pane_at(0));
+        let agent = ws.read_with(cx, pane_at(1));
+        let typing = |p: &Entity<TerminalView>, cx: &mut gpui::VisualTestContext| {
+            cx.update(|w, cx| p.focus_handle(cx).is_focused(w))
+        };
+        assert!(typing(&person, cx));
+        let doc = dir.join("plan.md");
+        std::fs::write(&doc, "# Plan\n").unwrap();
+        let ask = |by: crate::docopen::Asker, cx: &mut gpui::VisualTestContext| {
+            let target = crate::docopen::drawable_document(&doc).expect("a Markdown file");
+            let (tx, rx) = std::sync::mpsc::channel();
+            let _fork = crate::testsync::forks_and_locks();
+            agent.update(cx, |v, cx| v.request_beside(target, None, by, Some(tx), cx));
+            settle(cx);
+            rx.try_recv().expect("it says what it did")
+        };
+        // Split, and then the same file again, which is already on screen.
+        for said in ["ok beside pane", "ok shown in pane"] {
+            let answer = ask(crate::docopen::Asker::Mcp, cx);
+            assert!(answer.starts_with(said), "{answer}");
+            assert!(typing(&person, cx), "{answer}: the keyboard moved");
+        }
+        let answer = ask(crate::docopen::Asker::Ctl, cx);
+        assert!(answer.starts_with("ok focused pane"), "{answer}");
+        assert!(!typing(&person, cx), "a person's own ask still goes there");
     }
 
     #[gpui::test]

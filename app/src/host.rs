@@ -2240,6 +2240,29 @@ fn socket_answers_within(socket: &Path, budget: Duration) -> bool {
 /// A host with real pseudoterminals and real children, driven the way a client
 /// will drive it — but with both ends in one process, so the tests are fast
 /// and nothing has to be cleaned up off-disk.
+/// A host for a window's own tests: `panes` panes running `cat`, served on
+/// `socket` for as long as the test process lives.
+#[cfg(test)]
+pub(crate) fn cat_host(socket: &Path, panes: usize) -> Arc<Host> {
+    let host = Host::with_shell("test", Some("/bin/cat".into()));
+    {
+        let _guard = crate::testsync::forks_and_locks();
+        for _ in 0..panes {
+            host.spawn_pane(None, None, PaneGeom::default())
+                .expect("start a pane");
+        }
+    }
+    let listener = UnixListener::bind(socket).expect("bind");
+    let serving = host.clone();
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let host = serving.clone();
+            std::thread::spawn(move || serve_connection(&host, stream));
+        }
+    });
+    host
+}
+
 #[cfg(test)]
 mod owning {
     use std::io::Read;

@@ -124,6 +124,10 @@ reaches 1.0. Until then, `0.x` minor bumps may include breaking changes.
   nothing running, and typed every agent's resume line again beside the agents that
   were still there. It now waits up to ten seconds, and if there is still no answer it
   opens an empty window with a note on it and leaves the session alone.
+- **A pane rebuilt behind you does not take the keyboard.** When the window took a
+  pane again to repair its picture, or an agent woke another that was asleep, the rest
+  of what you were typing went to that pane. A document an agent opens beside itself
+  leaves your keyboard alone too.
 - **A host that is slow to save its session is waited for** when it is asked to stop
   after an update or an uninstall. The command used to say "Resource temporarily
   unavailable" and fail, though the host did stop.

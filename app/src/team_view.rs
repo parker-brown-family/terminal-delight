@@ -609,11 +609,6 @@ impl Workspace {
         // one on screen: an agent starting agents does not move anybody.
         let home = self.tab_with_leaf(coordinator.entity_id());
         let place = home.map(|i| self.place_of(i));
-        // Making a pane gives it the keyboard. Whatever the person was typing
-        // into (the composer, a pane) gets it back below, and again after the
-        // panes' own deferred work, so a team starting behind them never
-        // closes what they are writing.
-        let held = window.focused(cx);
         let mut panes: Vec<Entity<TerminalView>> = Vec::with_capacity(spec.members.len());
         for (member, line) in spec.members.iter().zip(lines) {
             let pane = self.make_pane_in_mode(
@@ -721,10 +716,6 @@ impl Workspace {
             ),
             Instant::now(),
         ));
-        if let Some(h) = held {
-            window.focus(&h, cx);
-            window.defer(cx, move |w, cx| w.focus(&h, cx));
-        }
         self.save(cx);
         cx.notify();
     }
