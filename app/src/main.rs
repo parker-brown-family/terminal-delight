@@ -6292,6 +6292,17 @@ fn duplicate_leaf_note_in(l: lang::Lang) -> sticky::Saved {
     }
 }
 
+/// What the one pane of a window says when its session is still running and the
+/// host holding it would not answer.
+fn silent_host_note_in(l: lang::Lang) -> sticky::Saved {
+    let ui = l.strings().ui;
+    sticky::Saved {
+        title: Some(ui.silent_host_title.into()),
+        text: ui.silent_host_text.into(),
+        ..duplicate_leaf_note_in(l)
+    }
+}
+
 /// The note a saved leaf comes back wearing.
 ///
 /// A leaf bound to its running terminal was not started afresh, so the
@@ -7130,8 +7141,8 @@ impl Workspace {
 
     /// The window that shows a session host's terminals: same restore, one
     /// process removed. Its panes outlive it, which is the entire point.
-    fn new_attached(ctx: AttachCtx, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        Self::build(false, false, None, Some(ctx), window, cx)
+    fn new_attached(host: hostctl::Reached, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        Self::build(false, false, None, Some(host), window, cx)
     }
 
     /// A demo window: restores the cloned layout from `TD_DEMO_STATE` but never
@@ -7157,10 +7168,14 @@ impl Workspace {
         scratch: bool,
         demo: bool,
         seed: Option<session::PaneRestore>,
-        attach: Option<AttachCtx>,
+        host: Option<hostctl::Reached>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let (attach, live) = match host {
+            Some(hostctl::Reached { link, panes }) => (Some(AttachCtx { link }), panes),
+            None => (None, vec![]),
+        };
         // A demo window restores its cloned layout from the throwaway demo state,
         // never the real session — and never writes back (scratch for saving).
         let mut saved = if demo {
@@ -7168,6 +7183,9 @@ impl Workspace {
         } else {
             load_state()
         };
+        // Said now, and again with every frame: a note a restore puts on a pane
+        // is worded before the first of them.
+        lang::set_current(saved.lang);
         // scale + theme are read even in scratch mode so a quick window still
         // looks like the rest of the session; only the *layout* is skipped.
         let outer = settled_outer(&saved);
@@ -7546,7 +7564,7 @@ impl Workspace {
             // that — the theme, the groups, the window bounds are all still
             // read from the file, because the host has never had an opinion
             // about any of them.
-            ws.build_attached(&saved, &ctx, window, cx);
+            ws.build_attached(&saved, &ctx, live, window, cx);
         } else if scratch {
             // one terminal, seeded if this is a torn-off pane
             let pane = match seed {
@@ -8114,23 +8132,10 @@ impl Workspace {
         &mut self,
         saved: &StateFile,
         ctx: &AttachCtx,
+        live: Vec<hostproto::PaneInfo>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let live = match ctx.link.list_panes() {
-            Ok(panes) => panes,
-            Err(err) => {
-                // The host answered the greeting and then would not say what it
-                // is running. Restoring from the file alone would start a
-                // second set of shells beside the ones it holds, so this window
-                // restores nothing and says why.
-                eprintln!(
-                    "terminal-delight: the session host would not list its panes ({err}); \
-                     opening without restoring, rather than starting a second copy of your work"
-                );
-                vec![]
-            }
-        };
         // Which agents were asleep. With rest switched off nothing could wake
         // them, and a far session's sleeps are not in this machine's file.
         let session = instance::key();
@@ -53305,6 +53310,9 @@ mod tests {
             "the English every older session file carries stopped being recognised"
         );
         for l in lang::Lang::ALL {
+            for n in [duplicate_leaf_note_in(l), silent_host_note_in(l)] {
+                assert!(n.text.chars().count() <= 100, "{l:?}: {}", n.text);
+            }
             let n = duplicate_leaf_note_in(l);
             let saved = SavedNote {
                 title: n.title,
@@ -56438,18 +56446,21 @@ fn main() {
     // split. An explicitly-scratch launch never hosts either way.
     let hosted = !std::env::var("TD_NO_SESSIOND")
         .is_ok_and(|v| matches!(v.trim(), "1" | "on" | "true" | "yes"));
+    // Set when this session's host is there and would not answer: the window then
+    // stands beside the session instead of bringing it back.
+    let mut beside = false;
     let (key, claim, host) = if let (Some(far), Some(socket)) = (far::current(), &far_socket) {
         // Another machine's session. The host is the far one, reached through
         // the socket ssh carries here, and nothing else will do: there is no
         // falling back to a window that owns its own terminals, because the
         // layout this window is about to read describes the far machine's
         // work, and running it here would start its agents on this one.
-        match hostctl::HostLink::attach_at(socket) {
-            Ok(link) => {
+        match hostctl::reach(hostctl::HostLink::attach_at(socket), socket, || false) {
+            Ok(host) => {
                 eprintln!(
                     "terminal-delight: attached to {}'s session '{}' over ssh",
                     far.name,
-                    link.session()
+                    host.link.session()
                 );
                 (
                     far.local_key(),
@@ -56457,10 +56468,10 @@ fn main() {
                         owned: true,
                         lock: None,
                     },
-                    Some(link),
+                    Some(host),
                 )
             }
-            Err(err) => {
+            Err(hostctl::Unreached { err, .. }) => {
                 let why = format!(
                     "{}: its session host did not take this window ({err})",
                     far.name
@@ -56510,20 +56521,36 @@ fn main() {
                     hostctl::spawn_host(&resolved.id, hostctl::SPAWN_BUDGET)
                 }
             };
-            match reached {
-                Ok(link) => {
+            let held = || host::session_is_held(&instance::config_dir(), &resolved.id);
+            match hostctl::reach(reached, &hostproto::host_socket_path(&resolved.id), held) {
+                Ok(host) => {
                     eprintln!(
                         "terminal-delight: attached to the session host for session '{}'",
-                        link.session()
+                        host.link.session()
                     );
-                    Some(link)
+                    Some(host)
                 }
-                Err(err) => {
+                // Its terminals are still running, so the session is not this
+                // window's to bring back: every agent in the file would be
+                // started a second time, in a conversation it is already in.
+                Err(hostctl::Unreached { err, running: true }) => {
+                    eprintln!(
+                        "terminal-delight: the session host for session '{0}' is running and did \
+                         not answer ({err}); opening an empty window beside it. If it never \
+                         answers, end `terminal-delight serve --session {0}` and the next window \
+                         brings the session back from its file",
+                        resolved.id
+                    );
+                    beside = true;
+                    None
+                }
+                Err(hostctl::Unreached { err, .. }) => {
                     // Say it plainly and open anyway. A terminal that opens
                     // without its host is a bad day; a terminal that refuses to
                     // open is a worse one.
                     eprintln!(
-                        "terminal-delight: could not reach a session host for session                          '{}' ({err}); opening a window that owns its own terminals",
+                        "terminal-delight: could not reach a session host for session \
+                         '{}' ({err}); opening a window that owns its own terminals",
                         resolved.id
                     );
                     None
@@ -56536,7 +56563,7 @@ fn main() {
         (
             resolved.id,
             instance::Claim {
-                owned: true,
+                owned: !beside,
                 lock: None,
             },
             link,
@@ -56578,6 +56605,14 @@ fn main() {
         cwd: Some(dir.to_string_lossy().into_owned()),
         ..Default::default()
     });
+    let seed = if beside {
+        Some(session::PaneRestore {
+            note: Some(silent_host_note_in(load_state().lang)),
+            ..open_seed.clone().unwrap_or_default()
+        })
+    } else {
+        seed
+    };
     // A demo window keeps the plain name: it is a faithful twin for screen
     // sharing, not a workspace's scratch terminal.
     let title = if let Some(t) = contract.as_ref().and_then(|c| c.title.clone()) {
@@ -56766,8 +56801,8 @@ fn main() {
                     cx.new(|cx| Workspace::new_demo(window, cx))
                 } else if scratch {
                     cx.new(|cx| Workspace::new_scratch(seed.clone(), window, cx))
-                } else if let Some(link) = host.clone() {
-                    cx.new(|cx| Workspace::new_attached(AttachCtx { link }, window, cx))
+                } else if let Some(host) = host.clone() {
+                    cx.new(|cx| Workspace::new_attached(host, window, cx))
                 } else {
                     cx.new(|cx| Workspace::new(open_seed.clone(), window, cx))
                 }

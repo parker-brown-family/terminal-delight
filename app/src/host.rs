@@ -2179,7 +2179,7 @@ fn claim_host(config: &Path, key: &str) -> Result<File, Option<u32>> {
         // two of those is the bug.
         return Err(None);
     }
-    let lock = sessions.join(format!("{key}.host.lock"));
+    let lock = host_lock_path(config, key);
     let Ok(mut file) = std::fs::OpenOptions::new()
         .write(true)
         .create(true)
@@ -2200,6 +2200,24 @@ fn claim_host(config: &Path, key: &str) -> Result<File, Option<u32>> {
     let _ = file.set_len(0);
     let _ = writeln!(file, "{}", std::process::id());
     Ok(file)
+}
+
+/// Whether a living host holds this session, whatever its socket answers.
+///
+/// Asked by trying for the lock [`claim_host`] keeps, shared and let go at
+/// once. Only a lock that is held says yes: where locks do not work no host
+/// can be running either, because a host refuses to start without one.
+pub fn session_is_held(config: &Path, key: &str) -> bool {
+    use std::os::fd::AsRawFd;
+    let Ok(file) = File::open(host_lock_path(config, key)) else {
+        return false;
+    };
+    let locked = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_SH | libc::LOCK_NB) };
+    locked != 0 && std::io::Error::last_os_error().kind() == std::io::ErrorKind::WouldBlock
+}
+
+fn host_lock_path(config: &Path, key: &str) -> std::path::PathBuf {
+    config.join("sessions").join(format!("{key}.host.lock"))
 }
 
 /// Whether something is listening on `socket` within `budget`.
@@ -4132,7 +4150,11 @@ mod owning {
             socket.exists(),
             "the second host removed a file that was not its to remove"
         );
+        // A window asks the same thing before it brings a session back alone.
+        assert!(session_is_held(&config, "silent"));
         drop(held);
+        assert!(!session_is_held(&config, "silent"));
+        assert!(!session_is_held(&config, "never-started"));
     }
 
     /// Read one line from a client, or say what arrived instead.

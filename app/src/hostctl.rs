@@ -646,6 +646,19 @@ impl HostLink {
         result
     }
 
+    /// What the host is running, for a window about to be built from it. A busy
+    /// host is asked again: what this window does without an answer is far worse
+    /// than a few seconds' wait.
+    fn first_listing(&self) -> std::io::Result<Vec<PaneInfo>> {
+        let mut tries = 1;
+        loop {
+            match self.list_panes() {
+                Err(err) if tries < LISTING_TRIES && !host_is_gone(&err) => tries += 1,
+                answer => return answer,
+            }
+        }
+    }
+
     pub fn list_panes(&self) -> std::io::Result<Vec<PaneInfo>> {
         self.exchange(Request::ListPanes, |reply| match reply {
             Reply::Panes { panes } => Ok(panes),
@@ -906,6 +919,44 @@ fn relay_pushes(conn: &mut Conn, tx: &futures::channel::mpsc::UnboundedSender<Pu
     }
 }
 
+/// How often a host is asked what it is running before a window gives up on it.
+const LISTING_TRIES: usize = 3;
+
+/// A session's host, and what it was running when this window asked.
+#[derive(Clone)]
+pub struct Reached {
+    pub link: Arc<HostLink>,
+    pub panes: Vec<PaneInfo>,
+}
+
+/// Why a window has no host.
+#[derive(Debug)]
+pub struct Unreached {
+    pub err: std::io::Error,
+    /// A host is there all the same. Every terminal in the session's file is
+    /// then still running, so a window that brought the session back from that
+    /// file would start each agent a second time in its own conversation, and
+    /// write the file the host is writing. Only with no host at all may it.
+    pub running: bool,
+}
+
+/// Finish reaching a host: `link` is what connecting to `socket` gave, and
+/// `held` whether a host holds the session whatever its socket says.
+pub fn reach(
+    link: std::io::Result<Arc<HostLink>>,
+    socket: &Path,
+    held: impl FnOnce() -> bool,
+) -> Result<Reached, Unreached> {
+    let listed = link.and_then(|link| Ok((link.first_listing()?, link)));
+    match listed {
+        Ok((panes, link)) => Ok(Reached { link, panes }),
+        Err(err) => Err(Unreached {
+            err,
+            running: !probe_at(socket, PROBE_BUDGET).is_absent() || held(),
+        }),
+    }
+}
+
 /// Start a session host for `key`, and wait for it to be ready to talk.
 ///
 /// Two windows launching at the same moment both find no host and both try to
@@ -962,21 +1013,34 @@ pub fn spawn_host(key: &str, budget: Duration) -> std::io::Result<Arc<HostLink>>
             Ok(())
         });
     }
-    let mut child = cmd.spawn()?;
+    await_host(cmd.spawn()?, &host_socket_path(key), key, budget)
+}
 
+/// Wait for the host `child` was started to be, or found already there.
+fn await_host(
+    mut child: std::process::Child,
+    socket: &Path,
+    key: &str,
+    budget: Duration,
+) -> std::io::Result<Arc<HostLink>> {
     let deadline = Instant::now() + budget;
     while Instant::now() < deadline {
-        if probe_host(key).is_live() {
-            return HostLink::attach(key);
+        if probe_at(socket, PROBE_BUDGET).is_live() {
+            return HostLink::attach_at(socket);
         }
         if let Ok(Some(status)) = child.try_wait() {
             // A host that exits is not necessarily a host that failed. `serve`
             // refuses to start a second host for a session somebody else is
             // already serving, and says so by exiting 0 — which is an answer
             // ("one exists, go and connect to it"), not an error. So the socket
-            // is asked before the exit code is believed.
-            if probe_host(key).is_live() {
-                return HostLink::attach(key);
+            // is asked before the exit code is believed, and after a 0 it is
+            // asked for as long as there is time: that host is there, and slow.
+            if probe_at(socket, PROBE_BUDGET).is_live() {
+                return HostLink::attach_at(socket);
+            }
+            if status.success() {
+                std::thread::sleep(Duration::from_millis(25));
+                continue;
             }
             return Err(std::io::Error::other(format!(
                 "the session host exited before it was ready ({status}) — see {}",
@@ -1061,6 +1125,108 @@ mod talking {
         assert_eq!(verdict, HostProbe::Unresponsive, "{verdict:?}");
         drop(held.join());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A host that greets every caller and answers each listing with the next of
+    /// `listings`, the last one again and again. It says nothing to the first
+    /// `deaf` callers.
+    fn stand_in_host(
+        path: &Path,
+        deaf: usize,
+        listings: Vec<&'static str>,
+    ) -> std::sync::Arc<std::sync::atomic::AtomicUsize> {
+        let listener = std::os::unix::net::UnixListener::bind(path).expect("bind");
+        let asked = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let count = asked.clone();
+        std::thread::spawn(move || {
+            let mut silent = Vec::new();
+            for (nth, stream) in listener.incoming().flatten().enumerate() {
+                if nth < deaf {
+                    silent.push(stream);
+                    continue;
+                }
+                let (listings, count) = (listings.clone(), count.clone());
+                std::thread::spawn(move || {
+                    let mut writer = stream.try_clone().expect("clone");
+                    for line in BufReader::new(stream).lines().map_while(Result::ok) {
+                        let said = if line.contains("hello") {
+                            format!(
+                                r#"{{"reply":"hello","proto":{PROTO_VERSION},"session":"s","panes":1,"attended":false,"host":7}}"#
+                            )
+                        } else {
+                            let at = count.fetch_add(1, Ordering::SeqCst);
+                            listings[at.min(listings.len() - 1)].to_string()
+                        };
+                        if writer.write_all(format!("{said}\n").as_bytes()).is_err() {
+                            break;
+                        }
+                    }
+                });
+            }
+        });
+        asked
+    }
+
+    const BUSY: &str = r#"{"reply":"error","msg":"busy"}"#;
+    const NONE_RUNNING: &str = r#"{"reply":"panes","panes":[]}"#;
+
+    /// A window that has no answer from a host has to know whether one is
+    /// there. With one there, bringing the session back from its file would
+    /// start every agent in it a second time.
+    #[test]
+    fn a_host_that_does_not_answer_is_told_apart_from_no_host() {
+        let dir = crate::testsync::Scratch::new("hostctl-reach");
+        let late = || Err(std::io::ErrorKind::TimedOut.into());
+        let nobody = dir.join("session-nobody.sock");
+        let running = |r: Result<Reached, Unreached>| r.err().map(|u| u.running);
+        assert_eq!(running(reach(late(), &nobody, || false)), Some(false));
+        assert_eq!(
+            running(reach(late(), &nobody, || true)),
+            Some(true),
+            "a host whose socket is gone still holds its session"
+        );
+
+        let deaf = dir.join("session-deaf.sock");
+        stand_in_host(&deaf, usize::MAX, vec![]);
+        assert_eq!(running(reach(late(), &deaf, || false)), Some(true));
+
+        // It greets, and never says what it is running.
+        let shy = dir.join("session-shy.sock");
+        let asked = stand_in_host(&shy, 0, vec![BUSY]);
+        assert_eq!(
+            running(reach(HostLink::attach_at(&shy), &shy, || false)),
+            Some(true)
+        );
+        assert_eq!(asked.load(Ordering::SeqCst), LISTING_TRIES);
+
+        let busy = dir.join("session-busy.sock");
+        stand_in_host(&busy, 0, vec![BUSY, NONE_RUNNING]);
+        let reached = reach(HostLink::attach_at(&busy), &busy, || false);
+        assert!(reached.is_ok_and(|r| r.panes.is_empty()), "asked again");
+    }
+
+    /// `serve` ends with 0 when the session already has a host. That host may be
+    /// too busy to greet at once, and it is waited for: given up on, it was
+    /// taken for no host at all.
+    #[test]
+    fn a_busy_host_that_is_already_there_is_waited_for() {
+        let dir = crate::testsync::Scratch::new("hostctl-await");
+        let path = dir.join("session-late.sock");
+        stand_in_host(&path, 4, vec![NONE_RUNNING]);
+        let ended = |code: &str| {
+            std::process::Command::new("/bin/sh")
+                .args(["-c", code])
+                .spawn()
+                .expect("a shell")
+        };
+        let link = await_host(ended("exit 0"), &path, "late", Duration::from_secs(20));
+        assert!(link.is_ok(), "{:?}", link.err());
+
+        // One that failed is still said at once.
+        let nobody = dir.join("session-nobody.sock");
+        let began = Instant::now();
+        assert!(await_host(ended("exit 1"), &nobody, "x", Duration::from_secs(20)).is_err());
+        assert!(began.elapsed() < Duration::from_secs(10));
     }
 
     #[test]

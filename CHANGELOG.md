@@ -119,6 +119,11 @@ reaches 1.0. Until then, `0.x` minor bumps may include breaking changes.
 
 ### Windows and hosts
 
+- **A session whose host is slow to answer is not started a second time.** A window
+  that got no answer within a quarter of a second or so took the session for one with
+  nothing running, and typed every agent's resume line again beside the agents that
+  were still there. It now waits up to ten seconds, and if there is still no answer it
+  opens an empty window with a note on it and leaves the session alone.
 - **A host that is slow to save its session is waited for** when it is asked to stop
   after an update or an uninstall. The command used to say "Resource temporarily
   unavailable" and fail, though the host did stop.
