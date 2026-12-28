@@ -482,11 +482,9 @@ impl NewWindow {
 
     pub fn save(&self) -> std::io::Result<()> {
         let path = Self::path();
-        if let Some(dir) = path.parent() {
-            fs::create_dir_all(dir)?;
-        }
         let body = toml::to_string(self).map_err(std::io::Error::other)?;
-        fs::write(path, format!("# terminal-delight — what a new window starts as.\n# Written by UI CONFIG's \"use this window\"; delete it to start new windows Clean.\n{body}"))
+        let body = format!("# terminal-delight — what a new window starts as.\n# Written by UI CONFIG's \"use this window\"; delete it to start new windows Clean.\n{body}");
+        crate::session::write_atomic(&path, &body)
     }
 
     /// Back to Clean: the file goes.

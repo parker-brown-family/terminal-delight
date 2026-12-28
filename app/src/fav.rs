@@ -305,7 +305,7 @@ fn write(path: &Path, items: &[Fav]) {
         favourites: items.iter().map(|f| f.wire()).collect(),
     };
     if let Ok(body) = toml::to_string(&file) {
-        let _ = crate::session::write_atomic(path, &body);
+        let _ = crate::session::write_settings::<File>(path, &body);
     }
 }
 
@@ -333,6 +333,13 @@ pub fn init(cx: &mut App) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_star_keeps_a_shelf_with_a_slip_in_it() {
+        crate::testsync::keeps_a_slip("favourites = [\"palette:nord\"", |path| {
+            write(path, &[Fav::Palette("retro-82".into())])
+        });
+    }
 
     #[test]
     fn the_wire_form_round_trips_both_vocabularies() {

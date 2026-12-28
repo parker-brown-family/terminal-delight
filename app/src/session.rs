@@ -145,6 +145,20 @@ pub fn write_atomic(path: &Path, body: &str) -> io::Result<()> {
     written
 }
 
+/// Replace a settings file that a person may also edit by hand. If what is
+/// there cannot be read as `T`, it is their edit with a slip in it, and `body`
+/// holds none of it: theirs is kept beside it as `<name>.unreadable` first.
+pub fn write_settings<T: serde::de::DeserializeOwned>(path: &Path, body: &str) -> io::Result<()> {
+    if let Ok(theirs) = std::fs::read_to_string(path) {
+        if toml::from_str::<T>(&theirs).is_err() {
+            let mut kept = path.as_os_str().to_owned();
+            kept.push(".unreadable");
+            write_atomic(Path::new(&kept), &theirs)?;
+        }
+    }
+    write_atomic(path, body)
+}
+
 /// Where to stage a write to `path`: beside it, so the rename stays on one
 /// filesystem, under a name no other writer uses, in this process or another.
 ///
