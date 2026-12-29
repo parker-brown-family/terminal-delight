@@ -111,6 +111,7 @@ gpu() { nvidia-smi --query-compute-apps=pid,used_memory --format=csv,noheader,no
   | awk -F', ' -v p="$WIN" '$1==p {print $2}' | head -1; }
 rss() { awk '/VmRSS/ {print int($2/1024)}' "/proc/$WIN/status"; }
 count() { grep -c "\[doc\] $1 " "$LOG" 2>/dev/null || true; }
+handed_over() { cat "$OUT/opened.log" 2>/dev/null | grep -c -- "$BRIEF"; }
 wait_for() { # wait_for <drew|released> <n> [tenths]
   for _ in $(seq 1 "${3:-150}"); do [ "$(count "$1")" -ge "$2" ] && return 0; sleep 0.1; done
   return 1
@@ -255,12 +256,12 @@ case "$r" in
   *) echo "FAIL 3: doc here said: $r"; fail=1 ;;
 esac
 [ "$(ctl doc close)" = "err no pane has a floating document open" ] || { echo "FAIL 3: a square was opened anyway"; fail=1; }
-handed=$(grep -c -- "$BRIEF" "$OUT/opened.log" 2>/dev/null || echo 0)
+handed=$(handed_over)
 r=$(ctl doc beside "$BRIEF")
 sleep 1
 case "$r" in
   "desktop No Chromium at /nonexistent/chromium"*)
-    if [ "$(grep -c -- "$BRIEF" "$OUT/opened.log")" -gt "$handed" ]; then
+    if [ "$(handed_over)" -gt "$handed" ]; then
       echo "PASS 3: the split was refused the same way, before any pane was made"
     else
       echo "FAIL 3: doc beside said the right thing but nothing went to the desktop"; fail=1
@@ -272,7 +273,7 @@ esac
 echo "== 4. broken: a Chromium that will not start"
 mkdir -p "$OUT/config-broken/terminal-delight"
 printf '[html]\nchromium = "/bin/false"\n' > "$OUT/config-broken/terminal-delight/documents.toml"
-before=$(grep -c -- "$BRIEF" "$OUT/opened.log" 2>/dev/null || echo 0)
+before=$(handed_over)
 launch broken "XDG_CONFIG_HOME=$OUT/config-broken"
 r=$(ctl doc here "$BRIEF")
 said=""
@@ -282,7 +283,7 @@ for _ in $(seq 1 150); do
   sleep 0.1
 done
 sleep 0.5
-after=$(grep -c -- "$BRIEF" "$OUT/opened.log" 2>/dev/null || echo 0)
+after=$(handed_over)
 if [ "${r%% *}" = "ok" ] && [ -n "$said" ] && [ "$after" -gt "$before" ]; then
   echo "PASS 4: the square opened, said \"${said#*: }\", and handed the brief to the desktop"
 else

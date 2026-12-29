@@ -158,12 +158,11 @@ if launch mark "org.omarchy.local-ai" --app-id=org.omarchy.local-ai --title="Loc
   if [ -n "$SHOT" ]; then
     mkdir -p "$SHOT"
     sid=$(hyprctl clients -j | jq -r --argjson p "$WIN" '.[] | select(.pid==$p) | .stableId' | head -1)
-    if timeout 4 grim -T "$sid" "$SHOT/local-model-chip.png" 2>/dev/null; then
+    if timeout -k 1 4 grim -T "$sid" "$SHOT/local-model-chip.png" 2>/dev/null; then
       shot=" and photographed it ($SHOT/local-model-chip.png)"
     else
       asleep=$(hyprctl monitors -j | jq -r '[.[] | select(.dpmsStatus == false)] | length')
       shot=" (no photograph: grim -T did not answer in 4 s; $asleep output(s) asleep)"
-      pkill -x grim 2>/dev/null
     fi
   fi
   for _ in $(seq 1 60); do [ -e "$OUT/work/agent-ended" ] && break; sleep 0.25; done
