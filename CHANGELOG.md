@@ -11,6 +11,10 @@ reaches 1.0. Until then, `0.x` minor bumps may include breaking changes.
 
 - **Arrow keys work in `less`, `man` and other full-screen programs.** They ask for
   the arrows in a second form, which Terminal Delight never sent, so Down beeped.
+- **Clicks reach `vim`, `htop`, `tmux` and other programs that ask for the mouse.** Hold
+  Shift to select text in them. An agent's pane keeps its clicks for selecting. In
+  `tmux` the wheel scrolls the part under the pointer, and no longer the part that was
+  clicked last.
 - **Shift+Tab reaches the program**, so it switches Claude Code's mode. It used to
   arrive as Tab. Ctrl with Space, `\`, `]`, `/` and the other marks is sent too, and
   Ctrl+Delete deletes a word where the shell binds it.
@@ -109,6 +113,9 @@ reaches 1.0. Until then, `0.x` minor bumps may include breaking changes.
 
 ### Files and history
 
+- **The copies of a brief take a tenth of the space on btrfs and XFS.** Every save keeps
+  the page as it was, and eight copies of one page were eight times its size. What they
+  have in common is now on disk once. Copies made before this version stay as they are.
 - **Cleaning up worktrees keeps commits that are on no branch.** Git removes such a
   worktree without a word, and its commits with it. Settings now lists the
   worktree as kept and says why.
@@ -173,6 +180,10 @@ reaches 1.0. Until then, `0.x` minor bumps may include breaking changes.
 
 ### Windows and hosts
 
+- **An agent you quit stays gone when the session host restarts**, once it has been
+  gone for ten minutes. And "start again" in the graveyard starts it, where it used to
+  show the shell it had left if that pane was still open. Both begin with a host
+  started by this version.
 - **A session whose host is slow to answer is not started a second time.** A window
   that got no answer within a quarter of a second or so took the session for one with
   nothing running, and typed every agent's resume line again beside the agents that

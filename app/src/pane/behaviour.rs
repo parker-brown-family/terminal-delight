@@ -251,6 +251,110 @@ fn keys_reach_a_program_in_the_form_it_asked_for(cx: &mut TestAppContext) {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
+/// What a program that asked for the mouse reads (#1676): a click where the
+/// pointer is, its drag cell by cell, its release. Shift keeps the gesture for
+/// selecting, and an agent's pane and the pane's header keep every click.
+#[gpui::test]
+fn a_program_that_asked_for_the_mouse_is_told_of_clicks(cx: &mut TestAppContext) {
+    use std::io::{Read, Write};
+    let mut attached = Pane::attached(cx);
+    let wait = Some(std::time::Duration::from_secs(2));
+    attached.host.set_read_timeout(wait).unwrap();
+    // The startup input guard is 150 ms of wall time.
+    std::thread::sleep(std::time::Duration::from_millis(160));
+    attached
+        .pane
+        .running_as(super::PaneMode::Other("htop".into()));
+    let screen = b"\x1b[2J\x1b[H\r\n  start     finish\x1b[?1002h\x1b[?1006h";
+    attached.host.write_all(screen).unwrap();
+    attached.pane.wait_for("finish");
+    attached.pane.redraw();
+    let start = attached.pane.point_at("start");
+    let finish = attached.pane.point_at("finish");
+    // The middles of the two words are at columns 5 and 16. Their row is read,
+    // because the grid is fitted to the window at a moment of its own.
+    let rows = attached.pane.rows();
+    let row = 1 + rows.iter().position(|r| r.contains("finish")).unwrap();
+
+    // Everything the program was sent, up to a letter typed behind it.
+    fn sent(attached: &mut super::harness::Attached) -> String {
+        attached.pane.keystroke(gpui::Keystroke {
+            modifiers: Default::default(),
+            key: "z".into(),
+            key_char: Some("z".into()),
+        });
+        let mut got = Vec::new();
+        while got.last() != Some(&b'z') {
+            let mut one = [0];
+            attached.host.read_exact(&mut one).unwrap();
+            got.push(one[0]);
+        }
+        got.pop();
+        String::from_utf8(got).unwrap()
+    }
+    let plain = gpui::Modifiers::default();
+    let selected = |a: &mut super::harness::Attached| {
+        a.pane.read(|v| v.session.term.lock().selection_to_string())
+    };
+
+    attached.pane.click(start, plain);
+    assert_eq!(
+        sent(&mut attached),
+        format!("\x1b[<0;5;{row}M\x1b[<0;5;{row}m")
+    );
+    let held = gpui::Modifiers {
+        control: true,
+        ..plain
+    };
+    attached.pane.click(start, held);
+    assert_eq!(
+        sent(&mut attached),
+        format!("\x1b[<16;5;{row}M\x1b[<16;5;{row}m")
+    );
+
+    // A drag: one report for a cell, however often the pointer moves in it.
+    attached.pane.press(start);
+    attached.pane.drag_to(finish);
+    attached.pane.drag_to(finish);
+    attached.pane.release(finish);
+    assert_eq!(
+        sent(&mut attached),
+        format!("\x1b[<0;5;{row}M\x1b[<32;16;{row}M\x1b[<0;16;{row}m")
+    );
+    assert_eq!(selected(&mut attached), None, "nothing was selected here");
+    // With no button down a move is not one it asked for.
+    attached.pane.hover(start);
+    assert_eq!(sent(&mut attached), "");
+
+    // The wheel is reported where the pointer is, not where it last clicked.
+    attached.pane.wheel(finish, 1.0, plain);
+    assert!(sent(&mut attached).starts_with(&format!("\x1b[<64;16;{row}M")));
+
+    // Shift: this window's own selection, and the program hears nothing.
+    let shift = gpui::Modifiers {
+        shift: true,
+        ..plain
+    };
+    let cx = &mut *attached.pane.cx;
+    cx.simulate_mouse_down(start, gpui::MouseButton::Left, shift);
+    cx.simulate_mouse_move(finish, gpui::MouseButton::Left, shift);
+    cx.simulate_mouse_up(finish, gpui::MouseButton::Left, shift);
+    assert!(selected(&mut attached).is_some_and(|s| s.contains("fin")));
+    assert_eq!(sent(&mut attached), "");
+
+    // The header is not something the program drew.
+    let header = gpui::point(start.x, gpui::px(4.));
+    attached.pane.click(header, plain);
+    assert_eq!(sent(&mut attached), "");
+
+    // An agent asks for the mouse too, and its pane is for selecting.
+    attached.pane.running_as(super::PaneMode::Claude);
+    attached.pane.press(start);
+    attached.pane.drag_to(finish);
+    attached.pane.release(finish);
+    assert!(selected(&mut attached).is_some_and(|s| s.contains("fin")));
+}
+
 #[gpui::test]
 fn human_prompt_navigation_walks_claude_and_codex_turns(cx: &mut TestAppContext) {
     for (mode, caret) in [

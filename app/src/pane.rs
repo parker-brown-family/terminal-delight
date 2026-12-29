@@ -28,6 +28,7 @@ mod handed;
 /// Visibility-aware housekeeping deadlines and wakeups.
 mod housekeeping;
 mod input_edit;
+mod mouse;
 /// Bounded reuse of the viewport's styled text.
 mod styling;
 use crate::term;
@@ -3296,6 +3297,8 @@ pub struct TerminalView {
     scale: f32,
     scroll_accum: f32,
     selecting: bool,
+    /// What a program that asked for the mouse has been told of it.
+    program_mouse: mouse::ProgramMouse,
     /// Drag-select auto-scroll: signed lines/tick (>0 = up into history), 0 idle.
     autoscroll: f32,
     /// True while the auto-scroll ticker loop is spinning (kept to exactly one).
@@ -6137,6 +6140,7 @@ impl TerminalView {
             scale: 1.0,
             scroll_accum: 0.,
             selecting: false,
+            program_mouse: Default::default(),
             autoscroll: 0.,
             autoscroll_running: false,
             last_mouse: point(px(0.), px(0.)),
@@ -9639,22 +9643,16 @@ impl TerminalView {
         // 3) Otherwise (a normal-screen shell) → scroll OUR scrollback as before;
         //    inverted anchor-top panes flip "older is down".
         if mode.intersects(TermMode::MOUSE_MODE) {
-            let (vrow, vcol, _) = self.viewport_cell(self.last_mouse);
-            let grow = self.paint_row_to_grid_row(vrow);
-            let button: u8 = if up { 64 } else { 65 };
-            let sgr = mode.contains(TermMode::SGR_MOUSE);
-            let mut out = Vec::new();
-            for _ in 0..count {
-                if sgr {
-                    out.extend_from_slice(
-                        format!("\u{1b}[<{};{};{}M", button, vcol + 1, grow + 1).as_bytes(),
-                    );
-                } else {
-                    let enc = |v: usize| (32 + (v + 1).min(223)) as u8;
-                    out.extend_from_slice(&[0x1b, b'[', b'M', 32 + button, enc(vcol), enc(grow)]);
-                }
-            }
-            self.session.notifier.notify(out);
+            let button = if up { 64 } else { 65 };
+            // Where the pointer is: the program scrolls the part under it. The
+            // FOCUS modal scrolls a pane its pointer is not over.
+            let at = if self.on_the_grid(ev.position) {
+                ev.position
+            } else {
+                self.last_mouse
+            };
+            let step = mouse::report(mode, button, self.program_cell(at), true);
+            self.session.notifier.notify(step.repeat(count));
         } else if mode.contains(TermMode::ALT_SCREEN) && mode.contains(TermMode::ALTERNATE_SCROLL) {
             let app_cursor = mode.contains(TermMode::APP_CURSOR);
             let seq: &[u8] = match (up, app_cursor) {
@@ -10913,6 +10911,10 @@ impl TerminalView {
                 return;
             }
         }
+        if self.program_mouse_down(ev) {
+            cx.notify();
+            return;
+        }
         let offset = self.session.term.lock().display_offset();
         let (point, side) = self.cell_at(ev.position, offset);
         let ty = match ev.click_count {
@@ -10995,6 +10997,9 @@ impl TerminalView {
         {
             return;
         }
+        if self.program_mouse_move(ev) {
+            return;
+        }
         if !self.selecting || ev.pressed_button != Some(MouseButton::Left) {
             return;
         }
@@ -11024,6 +11029,9 @@ impl TerminalView {
         // settles as a selection. Returns false on the terminal face and on
         // any press it did not take, so the grid's own release still runs.
         if self.bench_release_at(_ev.position, _w, cx) {
+            return;
+        }
+        if self.program_mouse_up(_ev.position, _ev.modifiers) {
             return;
         }
         self.selecting = false;

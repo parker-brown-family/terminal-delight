@@ -123,6 +123,7 @@ fn capture(store: &Path, href: &str) -> Observation {
                     let _ = fs::remove_file(&target);
                     return Err(err);
                 }
+                crate::sharedblocks::share(&path, &bytes, &target, &bytes);
             }
             Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {
                 if digest(&read_regular(&target, CAPTURE_LIMIT)?) != revision {

@@ -32,6 +32,10 @@ keys and the workbench each have rules that no compiler checks.
   tool's installer (Reel's) re-appends its bindings at the end of `bindings.lua` on
   every update; TD's overrides live in `~/.config/hypr/td-keys-keep.lua`, required
   after the bindings.
+- **A click belongs to a program that asked for the mouse, except in an agent's pane.**
+  Claude Code and Codex ask for it at times, and what a person does there is select what
+  the agent wrote. Shift held keeps a click for the window everywhere
+  (`app/src/pane/mouse.rs`, #1676).
 - **A new keyboard surface must join `overlay_owns_keyboard`.** A surface that takes the
   keyboard by focusing the workspace (the composer, the relate dialog, the right-bar
   flyout) must be counted in `Workspace::overlay_owns_keyboard` in `app/src/main.rs`, or
@@ -218,6 +222,13 @@ keys and the workbench each have rules that no compiler checks.
   `/proc/net/unix` (a busy socket has many rows), and the host is the ancestor of your pane
   shell holding that inode (`app/src/ctl.rs`). Before adding a required field, ask what
   has to be restarted for it to start working.
+- **The host cannot tell a quit from a shutdown at once.** Both read as a shell with no
+  agent, and clearing the resume line on that reading would lose every agent's place at
+  each reboot. The host keeps the line, notes when the agent left (`AgentHere` in
+  `app/src/host.rs`), and after ten minutes writes `agent_quit = true` beside it in the
+  session file. An agent put to sleep has left too: ask `Host::asleep` first (#1675). A
+  new host writes that file within milliseconds of starting, before the window reads it, so
+  it takes a mark off only where it has itself seen an agent (`mark_quit`).
 - **A scratch or hostless window has no pane id.** `TD_SCRATCH=1` and `TD_NO_SESSIOND=1`
   both report `pane_id: null`, so nothing keyed on the pane's surfaces directory works
   there (the comments board cannot save; `TD_WORKBENCH_DEMO` seeds nothing). Exercise the

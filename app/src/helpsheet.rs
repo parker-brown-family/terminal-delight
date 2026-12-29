@@ -153,6 +153,7 @@ pub fn shortcuts(s: &Strings) -> Vec<Section> {
                 row("Ctrl+F", s.find),
                 row("Ctrl+Shift+F", s.find_all),
                 row(s.k_dbl_click, s.select_wl),
+                row(s.k_shift_drag, s.select_past_mouse),
                 row("Shift+Enter", s.newline),
             ],
         ),
