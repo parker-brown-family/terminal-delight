@@ -66,7 +66,7 @@
     <tr><td><code>conversations/&lt;root&gt;.ws</code></td><td>The bench's record, kept by conversation so it outlives windows. One JSON object per line.</td><td>as turns and surfaces arrive</td></tr>
     <tr><td><code>handovers/&lt;root&gt;/handed-over.md</code>, <code>opened.jsonl</code></td><td>The list of what an agent handed over, and which rows you opened.</td><td>when the list changes or a row is opened</td></tr>
     <tr><td><code>notes/&lt;name&gt;-&lt;hash&gt;.json</code>, <code>notes/pictures/</code></td><td>Notes on Markdown documents, and pictures pasted onto a document. See <a href="/comments">Comments</a>.</td><td>each note</td></tr>
-    <tr><td><code>brief-backups/&lt;hash&gt;/</code></td><td>Copies of a <a href="/briefs">decision brief</a> taken before notes are saved into it. The newest eight are kept.</td><td>each save of notes</td></tr>
+    <tr><td><code>brief-backups/&lt;hash&gt;/</code></td><td>Copies of a <a href="/briefs">decision brief</a> taken before notes are saved into it. The newest eight are kept, sharing their common blocks on btrfs and XFS.</td><td>each save of notes</td></tr>
     <tr><td><code>agents/usage/&lt;id&gt;.json</code></td><td>One usage record per subscription. See <a href="/usage">Usage and vitals</a>.</td><td>when the usage card opens, and every five minutes</td></tr>
     <tr><td><code>coordination-attention/</code></td><td>What you acknowledged or are expecting in the <a href="/git-signal">Git signal</a>.</td><td>on click</td></tr>
     <tr><td><code>default-terminal.journal</code></td><td>What <code>default-terminal on</code> replaced, so <code>off</code> can put it back.</td><td><code>terminal-delight default-terminal on</code>; deleted by <code>off</code></td></tr>

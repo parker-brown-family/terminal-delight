@@ -31,7 +31,8 @@
 //! can see, not as notes. A file with no island at all is read-only, which is
 //! not the same as a file with no notes, and the type says so.
 //!
-//! No `crate::` paths, so the engine tests can compile this file on its own.
+//! No `crate::` paths but the language pack and `sharedblocks`, so the engine
+//! tests can compile this file without the rest of the app.
 
 use std::ops::Range;
 
@@ -1975,6 +1976,11 @@ pub fn commit_with(
         let _ = std::fs::remove_file(&tmp);
         return Err(io(e.to_string(), Some(&backup)));
     }
+    // The brief as it was, its copy and the brief as it will be differ by a
+    // note: hold the rest once. The copy joins the brief first, so it also
+    // joins the copies before it.
+    crate::sharedblocks::share(path, read, &backup, read);
+    crate::sharedblocks::share(&backup, read, &tmp, &plan.out);
     before_rename();
     match std::fs::read(path) {
         Ok(again) if again == read => {}

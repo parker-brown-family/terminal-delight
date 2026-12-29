@@ -130,6 +130,7 @@ mod session;
 mod settings;
 mod settings_preview;
 mod settings_view;
+mod sharedblocks;
 mod skills;
 mod skin;
 mod textedit;

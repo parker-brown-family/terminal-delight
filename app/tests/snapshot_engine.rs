@@ -23,17 +23,19 @@
 //! The engine's source is compiled into this test directly (the binary crate
 //! has no library to link), which is why nothing under `docview/` other than
 //! the view itself may name `crate::` — except `crate::lang`, the language
-//! pack, which is compiled in beside it.
+//! pack, and `crate::sharedblocks`, which are compiled in beside it.
 
 #![allow(dead_code)]
 
 // The language pack, which the engine's and the notes' words are looked up
-// in: `crate::lang` is the one `crate::` path these files may name.
+// in, and the block sharing a save does: the two `crate::` paths these files
+// may name.
 #[path = "../src"]
 mod pack {
     pub mod lang;
+    pub mod sharedblocks;
 }
-use pack::lang;
+use pack::{lang, sharedblocks};
 
 #[path = "../src/docview"]
 mod docview {

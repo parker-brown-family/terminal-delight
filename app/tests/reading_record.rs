@@ -3,8 +3,9 @@
 #[path = "../src"]
 mod pack {
     pub mod lang;
+    pub mod sharedblocks;
 }
-use pack::lang;
+use pack::{lang, sharedblocks};
 #[path = "../src/docview"]
 mod docview {
     pub mod engine;

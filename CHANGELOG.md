@@ -113,6 +113,9 @@ reaches 1.0. Until then, `0.x` minor bumps may include breaking changes.
 
 ### Files and history
 
+- **The copies of a brief take a tenth of the space on btrfs and XFS.** Every save keeps
+  the page as it was, and eight copies of one page were eight times its size. What they
+  have in common is now on disk once. Copies made before this version stay as they are.
 - **Cleaning up worktrees keeps commits that are on no branch.** Git removes such a
   worktree without a word, and its commits with it. Settings now lists the
   worktree as kept and says why.
