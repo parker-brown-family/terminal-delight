@@ -3284,6 +3284,142 @@ fn sticky_draft(pane: &mut Pane) -> Option<String> {
     })
 }
 
+/// On an agent's bench the paste and cut chords are the draft's, all of them:
+/// Omarchy's Super+V arrives as shift+insert. The pane used to take the last
+/// two and ctrl+x first, and typed the clipboard and `^X` into the agent behind
+/// the bench, past the draft and without a send (#1247).
+#[gpui::test]
+fn on_the_bench_a_paste_and_a_cut_are_the_drafts_and_the_agent_hears_nothing(
+    cx: &mut TestAppContext,
+) {
+    // `cat -v` shows a `^X` as those two characters.
+    let mut pane = Pane::running(cx, "stty -echo -icanon -iexten; echo ready; exec cat -v");
+    pane.wait_for("ready");
+    pane.view.update(pane.cx, |v, cx| {
+        v.mode = super::PaneMode::Claude;
+        v.set_face(Face::Workbench, cx);
+    });
+    pane.redraw();
+    let draft =
+        |pane: &mut Pane| pane.read(|v| v.wb_compose.as_ref().map(|l| l.text().to_string()));
+    let clipboard = |pane: &mut Pane| {
+        pane.cx
+            .update(|_, cx| cx.read_from_clipboard().and_then(|i| i.text()))
+    };
+
+    // The first paste opens the draft, by any of the three.
+    for chord in ["shift-insert", "ctrl-shift-v", "ctrl-v"] {
+        pane.view.update(pane.cx, |v, _| v.wb_compose = None);
+        paste_each(&mut pane, &[(chord, "pasted")]);
+        assert_eq!(draft(&mut pane).as_deref(), Some("pasted"), "{chord}");
+    }
+    paste_each(
+        &mut pane,
+        &[("shift-insert", " two\nthree"), ("ctrl-shift-v", " four")],
+    );
+    assert_eq!(draft(&mut pane).as_deref(), Some("pasted two\nthree four"));
+
+    // Copy and cut take the draft's selection, and the cut takes it out.
+    pane.keys("ctrl-shift-left ctrl-insert");
+    assert_eq!(clipboard(&mut pane).as_deref(), Some("four"));
+    pane.keys("ctrl-x");
+    assert_eq!(draft(&mut pane).as_deref(), Some("pasted two\nthree "));
+
+    // A private note in front of the draft takes them instead.
+    pane.keys("alt-m");
+    paste_each(&mut pane, &[("shift-insert", "private")]);
+    pane.keys("ctrl-x");
+    assert_eq!(clipboard(&mut pane).as_deref(), Some("private"));
+    assert_eq!(
+        pane.read(|v| v.wb_note.as_ref().map(|l| l.text().to_string()))
+            .as_deref(),
+        Some("")
+    );
+    pane.keys("escape");
+    assert_eq!(draft(&mut pane).as_deref(), Some("pasted two\nthree "));
+
+    // A shell's bench has no draft, and types nothing where nobody can see it.
+    pane.view.update(pane.cx, |v, _| {
+        v.wb_compose = None;
+        v.mode = super::PaneMode::Shell;
+    });
+    pane.redraw();
+    paste_each(&mut pane, &[("shift-insert", "pasted-behind")]);
+    assert_eq!(draft(&mut pane), None);
+
+    // Back on the terminal the same chord is the terminal's, and what it shows
+    // is all that ever reached the program.
+    pane.view
+        .update(pane.cx, |v, cx| v.set_face(Face::Terminal, cx));
+    pane.redraw();
+    paste_each(&mut pane, &[("shift-insert", "at-the-prompt")]);
+    pane.wait_for("at-the-prompt");
+    let seen = pane.rows().join("\n");
+    for never in ["pasted", "two", "four", "private", "^X", "^V"] {
+        assert!(
+            !seen.contains(never),
+            "{never} reached the program:\n{seen}"
+        );
+    }
+}
+
+/// The bench has one selection. Dragging over a card drops the draft's, and
+/// selecting in the draft wins over what was dragged before it, so a copy is
+/// always the thing highlighted last.
+#[gpui::test]
+fn a_copy_on_the_bench_takes_whichever_was_selected_last(cx: &mut TestAppContext) {
+    let mut pane = Pane::running(cx, "echo ready; exec cat");
+    pane.wait_for("ready");
+    let doc = serde_json::json!({ "td": "0.4", "kind": "response", "id": "reply",
+        "title": "Reply", "model": { "layman": "Words on the card" } });
+    pane.view.update(pane.cx, |v, cx| {
+        v.mode = super::PaneMode::Claude;
+        let id = v.bench.apply(crate::surface::parse(&doc, 1).unwrap());
+        v.bench.select(&id.unwrap());
+        v.set_face(Face::Workbench, cx);
+    });
+    pane.redraw();
+    pane.keys("d r a f t space w o r d");
+    pane.redraw();
+
+    // Where the card's sentence starts and ends on the glass, which is bent:
+    // the point that lands on a flat one is walked to.
+    let ends = |pane: &mut Pane| {
+        pane.read(|v| {
+            let atoms = v.wb_atoms.borrow();
+            let is_it = |a: &crate::workbench::Atom| a.text == "Words on the card";
+            let i = atoms.0.iter().position(is_it).expect("the card's sentence");
+            let (layout, len) = (&atoms.1[i], atoms.0[i].text.len());
+            let half = layout.line_height() / 2.;
+            [0, len].map(|byte| {
+                let on = layout.position_for_index(byte).expect("laid out");
+                let flat = point(on.x, on.y + half);
+                let mut at = flat;
+                for _ in 0..12 {
+                    let (_, lands) = v.bench_flat(at).expect("on the bench");
+                    at = point(at.x + flat.x - lands.x, at.y + flat.y - lands.y);
+                }
+                at
+            })
+        })
+    };
+    let drag_over_the_card = |pane: &mut Pane| {
+        let [from, to] = ends(pane);
+        pane.press(from);
+        pane.drag_to(to);
+        pane.release(to);
+        pane.redraw();
+    };
+
+    pane.keys("ctrl-shift-left ctrl-insert");
+    assert_eq!(pane.clipboard().as_deref(), Some("word"));
+    drag_over_the_card(&mut pane);
+    pane.keys("ctrl-insert");
+    assert_eq!(pane.clipboard().as_deref(), Some("Words on the card"));
+    pane.keys("ctrl-shift-left ctrl-shift-c");
+    assert_eq!(pane.clipboard().as_deref(), Some("draft "));
+}
+
 /// A paste while a sticky note is being written lands on the paper, by each
 /// of the three chords, and never in the terminal under it.
 ///

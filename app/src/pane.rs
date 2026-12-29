@@ -8919,6 +8919,7 @@ impl TerminalView {
             rename: self.renaming.is_some(),
             note: self.note.is_some(),
             bench: self.bench.face() == crate::workbench::Face::Workbench,
+            bench_caret: self.wb_compose.is_some() || self.wb_note.is_some(),
             float: self.float.is_some() && float_shows_on(self.bench.face()),
             document: self.bench.face() == crate::workbench::Face::Document,
             float_caret: self
@@ -9091,9 +9092,7 @@ impl TerminalView {
         // Ctrl+Shift+V is (see `keylayer::pane_chord`).
         if k.key == "insert" {
             if k.control {
-                if !self.bench_copy(cx) {
-                    self.copy_selection(cx);
-                }
+                self.copy_what_is_selected(cx);
             } else {
                 self.paste_clipboard(cx);
             }
@@ -9109,11 +9108,7 @@ impl TerminalView {
                 // chord keeps working on a bench with nothing dragged over.
                 // `ctrl+c` is untouched either way: it is the only way to
                 // interrupt a running agent (see `workbench::window_chord`).
-                "c" => {
-                    if !self.bench_copy(cx) {
-                        self.copy_selection(cx);
-                    }
-                }
+                "c" => self.copy_what_is_selected(cx),
                 "v" => self.paste_clipboard(cx),
                 "k" => self.clear_scrollback(cx),
                 // Ctrl+Shift+F finds across ALL panes; plain Ctrl+F in this one.
@@ -10354,6 +10349,21 @@ impl TerminalView {
         self.paste_text(&text);
     }
 
+    /// The copy chords and the right-click tray's Copy: what is selected in the
+    /// box being written, then on the bench, then in the terminal. With nothing
+    /// selected on the bench, a box being written is copied whole, as Ctrl+C
+    /// copies it.
+    fn copy_what_is_selected(&mut self, cx: &mut Context<Self>) {
+        let writing = self.bench.face() == crate::workbench::Face::Workbench;
+        if writing && self.bench_copy_draft_selection(cx)
+            || self.bench_copy(cx)
+            || writing && self.bench_copy_draft(false, cx)
+        {
+            return;
+        }
+        self.copy_selection(cx);
+    }
+
     fn copy_selection(&self, cx: &mut Context<Self>) {
         let text = self.selection_clipboard_text();
         if let Some(text) = text {
@@ -10407,11 +10417,12 @@ impl TerminalView {
     }
     /// Paste the clipboard into the PTY, honouring bracketed-paste mode.
     ///
-    /// Not while the Document face is showing: the shell is hidden behind the
-    /// document, and a paste would land where nobody can see it — the same
-    /// reason a file dropped on a document is not typed into it.
+    /// Only while the terminal is showing. Behind a document or the workbench a
+    /// paste would land where nobody can see it, and a shell runs each line of
+    /// one it was not told is a paste. An agent's bench takes the paste itself
+    /// ([`Self::bench_takes_paste`]); a shell's keeps it, as it keeps a letter.
     fn paste_clipboard(&self, cx: &mut Context<Self>) {
-        if self.bench.face() == crate::workbench::Face::Document {
+        if self.bench.face() != crate::workbench::Face::Terminal {
             return;
         }
         if self.clipboard_holds_an_image() {
@@ -12842,9 +12853,7 @@ impl Render for TerminalView {
                     menu.child(link_row(s.m_copy, "Ctrl+Shift+C").on_mouse_down(
                         MouseButton::Left,
                         cx.listener(|v, _, _, cx| {
-                            if !v.bench_copy(cx) {
-                                v.copy_selection(cx);
-                            }
+                            v.copy_what_is_selected(cx);
                             v.ctx_menu = None;
                             cx.stop_propagation();
                             cx.notify();
@@ -12854,7 +12863,9 @@ impl Render for TerminalView {
                 .child(link_row(s.m_paste, "Ctrl+Shift+V").on_mouse_down(
                     MouseButton::Left,
                     cx.listener(|v, _, _, cx| {
-                        v.paste_clipboard(cx);
+                        if !v.bench_takes_paste(cx) {
+                            v.paste_clipboard(cx);
+                        }
                         v.ctx_menu = None;
                         cx.stop_propagation();
                         cx.notify();
