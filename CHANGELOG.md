@@ -27,6 +27,12 @@ reaches 1.0. Until then, `0.x` minor bumps may include breaking changes.
   With no colour of its own, code colours off and everything else at rest, a pane kept
   the house's dimmer look whatever those said.
 - **Find and the logo picker ignore capitals you type**, accented ones included.
+- **Paste, copy and cut on the workbench work on what you are writing.** Ctrl+Shift+V,
+  Shift+Insert and Omarchy's Super+V pasted into the agent's terminal behind it, and
+  Ctrl+X sent the agent a control character. A copy takes whichever you selected
+  last, a card's text or your own.
+- **`terminal-delight <folder>` opens in that folder.** It was ignored unless the
+  session host was off.
 - **The caret can be seen at the end of every line** in the message and note boxes on
   the bench. Where a long line wrapped, or on an empty line, it was not drawn.
 
@@ -91,6 +97,8 @@ reaches 1.0. Until then, `0.x` minor bumps may include breaking changes.
   reconnects by itself, and the first drop was taken for the end of the answer.
 - **A plugin's tool that says it failed is shown as failed**, with its own words, where the
   words of the failure used to be taken for the answer.
+- **The savings card says when lean-ctx gave no answer.** It used to show that nothing
+  had been saved.
 - **A model can be chosen while its list is being refreshed.** The list is asked for again
   every minute, and for about two seconds each time Enter said the model was unavailable.
 - **Skills can be imported from a branch of a repository.** `URL#branch` failed for every
