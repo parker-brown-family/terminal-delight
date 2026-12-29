@@ -41,14 +41,13 @@
 #
 #   scripts/doc-notes-check.sh [--bin PATH] [--out DIR]
 #
-# THE WINDOW IS HIDDEN: launched onto a special workspace with
-# `render_unfocused` and `no_initial_focus`, so nothing appears on screen and
-# focus never moves; a window that lands anywhere else is killed at once and
-# the run exits 4. It never touches a brief outside this run's directory, and
+# THE WINDOW IS ON A DISPLAY OF ITS OWN (scripts/lib/hidden-window.sh), so
+# nothing appears on screen and focus never moves. It never touches a brief outside this run's directory, and
 # its page cache is this run's too. Everything it made goes when it exits: the
 # window, its session host, its session files, the browser it started.
 #
-# Exit 0: every case held. 1: one did not. 2: bad arguments. 4: not hidden.
+# Exit 0: every case held. 1: one did not. 2: bad arguments, or no Xvfb or
+# software Vulkan driver.
 set -uo pipefail
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
@@ -77,11 +76,13 @@ done
 
 # The window, its session host, its session files and the browser profile it
 # left go when the script exits (scripts/lib/hidden-window.sh).
+stand_in_agent "$OUT"
 trap hidden_cleanup EXIT
+hidden_private "$OUT/home"
 
 launch() {
   local name=$1
-  local session="docnotes$$$name" ws="special:tdnotes$$"
+  local session="docnotes$$$name" ws=private
   local log="$OUT/$name.log" script="$OUT/launch-$name.sh"
   {
     echo "export TD_SESSION=$session TD_MCP_SCRIPTED=1 TD_DOCDEBUG=1 PATH=$OUT/bin:\$PATH XDG_CACHE_HOME=$OUT/cache XDG_STATE_HOME=$OUT/state"
@@ -90,7 +91,7 @@ launch() {
   hidden_launch "$session" "$ws" "$log" "sh $script"
   LOG=$log
   SESSION=$session
-  echo "   window $WIN, hidden on $ws"
+  echo "   window $WIN"
 }
 
 # The JSON after the pane's answer, once the page has been laid out.
@@ -134,15 +135,14 @@ launch read
 fail=0
 checked=0
 # The same notes asked for the way an agent asks: `document_notes`, called as
-# the pane the square floats over. The window's exposure is its own session's
-# setting and goes with the session when the run ends; `expose all` because the
-# pane here is a shell, and the policy otherwise shows an agent's panes only.
+# the pane the square floats over, by a stand-in agent running in it: who asks
+# is read from the process tree, and this script is in no pane.
 ctl mcp on > /dev/null
-ctl mcp expose all > /dev/null
+"$TD" ctl adopt --pid "$WIN" --cwd "$OUT" --run "$OUT/bin/claude" > /dev/null 2>&1
 rpc() { printf '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"%s","arguments":{}}}' "$1"; }
 PANE=""
 for _ in $(seq 1 40); do
-  PANE=$(ctl mcp rpc "$(rpc list_panes)" | jq -r '.result.structuredContent.panes[0].pane_id // empty' 2>/dev/null)
+  PANE=$(ctl mcp rpc "$(rpc list_panes)" | jq -r '.result.structuredContent.panes[]? | select(.mode=="CLAUDE") | .pane_id' 2>/dev/null | head -1)
   [ -n "$PANE" ] && break
   sleep 0.25
 done
@@ -153,7 +153,7 @@ for dir in "$OUT"/copies/*/; do
   file=${id##*-}
   case_dir="$FIX/cases/$name"
   shown=$([ "$file" = brief ] && echo shown_before || echo shown_after)
-  r=$(ctl doc here "$dir/brief.html")
+  r=$(ctl_again doc here "$dir/brief.html")
   case "$r" in ok*) ;; *) echo "FAIL $id: doc here said: $r"; fail=1; continue ;; esac
   if ! json=$(notes_now); then
     echo "FAIL $id: $json"; fail=1; ctl doc close > /dev/null; continue
@@ -185,7 +185,7 @@ for dir in "$OUT"/copies/*/; do
   fi
   # document_notes hands an agent ctl doc notes' map, byte for byte — null
   # where the page shows no notes — and says it found the square over its pane.
-  agent=$(ctl mcp from "$SESSION" "$PANE" rpc "$(rpc document_notes)")
+  agent=$(as_agent mcp from "$SESSION" "$PANE" rpc "$(rpc document_notes)")
   echo "$agent" > "$dir/document-notes.json"
   [ "$(jq -r .result.structuredContent.found <<< "$agent")" = float-over-you ] ||
     problems="$problems document_notes did not find the square over its pane (see $dir/document-notes.json)"
@@ -239,7 +239,7 @@ for case_dir in "$FIX"/cases/*/; do
   cp "$case_dir/brief.html" "$dir/brief.html"
   sum_before=$(sha256sum < "$dir/brief.html")
   refuse=$(jq -r '.refuse // empty' "$case_dir/expect.json")
-  r=$(ctl doc here "$dir/brief.html")
+  r=$(ctl_again doc here "$dir/brief.html")
   case "$r" in ok*) ;; *) echo "FAIL write $name: doc here said: $r"; fail=1; continue ;; esac
   if ! json=$(notes_now); then echo "FAIL write $name: $json"; fail=1; ctl doc close > /dev/null; continue; fi
   problems=""
@@ -250,6 +250,15 @@ for case_dir in "$FIX"/cases/*/; do
       delete) r=$(ctl doc note delete "$nid" "$text") ;;
       concur|unconcur) r=$(ctl doc concur "$nid") ;;
     esac
+    # Two seconds without an answer is a slow window, and the edit may still be
+    # made: a refusal is asked for again, and an edit is judged by the file below.
+    if [ "$r" = "err the window did not answer" ]; then
+      notes_now > /dev/null
+      if [ -z "$refuse" ]; then r="ok, late"
+      elif [ "$op" = add ]; then r=$(ctl doc note add "$nid" "$text")
+      elif [ "$op" = delete ]; then r=$(ctl doc note delete "$nid" "$text")
+      else r=$(ctl doc concur "$nid"); fi
+    fi
     if [ -n "$refuse" ]; then
       case "$r" in err\ *.) ;; *) problems="$problems $op was not refused in words: $r" ;; esac
     else

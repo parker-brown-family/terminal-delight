@@ -26,8 +26,9 @@
 #
 #   scripts/doc-md-notes-check.sh [--bin PATH] [--out DIR]
 #
-# THE WINDOW IS HIDDEN (scripts/lib/hidden-window.sh). Exit 0: every step
-# held. 1: one did not. 2: bad arguments. 4: not hidden.
+# THE WINDOW IS ON A DISPLAY OF ITS OWN (scripts/lib/hidden-window.sh). Exit 0:
+# every step held. 1: one did not. 2: bad arguments, or no Xvfb or software
+# Vulkan driver.
 set -uo pipefail
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
@@ -64,25 +65,13 @@ for opener in xdg-open uwsm-app; do
   printf '#!/bin/sh\necho "%s $*" >> "%s/opened.log"\n' "$opener" "$OUT" > "$OUT/bin/$opener"
   chmod +x "$OUT/bin/$opener"
 done
-cat > "$OUT/bin/claude" <<EOF
-#!/usr/bin/env python3
-import os, sys, tty
-sys.stdout.write("\x1b[?2004hstand-in agent, bracketed paste on\r\n> ")
-sys.stdout.flush()
-tty.setraw(0)
-with open("$OUT/typed.bin", "ab", buffering=0) as f:
-    while True:
-        b = os.read(0, 4096)
-        if not b:
-            break
-        f.write(b)
-EOF
-chmod +x "$OUT/bin/claude"
+stand_in_agent "$OUT"
 
 trap 'pkill -f "$OUT/bin/claude" 2>/dev/null; hidden_cleanup' EXIT
+hidden_private "$OUT/home"
 
 SESSION="docmd$$"
-WS="special:tdmd$$"
+WS=private
 LOG="$OUT/window.log"
 {
   echo "export TD_SESSION=$SESSION TD_MCP_SCRIPTED=1 PATH=$OUT/bin:\$PATH XDG_CACHE_HOME=$OUT/cache XDG_STATE_HOME=$OUT/state"
@@ -149,9 +138,9 @@ agent_pane() {
     jq -r '.result.structuredContent.panes[]? | select(.mode=="CLAUDE") | .pane_id' | head -1
 }
 
-echo "== launching a hidden window on $WS (session $SESSION)"
+echo "== launching a window on a display of its own (session $SESSION)"
 hidden_launch "$SESSION" "$WS" "$LOG" "sh $OUT/launch.sh"
-echo "   window $WIN, hidden on $WS"
+echo "   window $WIN"
 ctl mcp on > /dev/null
 ctl mcp expose all > /dev/null
 "$TD" ctl adopt --pid "$WIN" --cwd "$OUT" --run "$OUT/bin/claude" > /dev/null 2>&1
@@ -160,7 +149,7 @@ for _ in $(seq 1 60); do AGENT=$(agent_pane); [ -n "$AGENT" ] && break; sleep 0.
 check "the stand-in is running as an agent (pane ${AGENT:-none})" test -n "$AGENT"
 
 echo "== 1. a Markdown file over the agent, nothing written on it"
-r=$(ctl doc here "$PLAN")
+r=$(ctl_again doc here "$PLAN")
 check "doc here opened it ($r)" test "${r%% *}" = ok
 check "it shows notes" field_is .state notes
 check "none yet" field_is .notes 0
@@ -187,26 +176,29 @@ check "two notes now" field_is .notes 2
 
 echo "== 3. the agent reads the same map"
 ours=$(notes_now | jq -r .map)
-theirs=$(ctl mcp from "$SESSION" "${AGENT:--}" rpc "$(rpc document_notes)" | jq -r .result.structuredContent.map)
+theirs=$(as_agent mcp from "$SESSION" "${AGENT:--}" rpc "$(rpc document_notes)" | jq -r .result.structuredContent.map)
 check "document_notes' map is the bar's, byte for byte" test "$ours" = "$theirs"
 
 echo "== 4. closed and opened again"
 ctl doc close > /dev/null
-r=$(ctl doc here "$PLAN")
+r=$(ctl_again doc here "$PLAN")
 check "opened again ($r)" test "${r%% *}" = ok
 check "the notes are still there" field_is .notes 2
 
 echo "== 5. the heading's words change on disk"
 sed -i 's/^## Slice 2 — the agent side$/## The agent, second/' "$PLAN"
-check "the note is kept, under the words it was written on" map_has "On words no longer in the file:"
+check "the note is kept, under the words it was written on" map_has "Notes without a unique current passage:"
 check "still counted" field_is .notes 2
 check "and still in the store" store_has "Before slice 1, please."
 
 echo "== 5b. the note on gone words, deleted"
+gone=$(notes_now | jq -r .map | grep -o 'md-unresolved-[0-9a-f]*' | head -1)
 r=$(ctl doc note delete h-slice-2-the-agent "Before slice 1, please.")
+check "its old place has no such note ($(printf %.60s "$r"))" test "${r%% *}" = err
+r=$(ctl doc note delete "$gone" "Before slice 1, please.")
 check "deleted ($(printf %.30s "$r"))" test "${r%% *}" = ok
 check "one note left" field_is .notes 1
-check "the map has no gone words now" map_lacks "On words no longer in the file:"
+check "the map has no gone words now" map_lacks "Notes without a unique current passage:"
 check "and the store has let it go" store_lacks "Before slice 1, please."
 
 echo "== 6. nothing reached the agent unasked"

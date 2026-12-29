@@ -22,12 +22,12 @@
 #
 #   scripts/doc-open-check.sh [--bin PATH] [--out DIR]
 #
-# THE WINDOW IS HIDDEN (scripts/lib/hidden-window.sh): a special workspace,
-# `render_unfocused` and `no_initial_focus`, killed at once, exit 4, if it lands
-# anywhere else. Its session is its own, and the window, its host, the stand-in
-# and the session's files go when the script exits.
+# THE WINDOW IS ON A DISPLAY OF ITS OWN (scripts/lib/hidden-window.sh), with its
+# own settings and session. The window, its host, the stand-in and the
+# session's files go when the script exits.
 #
-# Exit 0: every step held. 1: one did not. 2: bad arguments. 4: not hidden.
+# Exit 0: every step held. 1: one did not. 2: bad arguments, or no Xvfb or
+# software Vulkan driver.
 set -uo pipefail
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
@@ -52,25 +52,13 @@ for opener in xdg-open uwsm-app; do
   printf '#!/bin/sh\necho "%s $*" >> "%s/opened.log"\n' "$opener" "$OUT" > "$OUT/bin/$opener"
   chmod +x "$OUT/bin/$opener"
 done
-cat > "$OUT/bin/claude" <<EOF
-#!/usr/bin/env python3
-import os, sys, tty
-sys.stdout.write("\x1b[?2004hstand-in agent\r\n> ")
-sys.stdout.flush()
-tty.setraw(0)
-with open("$OUT/typed.bin", "ab", buffering=0) as f:
-    while True:
-        b = os.read(0, 4096)
-        if not b:
-            break
-        f.write(b)
-EOF
-chmod +x "$OUT/bin/claude"
+stand_in_agent "$OUT"
 
 trap 'pkill -f "$OUT/bin/claude" 2>/dev/null; hidden_cleanup' EXIT
+hidden_private "$OUT/home"
 
 SESSION="docopen$$"
-WS="special:tdopen$$"
+WS=private
 LOG="$OUT/window.log"
 {
   echo "export TD_SESSION=$SESSION TD_MCP_SCRIPTED=1 PATH=$OUT/bin:\$PATH XDG_CACHE_HOME=$OUT/cache XDG_STATE_HOME=$OUT/state"
@@ -85,7 +73,7 @@ check() { # check <what> <command…>
 }
 # ask <arguments-json>: open_document as the stand-in, the whole reply.
 ask() {
-  ctl mcp from "$SESSION" "${AGENT:--}" rpc "$(jq -nc --argjson a "$1" \
+  as_agent mcp from "$SESSION" "${AGENT:--}" rpc "$(jq -nc --argjson a "$1" \
     '{jsonrpc:"2.0",id:1,method:"tools/call",params:{name:"open_document",arguments:$a}}')"
 }
 said() { jq -r '.result.structuredContent.said // ("ERROR " + (.result.content[0].text // "no answer"))' <<< "$1"; }
@@ -110,9 +98,9 @@ panes() { # the exposed panes, one "tab mode" line each
 }
 doc() { printf '{"path":"%s"%s}' "$OUT/docs/$1" "${2:-}"; }
 
-echo "== launching a hidden window on $WS (session $SESSION)"
+echo "== launching a window on a display of its own (session $SESSION)"
 hidden_launch "$SESSION" "$WS" "$LOG" "sh $OUT/launch.sh"
-echo "   window $WIN, hidden on $WS"
+echo "   window $WIN"
 ctl mcp on > /dev/null
 ctl mcp writes on > /dev/null
 "$TD" ctl adopt --pid "$WIN" --cwd "$OUT" --run "$OUT/bin/claude" > /dev/null 2>&1
@@ -129,10 +117,13 @@ echo "== the router, asked by the agent"
 opened "$(doc a.md)" "float pane $AGENT"
 check "default delivery leaves the agent's tab at one pane" test "$(panes | grep -c '^1 ')" -eq 1
 opened "$(doc a.md ',"placement":"beside"')" "beside pane $AGENT — opened in pane"
-opened "$(doc a.md ',"placement":"beside"')" "focused pane"
+opened "$(doc a.md ',"placement":"beside"')" "shown in pane"
 opened "$(doc b.md ',"placement":"beside"')" "beside pane $AGENT — opened in pane"
 opened "$(doc c.md ',"placement":"beside"')" "beside pane $AGENT — opened in pane"
 opened "$(doc d.md ',"placement":"beside"')" "float pane $AGENT — the tab has four panes"
+# A square a person has up is never replaced; once it is put away, one opens.
+opened "$(doc e.md ',"placement":"here"')" "held pane $AGENT"
+ctl doc close > /dev/null
 opened "$(doc e.md ',"placement":"here"')" "float pane $AGENT"
 
 echo "== what it refuses"

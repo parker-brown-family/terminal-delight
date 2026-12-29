@@ -51,6 +51,11 @@ page is what is specific to TD.
   nobody can see and homes of its own, and `private_end` stops everything the run started,
   known by its runtime folder and never by a program's name. A script that needs the
   compositor itself uses `scripts/lib/hidden-window.sh`.
+- **The five document checks need no desktop**: `doc-open`, `doc-send`, `doc-md-notes`,
+  `doc-notes` and `doc-split` call `hidden_private`, which gives the window an X display and
+  settings of its own. A call that has to come from an agent goes through `stand_in_agent` and
+  `as_agent`: who asks is read from the process tree, so a script in no pane is nobody. Frames
+  are drawn in software there. Run two at a time.
 - **A rig's picture must be checked for being a picture.** A window on a display with no
   window manager is not drawn until something gives it a size, so `workbench-smoke.sh` said
   "ok" five times over five black photographs on 2026-12-28. `private_window` sizes it and

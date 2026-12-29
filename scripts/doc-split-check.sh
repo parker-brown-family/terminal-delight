@@ -38,13 +38,11 @@
 #
 #   scripts/doc-split-check.sh [--bin PATH] [--out DIR]
 #
-# THE WINDOW IS HIDDEN, as in doc-float-soak.sh: launched onto a special
-# workspace with `render_unfocused` and `no_initial_focus`, and killed at once,
-# exit 4, if it lands anywhere else. Its session is its own (`docsplit<pid>`),
+# THE WINDOW IS ON A DISPLAY OF ITS OWN (scripts/lib/hidden-window.sh). Its session is its own (`docsplit<pid>`),
 # and the window, its host and that session's files go when the script exits.
 #
 # Exit 0: every step answered and drew as expected. 1: a step did not.
-# 2: bad arguments or no binary. 4: the window was not hidden; nothing ran.
+# 2: bad arguments, no binary, or no Xvfb or software Vulkan driver.
 set -uo pipefail
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
@@ -61,8 +59,7 @@ done
 [ -x "$TD" ] || { echo "no binary at $TD — cargo build --release first"; exit 2; }
 mkdir -p "$OUT"
 SESSION="docsplit$$"
-WS="special:tdsplit$$"
-LAYOUT="$HOME/.config/terminal-delight/sessions/$SESSION.toml"
+WS=private
 
 # Three small, distinct pictures and a short page: the check is about where
 # they go, not how large they are.
@@ -84,10 +81,12 @@ EOF
 # The window, its host and this session's files go when the script exits
 # (scripts/lib/hidden-window.sh).
 trap hidden_cleanup EXIT
+hidden_private "$OUT/home"
+LAYOUT="$HIDDEN_SESSION_DIR/$SESSION.toml"
 
 launch() { # launch <log> [extra environment, as NAME=value words]
-  hidden_launch "$SESSION" "$WS" "$1" "sh -c 'TD_SESSION=$SESSION TD_DOCDEBUG=1 ${2:-} exec $TD > $1 2>&1'"
-  echo "   window $WIN, hidden on $WS"
+  hidden_launch "$SESSION" "$WS" "$1" "sh -c 'TD_SESSION=$SESSION TD_MCP_SCRIPTED=1 TD_DOCDEBUG=1 ${2:-} exec $TD > $1 2>&1'"
+  echo "   window $WIN"
 }
 
 said() { grep -c "\[doc\] $1 $OUT/$2" "$LOG" 2>/dev/null || true; } # said <verb> <file>
@@ -146,7 +145,7 @@ check() { # check <what> <command…>
   if "$@"; then echo "   ok   $what"; else echo "   FAIL $what"; fail=1; fi
 }
 
-echo "== launching a hidden window on $WS (session $SESSION)"
+echo "== launching a window on a display of its own (session $SESSION)"
 LOG="$OUT/window.log"
 launch "$LOG"
 sleep 2
