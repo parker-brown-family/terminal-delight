@@ -41,6 +41,10 @@
           "title": "Launching an agent"
         },
         {
+          "slug": "inbox",
+          "title": "Composer and inbox"
+        },
+        {
           "slug": "attention",
           "title": "Attention"
         },
@@ -133,6 +137,10 @@
         {
           "slug": "skins",
           "title": "Skins"
+        },
+        {
+          "slug": "settings",
+          "title": "Settings"
         },
         {
           "slug": "ui-config",

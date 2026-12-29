@@ -2,14 +2,14 @@
 {
   "title": "Agent wall",
   "description": "The agent wall shows every pane in the window as a card: which agent, where, which model at which effort, what it's doing, and three bars read from its own transcript that say whether it should keep going, compact, hand off or stop.",
-  "updated": "2026-12-28",
-  "trueOf": "main at dad844fa (0.4.0); 0.5.0 parts from dev/0.5.0 at d9aa472d; corrected against dev/0.5.7 at 8fca5357",
+  "updated": "2026-12-29",
+  "trueOf": "main at dad844fa (0.4.0); 0.5.0 parts from dev/0.5.0 at d9aa472d; corrected against dev/0.5.7 at 6053edfd",
   "summary": "Every agent as a card, with three health bars"
 }
 </script>
 
 <section data-register="brief">
-<p class="lede">The agent wall shows every pane in the window as a card. Click the agent counter in the top right of the window, or press <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>A</kbd>. Click a card and you're in that pane.</p>
+<p class="lede">The agent wall shows every pane in the window as a card. Press <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>A</kbd> to open it. Click a card and you're in that pane.</p>
 <p>Each card names the agent, the directory it's in, the model and effort it's running, such as <code>OPUS 5.5 · MAX</code>, and what it's doing right now. Cards are grouped the way your tabs are, and the chips across the top narrow them by group, by program and by state, so twelve agents can come down to the two that are blocked.</p>
 <p>A Claude agent's card also carries three bars, read from its own transcript: how full its context is, how worn it is, and how much of what it's holding is still about the task. When those add up to <b>STOP</b> or <b>HAND OFF</b>, the card turns up a red <code>CALL</code> chip and a <code>⚠</code>, because those two need a person to decide.</p>
 <p>The counter opens the <a href="/threshing-floor">Threshing Floor</a> instead, and <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>A</kbd> is the wall's only door.</p>
@@ -26,15 +26,12 @@
 <section data-register="technical" data-headline="Cards, bars and the call">
 <h3>Opening it</h3>
 <ul>
-  <li>The agent counter in the top right of the window.<sup><a href="#s1">1</a></sup></li>
-  <li><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>A</kbd> from any pane. The F1 help lists it as <code>MCP — read-only agent-watch surface</code>.</li>
-  <li><code>AGENTS · MCP</code> in the <code>…</code> menu.</li>
+  <li><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>A</kbd> from any pane. It is the only way in, and the F1 help doesn't list it.<sup><a href="#s4">4</a></sup></li>
 </ul>
-<p>The counter is a robot followed by six cells: <code>▶</code> working, <code>‖</code> blocked, <code>✕</code> error, <code>✓</code> finished, <code>○</code> idle and <code>?</code> unknown. A cell lights when its count isn't zero, and only blocked and error get a filled background, because those two need you.<sup><a href="#s3">3</a></sup></p>
+<p>The agent counter at the top right of the window is a robot followed by eight cells:<sup><a href="#s1">1</a></sup> <code>▶</code> working, <code>‖</code> blocked, <code>✕</code> error, <code>✓</code> finished, <code>○</code> idle, resting, asleep, and <code>?</code> unknown. Click it for the <a href="/threshing-floor">Threshing Floor</a>. A cell lights when its count isn't zero, and only blocked and error get a filled background, because those two need you.<sup><a href="#s3">3</a></sup></p>
 <p><kbd>Esc</kbd> or a click outside the panel closes it. If something is open on top of the wall, such as the usage card or the <a href="/graveyard">graveyard</a>, the first <kbd>Esc</kbd> closes that and the second closes the wall. Clicking a card focuses that pane, switches to its tab and closes the wall.</p>
 <div>
-<p>The agent counter opens the <a href="/threshing-floor">Threshing Floor</a>, and so does <code>THRESHING FLOOR</code> in the <code>…</code> menu. <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>A</kbd> is the only way to the wall, and the F1 help no longer lists it.<sup><a href="#s4">4</a></sup></p>
-<p>The counter has eight cells: resting and asleep sit between idle and unknown, for agents that have been <a href="/rest">put to rest</a>. Hovering it shows <a href="/rest#technical-memory">how much memory</a> awake, resting and sleeping panes hold.</p>
+<p>The resting and asleep cells count agents that have been <a href="/rest">put to rest</a>. Hovering the counter shows <a href="/rest#technical-memory">how much memory</a> awake, resting and sleeping panes hold.</p>
 </div>
 
 <h3>The header</h3>

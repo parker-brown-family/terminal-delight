@@ -2,8 +2,8 @@
 {
   "title": "Artifacts",
   "description": "When an agent in Terminal Delight hands you a file, a page or a link, its pane header names the newest one and opens it with a click, and Ctrl+Shift+M lists everything that agent handed over, newest first. In 0.5.0 a 📜 rail lists every agent's handovers, and an archive keeps saved copies.",
-  "updated": "2026-11-01",
-  "trueOf": "main at dad844fa (0.4.0); 0.5.0 parts from dev/0.5.0 at d9aa472d",
+  "updated": "2026-12-29",
+  "trueOf": "main at dad844fa (0.4.0); 0.5.0 parts from dev/0.5.0 at d9aa472d; corrected against dev/0.5.7 at 6053edfd",
   "summary": "What each agent handed over, one click away"
 }
 </script>
@@ -12,7 +12,7 @@
 <p class="lede">When an agent finishes something you are meant to open, such as a report, a page or a pull request, Terminal Delight records it as a handover. The agent's pane header names the newest one. Click the name and it opens in a floating square over the pane; click <code>▼</code> beside it, or press <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>M</kbd>, for everything that agent has handed over, newest first.</p>
 <p>An agent hands something over in one of three ways: it calls the MCP tool <code>declare_deliverable</code>, it puts an <code>artifact</code> card on its <a href="/workbench">workbench</a>, or it prints a line that starts <code>Deliverable:</code> followed by a link. However many times it names the same file, the list holds it once.</p>
 <p>A 📜 in the bottom-right corner opens the artifact rail: one card per agent that has handed something over, newest first. An agent can no longer replace a document you have open; what it tried to open waits on the rail. The rail's <b>Archive</b> opens a searchable page of every handover with a saved copy of each file.</p>
-<p class="invite">Technical has what counts as a handover, where the list is kept, and the 0.5.0 rail and archive.</p>
+<p class="invite">Technical has what counts as a handover, where the list is kept, and the archive.</p>
 </section>
 
 <section data-register="technical" data-headline="Handovers">
@@ -83,12 +83,12 @@
     <tr><td><kbd>Esc</kbd>, or a click outside</td><td>Close the rail</td></tr>
   </tbody>
 </table>
-<p>📜 is one of the corner glyphs <a href="/ui-config">UI CONFIG</a> can hide. Hidden, it folds into the <code>CONFIG ▾</code> menu, whose <code>📜 Artifacts</code> row opens the same rail; that row is in the menu either way. The Clean design hides both the 📜 and the header chip, so in Clean the rail is under CONFIG and the list is the <code>▤ artifacts</code> row in each pane's <code>⋯</code> menu.<sup><a href="#s9">9</a></sup></p>
+<p>📜 is one of the corner glyphs <a href="/ui-config">UI CONFIG</a> can hide. Hidden, its dot moves onto the <code>⚙</code>, and <b>Artifacts</b> on the Threads page of <a href="/settings">Settings</a> opens the same rail. The Clean design hides both the 📜 and the header chip, so in Clean the list is the <code>▤ artifacts</code> row in each pane's <code>⋯</code> menu.<sup><a href="#s9">9</a></sup></p>
 </div>
 
 <h3>When a document is already open</h3>
 <div>
-<p>In 0.4.0 an agent's <code>open_document</code> replaces whatever the floating square over its pane is showing, or is refused when the square holds notes you have not saved. In 0.5.0 an agent never replaces a square you have open. When one is up, the file is not opened; it becomes the pane's newest handover, the 📜 lifts once and keeps a green dot until you open the rail, and the agent is told:</p>
+<p>An agent never replaces a square you have open. When one is up, the file is not opened; it becomes the pane's newest handover, the 📜 lifts once and keeps a green dot until you open the rail, and the agent is told:</p>
 <pre><code>held pane &lt;n&gt; — a square is already open over your pane, so this was not opened over it. It is kept as your handover: the person sees it on the artifact rail (📜) and opens it from there. Do not open it again.</code></pre>
 <p>Over MCP that is a success, with <code>"held": true</code>. Two cases are not held: the same file already showing (<code>it already shows this file</code>), and a video or sound, which plays as a clip above the square. Whatever you do yourself still replaces the square: the header chip, the rail, a click, or <code>ctl doc here</code>. A square holding notes you have not saved is kept even then.<sup><a href="#s10">10</a></sup></p>
 </div>
@@ -123,7 +123,7 @@
 <li id="s6">Where it is kept: <a href="https://github.com/parker-brown-family/terminal-delight/blob/main/app/src/handover.rs">handover.rs</a> and <a href="https://github.com/parker-brown-family/terminal-delight/blob/main/app/src/benchstore.rs">benchstore.rs</a>; the 256 held before binding: <code>HELD_CAP</code> in <a href="https://github.com/parker-brown-family/terminal-delight/blob/main/app/src/pane/bench.rs">pane/bench.rs</a>.</li>
 <li id="s7"><code>declare_deliverable</code>, its arguments and answers: <a href="https://github.com/parker-brown-family/terminal-delight/blob/main/app/src/mcp.rs">mcp.rs</a>.</li>
 <li id="s8">The rail: <a href="https://github.com/parker-brown-family/terminal-delight/blob/main/app/src/artifact_rail.rs">artifact_rail.rs</a>; its words: <a href="https://github.com/parker-brown-family/terminal-delight/blob/main/app/src/lang/chrome.rs">lang/chrome.rs</a>; on dev/0.5.0.</li>
-<li id="s9">The corner glyphs and the CONFIG row: <a href="https://github.com/parker-brown-family/terminal-delight/blob/main/app/src/uiconfig.rs">uiconfig.rs</a> and <a href="https://github.com/parker-brown-family/terminal-delight/blob/main/app/ui/clean.toml">ui/clean.toml</a>.</li>
+<li id="s9">The corner glyphs: <a href="https://github.com/parker-brown-family/terminal-delight/blob/main/app/src/uiconfig.rs">uiconfig.rs</a> and <a href="https://github.com/parker-brown-family/terminal-delight/blob/main/app/ui/clean.toml">ui/clean.toml</a>.</li>
 <li id="s10">The held answer: <a href="https://github.com/parker-brown-family/terminal-delight/blob/main/app/src/pane/doc.rs">pane/doc.rs</a> and <a href="https://github.com/parker-brown-family/terminal-delight/blob/main/app/src/mcp.rs">mcp.rs</a>.</li>
 <li id="s11">The archive page: <a href="https://github.com/parker-brown-family/terminal-delight/blob/main/app/src/artifact_archive.rs">artifact_archive.rs</a>.</li>
 <li id="s12">Captures, the 16 MiB limit and the queue of 128: <a href="https://github.com/parker-brown-family/terminal-delight/blob/main/app/src/artifact_archive.rs">artifact_archive.rs</a>; repeat declarations: <a href="https://github.com/parker-brown-family/terminal-delight/blob/main/app/src/pane/handed.rs">pane/handed.rs</a>; on dev/0.5.0.</li>

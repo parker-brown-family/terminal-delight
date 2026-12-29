@@ -2,8 +2,8 @@
 {
   "title": "Attention",
   "description": "How Terminal Delight tells you which agent needs you: badges on each tab, a count at the right edge, the NEEDS ME queue in priority order with access asks you answer Yes or No in place, a ping and a desktop notification when an agent finishes where you aren't looking.",
-  "updated": "2026-11-01",
-  "trueOf": "main at dad844fa (0.4.0); 0.5.0 parts from dev/0.5.0 at d9aa472d",
+  "updated": "2026-12-29",
+  "trueOf": "main at dad844fa (0.4.0); 0.5.0 parts from dev/0.5.0 at d9aa472d; corrected against dev/0.5.7 at 6053edfd",
   "summary": "Which agent needs you, and in what order"
 }
 </script>
@@ -96,11 +96,11 @@
 <p>A pane you aren't watching plays a short built-in ping when its agent finishes, through <code>ffplay</code>, or <code>pw-play</code> without it. There's no setting for the sound. Then, unless the window is active with that pane focused, <code>notify-send</code> posts a notification titled <code>tab → pane</code>, marked <code>❓ … — your move</code>, <code>❌ … — blocked</code> or <code>✅ …</code>. Its text is the agent's last message, when Terminal Delight is sure which conversation the pane holds, or else the last two lines on screen. <b>Jump to pane</b> raises the window through Hyprland and focuses it.<sup><a href="#s1">1</a></sup></p>
 
 <h3>Turning it down</h3>
-<p>The <code>🔔</code> in the chrome, or <code>Notifications</code> in the <code>…</code> menu, opens <code>NOTIFICATIONS</code>, which writes <code>~/.config/terminal-delight/notifications.toml</code>:</p>
+<p>The <code>🔔</code> in the chrome, or Notifications in <a href="/settings">Settings</a>, opens <code>NOTIFICATIONS</code>, which writes <code>~/.config/terminal-delight/notifications.toml</code>:</p>
 <pre><code>system = true    # desktop notifications
 marquee = false  # a chasing-bulb banner across the top of the window</code></pre>
 <p>With <code>system</code> off, nothing reaches the desktop and no transcript is read. With both off, the badge and the ping remain.</p>
-<p>The <code>🔔</code> is the <code>notifications</code> piece in <a href="/ui-config">UI CONFIG</a>. The Clean set folds it, with the other corner glyphs, into <code>CONFIG</code>.<sup><a href="#s2">2</a></sup></p>
+<p>The <code>🔔</code> is the <code>notifications</code> piece in <a href="/ui-config">UI CONFIG</a>. The Clean set hides it, and <a href="/settings">Settings</a> has a Notifications page either way.<sup><a href="#s2">2</a></sup></p>
 
 <h3>What would prove this wrong</h3>
 <p>If a tab blinks <b>HEY</b> for a pane that has no <code>DECISION</code> row in the queue, the one-value rule has failed, since both read the same state. If anything other than the rail's buttons or <kbd>y</kbd> and <kbd>n</kbd> ever answers an access ask, the rule that only a person answers has failed.</p>

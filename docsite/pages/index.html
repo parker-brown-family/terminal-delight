@@ -2,8 +2,8 @@
 {
   "title": "Introduction",
   "description": "Terminal Delight is a native terminal for Linux and Omarchy, for running many shells and coding agents in one window. Its sessions and half-written prompts outlive the window, and its workbench reads coding agents' own transcripts.",
-  "updated": "2026-11-04",
-  "trueOf": "release v0.5.1",
+  "updated": "2026-12-29",
+  "trueOf": "release v0.5.1; corrected against dev/0.5.7 at 6053edfd",
   "summary": "A native Omarchy terminal whose work outlives its window"
 }
 </script>
@@ -51,15 +51,19 @@
   <p class="aside">Each of those takes one step from you, and <a href="/omarchy">Omarchy</a> has the commands and the lines to add. The paint overlay's keys are on <a href="/keys">Keys</a>.</p>
 </div>
 
-<h2 id="next-release">New in 0.5.0</h2>
+<h2 id="next-release">New in 0.5</h2>
 <div>
-<p>Three changes lead 0.5.0:</p>
+<p>What changed most between 0.5.0 and 0.5.6:</p>
 <ul>
   <li>The <a href="/threshing-floor">Threshing Floor</a> decides which agents may reach which. You seat agents in orgs and draw a line from one to another; the line says whether it may see, read, ask or prompt the other. The agent counter opens it.</li>
+  <li>The <a href="/inbox">composer</a> starts an agent from a sentence, and the INBOX in the left bar puts the agents that need you first.</li>
+  <li>The <a href="/side-panel">side panel</a> shows a task's changes, files and pull requests beside the terminal.</li>
+  <li><a href="/usage#keep-warm">Keep warm</a> holds a Claude conversation in its prompt cache for the hours you choose, so coming back to it costs fewer tokens.</li>
+  <li>One <a href="/settings">Settings</a> book has every switch, and typing finds one.</li>
   <li><a href="/rest">Resting agents</a>: an agent pane nobody has touched for ten minutes is frozen until you look at it, and after an hour a Claude agent is ended with its conversation kept, so a key starts it again.</li>
   <li>A new window opens in Deco on the tube and wears your Omarchy theme, programs included. The Clean design turns the tube and every light off, and <a href="/ui-config">UI CONFIG</a> hides any piece of chrome you don't want.</li>
 </ul>
-<p><a href="/uninstall">Uninstall</a>, <a href="/restricted">Restricted commands</a> and the <a href="/artifacts">artifact rail</a> are new in it too.</p>
+<p>The <a href="https://github.com/parker-brown-family/terminal-delight/blob/main/CHANGELOG.md">changelog</a> has the rest.</p>
 </div>
 
 <h2 id="underneath">Underneath</h2>
@@ -82,7 +86,7 @@
   <div class="box"><span class="h story">Story</span>The same idea told through an analogy, for when you want to know why it exists.</div>
   <div class="box"><span class="h technical">Technical</span>The keys, the files, the protocol and the limits, with links to the code.</div>
 </div>
-<p>Every page says under its title which release or commit it was checked against. A part added in 0.5.0 carries an amber mark, and a page that is all 0.5.0 says so under its title.</p>
+<p>Every page says under its title which release or commit it was checked against.</p>
 <p>Search covers every page, every version, down to the table rows: press <kbd>Ctrl K</kbd> or <kbd>/</kbd>. Everything else here has a key too: press <kbd>?</kbd>.</p>
 
 <h2>Every chapter</h2>

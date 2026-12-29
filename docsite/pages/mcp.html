@@ -2,15 +2,15 @@
 {
   "title": "MCP server",
   "description": "Terminal Delight is an MCP server: an agent in one of its panes can list the window's panes, grep their scrollback, tail another agent's tool calls, read the window's Git coordination, leave notes, declare what it made, put work on its workbench, open documents and ask you for more access. Reads are off until you turn the server on, writes need a second switch, and an agent can type into another only along a line you drew between them.",
-  "updated": "2026-12-28",
-  "trueOf": "main at dad844fa (0.4.0); 0.5.0 parts from dev/0.5.0 at d9aa472d; corrected against dev/0.5.7 at 8fca5357",
+  "updated": "2026-12-29",
+  "trueOf": "main at dad844fa (0.4.0); 0.5.0 parts from dev/0.5.0 at d9aa472d; corrected against dev/0.5.7 at 6053edfd",
   "summary": "Twenty-five tools for agents, off by default"
 }
 </script>
 
 <section data-register="brief">
 <p class="lede">Terminal Delight is an MCP server. An agent running in one of its panes can ask about the rest of the window: which panes exist and what each is running, what they printed, and what tool another agent is calling now. It can also leave a sticky note, name what it made, put work on its workbench and open a document.</p>
-<p>It starts locked down. Nothing is readable until you turn the server on, in the <a href="/threshing-floor">Threshing Floor</a>: click the agent counter at the top right. Even then only agent panes are visible unless you choose <code>all panes</code>, and writing is a second switch.</p>
+<p>It starts locked down. Nothing is readable until you turn the server on, in <a href="/settings">Settings</a> › Sharing &amp; access. Even then only agent panes are visible unless you choose <code>all panes</code>, and writing is a second switch.</p>
 <p>In the Threshing Floor you also draw lines between agents, and along a line one agent can ask another a question or hand it work.</p>
 <p>To connect an agent, register the relay as a stdio MCP server:</p>
 <pre class="cmd"><code>claude mcp add --scope user terminal-delight -- "$HOME/.local/bin/terminal-delight" mcp</code></pre>
@@ -36,22 +36,22 @@
 <p>The relay names its session and pane with every call. If that session isn't the window's, the call is refused with <code>-32001</code>: <code>wrong window: this is terminal-delight session "1" (window 31337), and you asked for session "2". Nothing was read or written. Your relay resolved the wrong instance.</code> A window older than this calls the named form an unknown command. The relay then drops back to the unnamed form for the rest of its run and says on stderr that tools which default to your own pane will need a <code>pid</code>.</p>
 
 <h3>The switches</h3>
-<p>The window's switches sit in the <code>MCP SERVER</code> section of the <a href="/agent-wall">agent wall</a>. The agent counter at the top right opens it, and so does <code>AGENTS · MCP</code> in the footer's <code>…</code> menu. The wall's heading reads <code>MCP CONTROL — READ ONLY</code> or <code>MCP CONTROL — READ + WRITE</code>.<sup><a href="#s4">4</a></sup></p>
+<p>The window's switches are in <a href="/settings">Settings</a> › Sharing &amp; access. The <a href="/threshing-floor">Threshing Floor</a> has the same ones.<sup><a href="#s4">4</a></sup></p>
 <table>
   <thead><tr><th>Switch</th><th>Default</th><th>Means</th></tr></thead>
   <tbody>
-    <tr><td><code>server enabled</code></td><td>off</td><td>Nothing is readable until this is on.</td></tr>
-    <tr><td><code>expose:</code> <code>agents only</code> · <code>all panes</code></td><td>agents only</td><td>Which panes the server can see. An agent pane runs Claude Code or Codex.</td></tr>
-    <tr><td><code>stream tool-call events</code></td><td>on</td><td>Whether <code>pane_events</code> and the push feed work.</td></tr>
-    <tr><td><code>writes on · agents can restyle</code></td><td>off</td><td>Whether any tool that changes something is allowed.</td></tr>
+    <tr><td><code>MCP server</code></td><td>off</td><td>Nothing is readable until this is on.</td></tr>
+    <tr><td><code>Panes agents can see</code></td><td>agents only</td><td>Which panes the server can see. An agent pane runs Claude Code or Codex.</td></tr>
+    <tr><td><code>Stream tool calls</code></td><td>on</td><td>Whether <code>pane_events</code> and the push feed work.</td></tr>
+    <tr><td><code>Agents can change the window</code></td><td>off</td><td>Whether any tool that changes something is allowed.</td></tr>
     <tr><td><code>Off-limits to agents</code> (right-click in a pane)</td><td>off</td><td>That pane is gone from every tool and every pushed event, whatever the switches above say, and wears <code>OFF-LIMITS</code> in its header. <code>Let agents see this pane</code>, in the same menu, lifts it.</td></tr>
   </tbody>
 </table>
-<p>The switches are saved with the session, under <code>[mcp]</code> in <code>~/.config/terminal-delight/sessions/&lt;session&gt;.toml</code>. <code>TD_MCP</code> starts the in-process transport and leaves the server off; <code>TD_MCP_WRITE</code> turns writes on, and only alongside <code>TD_MCP</code>. From a shell, <code>terminal-delight ctl mcp on|off</code>, <code>mcp writes on|off</code> and <code>mcp expose agents|all</code> change the switches, and <code>ctl mcp status</code> reads them.</p>
+<p>The switches are saved with the session, under <code>[mcp]</code> in <code>~/.config/terminal-delight/sessions/&lt;session&gt;.toml</code>. <code>TD_MCP</code> starts the in-process transport and leaves the server off; <code>TD_MCP_WRITE</code> turns writes on, and only alongside <code>TD_MCP</code>. <code>terminal-delight ctl mcp status</code> reads them from a shell.</p>
 <p>The agent running inside an off-limits pane can still write to its own pane: its note, its deliverable and its bench. It can't read the notes on a document beside it or open one, because both tools first check that its own pane is visible. Only a person marks or clears a pane: no <code>ctl</code> or MCP verb reaches it. An agent can propose a change with <code>request_access</code>.</p>
 <div>
-<p>The switches move into the Threshing Floor: the agent counter, or <code>THRESHING FLOOR</code> in the <code>…</code> menu. They read <code>server</code>, <code>agents only</code> or <code>all panes</code>, <code>events</code> and <code>writes</code>. The right-click menu holds three positions, the current one marked: <code>Let agents see this pane</code>, <code>Read-only to agents</code> and <code>Off-limits to agents</code>. A read-only pane wears <code>READ-ONLY</code>: agents may see it, read it and, along a line, ask it, and nothing from another pane writes to it. The agent inside a read-only or off-limits pane keeps its own-pane writes, its document notes and <code>open_document</code>. Before honouring an own-pane write, the window checks which process is on the other end of the socket, so a caller can't claim another pane's.<sup><a href="#s3">3</a></sup></p>
-<p>The control socket refuses all six policy changes, in either direction, unless that window was launched with <code>TD_MCP_SCRIPTED=1</code>. The refusal begins <code>err mcp writes on: nothing changed. Global MCP policy is a person's choice in the Threshing Floor (the agent counter, top right).</code> <code>ctl mcp status</code> still answers.</p>
+<p>A pane's right-click menu holds three positions, the current one marked: <code>Let agents see this pane</code>, <code>Read-only to agents</code> and <code>Off-limits to agents</code>. A read-only pane wears <code>READ-ONLY</code>: agents may see it, read it and, along a line, ask it, and nothing from another pane writes to it. The agent inside a read-only or off-limits pane keeps its own-pane writes, its document notes and <code>open_document</code>. Before honouring an own-pane write, the window checks which process is on the other end of the socket, so a caller can't claim another pane's.<sup><a href="#s3">3</a></sup></p>
+<p>The control socket refuses to change these switches (<code>ctl mcp on|off</code>, <code>writes on|off</code>, <code>expose agents|all</code>), in either direction, unless that window was launched with <code>TD_MCP_SCRIPTED=1</code>. The refusal begins <code>err mcp writes on: nothing changed. Global MCP policy is a person's choice in the Threshing Floor (the agent counter, top right).</code> <code>ctl mcp status</code> still answers.</p>
 </div>
 
 <h3>Tools</h3>
