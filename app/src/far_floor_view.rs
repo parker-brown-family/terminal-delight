@@ -2158,7 +2158,7 @@ mod tests {
     #[gpui::test]
     fn a_slow_machine_holds_up_only_itself(cx: &mut gpui::TestAppContext) {
         let (ws, cx, _) = crate::threshing_floor_view::floor_test_fixture(cx);
-        cx.update(|w, cx| {
+        cx.update(|_, cx| {
             ws.update(cx, |ws, cx| {
                 ws.open_settings(Some(settings::Page::Environments), cx);
                 ws.far_floor.machines = ["slow", "quick"]
