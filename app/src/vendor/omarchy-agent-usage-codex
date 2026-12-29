@@ -301,6 +301,7 @@ def scan_native_codex_sessions():
 
   for path in files:
     current_model = "codex"
+    counted = None
     try:
       with path.open(errors="replace") as handle:
         for raw in handle:
@@ -323,6 +324,12 @@ def scan_native_codex_sessions():
           # total_token_usage is cumulative for the session. Adding every
           # snapshot makes usage grow quadratically, so count the last turn.
           usage = info.get("last_token_usage") or {}
+          # Codex repeats the last turn's reading when only its limits have
+          # changed. The session's total has not moved then, so nothing was used.
+          total = info.get("total_token_usage")
+          if total and total == counted:
+            continue
+          counted = total
           cache_read = number(usage.get("cached_input_tokens"))
           cache_write = number(usage.get("cache_write_input_tokens"))
           # Cached tokens are included in input_tokens, and reasoning tokens

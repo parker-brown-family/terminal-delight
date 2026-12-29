@@ -44,7 +44,10 @@ marked edit, rather than by copying the file:
   and its span, because Terminal Delight shows a limit by its label and reads
   its length from the span; and a reply that lists credits with none available
   publishes `available: 0` where upstream omits the field, because that zero
-  is known. A reply without the field still omits it.
+  is known. A reply without the field still omits it. It also counts a turn
+  once when Codex writes the same reading twice (2026-12-28): over 180 local
+  sessions the sum now equals Codex's own final total in every one, where it
+  was too high in 13.
 
 The visible consequence of the copies keeping upstream's paths is that a
 collector run uses them even on a machine with no Omarchy on it:

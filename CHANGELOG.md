@@ -97,6 +97,7 @@ reaches 1.0. Until then, `0.x` minor bumps may include breaking changes.
   reconnects by itself, and the first drop was taken for the end of the answer.
 - **A plugin's tool that says it failed is shown as failed**, with its own words, where the
   words of the failure used to be taken for the answer.
+- **Codex's token counts match its own total.** A turn it wrote twice was counted twice.
 - **The savings card says when lean-ctx gave no answer.** It used to show that nothing
   had been saved.
 - **A model can be chosen while its list is being refreshed.** The list is asked for again
