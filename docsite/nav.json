@@ -101,6 +101,10 @@
           "title": "Documents"
         },
         {
+          "slug": "side-panel",
+          "title": "Side panel"
+        },
+        {
           "slug": "git-signal",
           "title": "Git signal"
         },

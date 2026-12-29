@@ -21,6 +21,8 @@
   var root = document.documentElement;
   if (!K) return;
 
+  /* the docs and the overview scroll #tube; the Omarchy page scrolls the window */
+  var tube = document.getElementById('tube'), scroller = tube || document.scrollingElement;
   var WALLS = '/assets/omarchy/bg/';
   var PREFS = 'td-shell';
   function prefs() { try { return JSON.parse(localStorage.getItem(PREFS)) || {}; } catch (e) { return {}; } }
@@ -79,7 +81,7 @@
   /* The wall, handed to the tube. With CRT on, td-glass.js draws the page from
      a snapshot, and a snapshot cannot hold what is behind the page, so the
      wall is drawn here the way the backdrop draws it — the theme's wallpaper
-     covering the box, blurred, under the scrim of the theme's own ground — and
+     covering the box, under the scrim and the shade of the theme's own ground — and
      the tube composites the page over it. map() places the pane on the wall
      from the backdrop's live box, which already carries the scroll's growth
      and pan. Drawn only while the tube is wanted, and again whenever the
@@ -105,12 +107,13 @@
       /* background: center / cover, on a layer 12px larger than the box all round */
       var lw = (W + 24) * d, lh = (H + 24) * d, ir = wallImg.naturalWidth / wallImg.naturalHeight;
       var dw = ir > lw / lh ? lh * ir : lw, dh = ir > lw / lh ? lh : lw / ir;
-      g.filter = 'blur(' + (2.5 * d).toFixed(2) + 'px) saturate(1.08)';
       g.drawImage(wallImg, -12 * d + (lw - dw) / 2, -12 * d + (lh - dh) / 2, dw, dh);
-      g.filter = 'none';
-      g.globalAlpha = parseFloat(cs.getPropertyValue('--scrim')) || 0.8;
-      g.fillStyle = ground; g.fillRect(0, 0, wallCanvas.width, wallCanvas.height);
-      g.globalAlpha = 1;
+      var wash = function (a) { g.globalAlpha = a; g.fillRect(0, 0, wallCanvas.width, wallCanvas.height); g.globalAlpha = 1; };
+      g.fillStyle = ground; wash(parseFloat(cs.getPropertyValue('--scrim')) || 0.46);
+      var fade = g.createLinearGradient(0, 0, 0, wallCanvas.height), clear = 'color-mix(in srgb, ' + ground + ' 0%, transparent)';
+      fade.addColorStop(0, 'color-mix(in srgb, ' + ground + ' 88%, transparent)'); fade.addColorStop(.34, clear); fade.addColorStop(.62, clear);
+      fade.addColorStop(1, 'color-mix(in srgb, ' + ground + ' 82%, transparent)');
+      g.fillStyle = fade; wash(1);
     }
     glassWall.version++;
   }
@@ -130,17 +133,18 @@
       '<button class="td-wallbtn" id="td-wallbtn" type="button" aria-pressed="true" title="Wallpaper (w)"><span class="dot"></span>wallpaper</button>' +
       '<div class="td-traylist" id="td-traylist"></div>' +
     '</div>' +
-    '<div class="td-pop td-keys" id="td-keys" role="dialog" aria-label="Keys"><h3>▸ TERMINAL DELIGHT DOCS · KEYS</h3><div class="cols">' +
+    '<div class="td-pop td-keys" id="td-keys" role="dialog" aria-label="Keys"><h3>▸ TERMINAL DELIGHT · KEYS</h3><div class="cols">' +
       '<div><h4>These pages</h4><dl>' +
-        '<dt>Ctrl K · /</dt><dd>Search every page</dd><dt>[ · ]</dt><dd>Previous · next page</dd>' +
-        '<dt>1 · 2 · 3</dt><dd>Brief · Story · Technical</dd><dt>k</dt><dd>Every key in the app</dd><dt>t</dt><dd>Theme tray</dd><dt>w</dt><dd>Wallpaper on or off</dd>' +
+        '<dt>Ctrl K · /</dt><dd>Search every page</dd><dt>n · p</dt><dd>Next · previous part of the page</dd>' +
+        (document.querySelector('.td-pager') ? '<dt>[ · ]</dt><dd>Previous · next page</dd>' : '') + '' +
+        (document.querySelector('.reg') ? '<dt>1 · 2 · 3</dt><dd>Brief · Story · Technical</dd>' : '') + ($('td-sheet') ? '<dt>k</dt><dd>Every key in the app</dd>' : '') + '<dt>t</dt><dd>Theme tray</dd><dt>w</dt><dd>Wallpaper on or off</dd>' +
         '<dt>c</dt><dd>CRT glass on or off</dd><dt>m</dt><dd>Paper or glass</dd><dt>?</dt><dd>This list</dd><dt>Esc</dt><dd>Close whatever is open</dd></dl></div>' +
       '<div><h4>In Terminal Delight</h4><dl>' +
         '<dt>F1</dt><dd>Every shortcut, and the language</dd>' +
         '<dt>Ctrl+Shift+T</dt><dd>New tab</dd><dt>Alt+V · Alt+H</dt><dd>Split beside · below</dd><dt>Alt + arrows</dt><dd>Move between panes</dd>' +
         '<dt>Alt+W</dt><dd>Close a pane</dd><dt>Ctrl+Shift+Z</dt><dd>Bring back what you closed</dd><dt>Alt+K</dt><dd>Terminal ⇄ workbench</dd>' +
         '<dt>Ctrl+Shift+N</dt><dd>Which agent needs you</dd><dt>Alt+R</dt><dd>Read this pane big</dd></dl></div>' +
-    '</div><div class="kf">Every key in the app: <a href="/keys" data-sheet>the full sheet →</a> · Esc to close</div></div>';
+    '</div><div class="kf">Every key in the app: <a href="' + (document.querySelector('.td-search') && document.querySelector('.td-search').href ? 'https://docs.terminal-delight.brownfamilysports.com' : '') + '/keys" data-sheet>the full sheet →</a> · Esc to close</div></div>';
   while (shelf.firstChild) document.body.appendChild(shelf.firstChild);
 
   var open = null, hl = 0;
@@ -174,6 +178,7 @@
     }
     $('td-traynow').textContent = p.name;
     wear(p);
+    document.dispatchEvent(new CustomEvent('td-theme', { detail: { name: p.name, kept: !!keep } }));
   }
   function pick(i) { setTheme(K.PALETTES[i], true); hide(); }
 
@@ -249,6 +254,7 @@
     else if (k === 'w') setWall(root.dataset.wall === 'off');
     else if (k === 'c') press('[data-td-toggle="crt"]');
     else if (k === 'm') press('[data-td-toggle="theme"]');
+    else if ((k === 'n' || k === 'p') && window.__tdShell) window.__tdShell.step(k === 'n' ? 1 : -1);
     else if (k === '[') press('.td-pager a.prev');
     else if (k === ']') press('.td-pager a.next');
     else if (/^[123]$/.test(k)) {
@@ -257,73 +263,69 @@
     }
   });
 
-  /* ------------------------------------------------ the scroll choreography
-     From the wellness-with-kate build, by way of the Omarchy kiosk: the wall
-     behind the page grows, and the view pans down it, as you scroll, and each block of the
-     page rolls into focus as it passes through a band of the pane, the title
-     drifting up and away as you leave it. The kiosk's gentle numbers, because
-     this is text being read, with the band raised so a heading you jump to
-     lands in focus, and released over the last half-screen so the end of a
-     page is a place to arrive at.
-
-     The pane is #tube, not the window. With the tube on, the blocks stand
-     still: the tube bends one snapshot of the whole page, and a style written
-     into it on every frame would ask for a new snapshot on every frame. The
-     wall is outside the tube and keeps growing either way. */
-  var tube = document.getElementById('tube');
-  /* 40% of growth and 42vh of pan over a whole page: the box starts 6vh past
-     the screen's foot and ends 1.06 + 1.12 × 0.4 − 0.42 = 1.09 screens down */
-  var ZOOM = 0.4, PAN = 42;
-  var BLOCKS = '.reg-tabs, .reg-panel > *, .plain > *, .td-doc > .src-head, .td-doc > .src, .td-doc > .td-pager, .td-doc > .td-foot';
-  var tubed = function () { return root.dataset.crt === 'on' && root.dataset.theme !== 'paper'; };
-  var ticking = false, still = true;
+  /* ------------------------------------------------------ the wall, moving
+     The wall grows a little and the view sinks down it as you go down the page.
+     The words over it hold still: until 29 December 2026 each block also rolled
+     into focus out of a blur, which left the foot of every screen unreadable on
+     a phone and a tall table dimmed while you read it. 12% of growth and 12vh
+     of sinking: the box starts 6vh past the screen's foot, and ends
+     -6 + 112 × 1.12 - 12 = 107vh down, so no edge ever shows. */
+  var ZOOM = 0.12, SINK = 12, ticking = false;
   function frame() {
     ticking = false;
-    var y = tube.scrollTop, vh = tube.clientHeight, max = Math.max(0, tube.scrollHeight - vh);
-    var p = max > 0 ? Math.min(1, y / max) : 0;
+    var max = Math.max(0, scroller.scrollHeight - scroller.clientHeight), p = max ? Math.min(1, scroller.scrollTop / max) : 0;
     back.style.setProperty('--s', (1 + p * ZOOM).toFixed(4));
-    back.style.setProperty('--pan', (p * PAN).toFixed(2));
-    if (tubed()) { if (!still) settle(); return; }
-    still = false;
-    var t0 = tube.getBoundingClientRect().top + tube.clientTop;
-    var top = t0 + vh * 0.04, bot = t0 + vh * 0.9, band = bot - top;
-    var release = max <= 0 ? 1 : Math.max(0, Math.min(1, 1 - (max - y) / (vh * 0.5)));
-    var list = tube.querySelectorAll(BLOCKS);
-    for (var i = 0; i < list.length; i++) {
-      var el = list[i], r = el.getBoundingClientRect();
-      if (!r.height || r.bottom < t0 - vh || r.top > t0 + 2 * vh) continue;
-      /* a block is in focus once a third of a screen of it, or all of it, is in the band,
-         so a tall table does not sit dimmed in the middle of the pane while you read it */
-      var f = Math.max(0, Math.min(1, (Math.min(r.bottom, bot) - Math.max(r.top, top)) / (Math.min(band, r.height, vh * 0.33) || 1)));
-      var v = (f + (1 - f) * release).toFixed(3);
-      if (el.style.getPropertyValue('--f') !== v) el.style.setProperty('--f', v);
-      if (!el.classList.contains('choreo')) el.classList.add('choreo');
-      el.classList.toggle('out', v < 0.999);
-    }
-    var h1 = tube.querySelector('.td-doc > h1');
-    if (h1) h1.style.setProperty('--p', Math.min(1, y / (vh * 0.6)).toFixed(3));
-  }
-  /* back to plain blocks, once, when the tube comes on */
-  function settle() {
-    still = true;
-    tube.querySelectorAll('.choreo').forEach(function (el) { el.classList.remove('choreo', 'out'); el.style.removeProperty('--f'); });
-    var h1 = tube.querySelector('.td-doc > h1'); if (h1) h1.style.removeProperty('--p');
+    back.style.setProperty('--pan', (p * SINK).toFixed(2));
   }
   function onScroll() { if (!ticking) { ticking = true; requestAnimationFrame(frame); } }
-  if (tube && !matchMedia('(prefers-reduced-motion: reduce)').matches) {
-    root.classList.add('choreo-on');
-    tube.addEventListener('scroll', onScroll, { passive: true });
+  if (!matchMedia('(prefers-reduced-motion: reduce)').matches) {
+    (tube || window).addEventListener('scroll', onScroll, { passive: true });
     addEventListener('resize', onScroll, { passive: true });
-    /* a register switch, the tube or paper, a theme: the blocks on screen change */
-    document.addEventListener('change', onScroll);
-    new MutationObserver(onScroll).observe(root, { attributes: true, attributeFilter: ['data-crt', 'data-theme'] });
+    document.addEventListener('change', onScroll);      // another version of the page is another length
     frame();
   }
+
+  /* ------------------------------------------------------------- tooltips
+     One glass card for the whole site. Every title is taken over the first time
+     it is pointed at, and kept for a screen reader; "Theme (t)" draws the key as
+     a cap. It opens after a short rest, at once from the keyboard, never takes
+     the pointer, and a finger never sees it. */
+  (function () {
+    var tip = document.createElement('div'), cur = null, wait = 0, shut = 0;
+    tip.className = 'tip'; tip.setAttribute('role', 'tooltip'); document.body.appendChild(tip);
+    function said(t) {
+      var n = t && t.closest && t.closest('[title], [data-tip]'); if (!n || n instanceof SVGElement) return null;
+      if (n.title) {
+        n.dataset.tip = n.title; n.removeAttribute('title');
+        if (!n.hasAttribute('aria-label')) n.setAttribute('aria-description', n.dataset.tip);
+      }
+      return n.dataset.tip ? n : null;
+    }
+    function show(n) {
+      var m = /^(.*\S)\s+\(([^()\s]{1,3})\)$/.exec(n.dataset.tip);
+      cur = n; tip.textContent = m ? m[1] : n.dataset.tip;
+      if (m) { var k = document.createElement('kbd'); k.textContent = m[2]; tip.appendChild(k); }
+      var r = n.getBoundingClientRect(), w = tip.offsetWidth, h = tip.offsetHeight, under = r.top - h - 10 < 8;
+      tip.style.left = Math.round(Math.min(innerWidth - w - 8, Math.max(8, r.left + r.width / 2 - w / 2))) + 'px';
+      tip.style.top = Math.round(Math.min(under ? r.bottom + 10 : r.top - h - 10, innerHeight - h - 8)) + 'px';
+      tip.classList.add('on');
+    }
+    function gone() { clearTimeout(wait); if (cur) { cur = null; shut = Date.now(); tip.classList.remove('on'); } }
+    document.addEventListener('pointerover', function (e) {
+      if (e.pointerType === 'touch') return;
+      var n = said(e.target); if (n && n === cur) return; gone();
+      if (n) wait = setTimeout(function () { show(n); }, Date.now() - shut < 500 ? 40 : 320);
+    });
+    document.addEventListener('focusin', function (e) { var n = said(e.target); gone(); if (n && e.target.matches(':focus-visible')) show(n); });
+    document.addEventListener('focusout', gone); document.addEventListener('pointerdown', gone);
+    document.addEventListener('scroll', gone, { capture: true, passive: true });
+    document.addEventListener('keydown', function (e) { if (e.key === 'Escape') gone(); });
+  })();
 
   /* -------------------------------------------------------------- boot */
   setWall(root.dataset.wall !== 'off');
   setTheme(current, false);
-  window.__tdDocs = { setTheme: function (name) { var p = K.byName(name); if (p) setTheme(p, true); }, current: function () { return current.name; } };
+  window.__tdDocs = { wearTheme: function (name) { var p = K.byName(name); if (p && p !== current) setTheme(p, false); }, setTheme: function (name) { var p = K.byName(name); if (p) setTheme(p, true); }, current: function () { return current.name; } };
 })();
 
 /* A playing video's Pause button, painted into its tube island. The island
