@@ -148,7 +148,7 @@ pub(crate) enum Req {
     Skin(String),
     SkinSnapshot(mpsc::Sender<String>),
     /// Turn every pane in this window to a face. See [`Cmd::Bench`].
-    Bench(BenchFace),
+    Bench(BenchFace, mpsc::Sender<String>),
     /// Press an answer on the focused pane's bench. See [`Cmd::BenchChoose`].
     /// The sender carries the OUTCOME back to the socket — `ok pane 3`,
     /// `queued pane 3`, or an `err` — because "the message was accepted" is
@@ -1365,8 +1365,9 @@ fn handle_conn(
             }
         }
         Ok(Cmd::Bench(face)) => {
-            if tx.send(Req::Bench(face)).is_ok() {
-                "ok".into()
+            let (rtx, rrx) = mpsc::channel();
+            if tx.send(Req::Bench(face, rtx)).is_ok() {
+                bench_outcome(rrx)
             } else {
                 "err ui gone".into()
             }
@@ -1569,7 +1570,10 @@ pub fn start(cx: &mut Context<Workspace>) {
                     // window-wide gesture rather than a per-pane one because
                     // the caller has no pane ids to hand — and turning the
                     // whole window to face its work is what a demo wants.
-                    Req::Bench(face) => ws.set_all_faces(face, cx),
+                    Req::Bench(face, reply) => {
+                        ws.set_all_faces(face, cx);
+                        let _ = reply.send("ok".into());
+                    }
                     Req::BenchChoose(n, reply) => {
                         let _ = reply.send(ws.bench_choose(n, cx));
                     }

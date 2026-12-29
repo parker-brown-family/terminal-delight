@@ -39,6 +39,11 @@ reaches 1.0. Until then, `0.x` minor bumps may include breaking changes.
   session host was off.
 - **The caret can be seen at the end of every line** in the message and note boxes on
   the bench. Where a long line wrapped, or on an empty line, it was not drawn.
+- **Every search and name box takes a paste**, by any of the three chords, and copies and
+  cuts too: find, lookup, the language and logo pickers, a tab's name, the help sheet.
+- **Escape on the workbench no longer loses what you typed.** Ctrl+Z brings it back.
+- **Ctrl+V on the workbench of a plain shell does nothing.** It reached the shell behind it,
+  which then took your next key literally.
 
 ### Agents
 
@@ -102,6 +107,13 @@ reaches 1.0. Until then, `0.x` minor bumps may include breaking changes.
 - **A plugin's tool that says it failed is shown as failed**, with its own words, where the
   words of the failure used to be taken for the answer.
 - **Codex's token counts match its own total.** A turn it wrote twice was counted twice.
+- **A one-time permission is not used up where a line already allows the question.** It was,
+  when the line ran to or from a whole org.
+- **One line between two agents is one line.** An older version could save two, one from each
+  map, and the stronger counted. The weaker is kept, so look once at who may do what.
+- **A Yes or No that lands as the queue moves answers nobody.** The button under the pointer
+  could belong to another agent by the time the press arrived.
+- **One slow machine no longer holds up news of the others.**
 - **The savings card says when lean-ctx gave no answer.** It used to show that nothing
   had been saved.
 - **A model can be chosen while its list is being refreshed.** The list is asked for again
@@ -116,9 +128,10 @@ reaches 1.0. Until then, `0.x` minor bumps may include breaking changes.
 - **On Ubuntu 26.04 the times Claude's hook writes down are right.** Its `date` writes the
   milliseconds .005 as 500, so for the first tenth of every second a question or a reply
   was recorded up to 0.9 s late. The hook now asks bash for the time.
-- **The copies of a brief take a tenth of the space on btrfs and XFS.** Every save keeps
-  the page as it was, and eight copies of one page were eight times its size. What they
-  have in common is now on disk once. Copies made before this version stay as they are.
+- **Every copy of a brief is kept.** Each save keeps the page as it was, and the ninth used to
+  delete the first. None is deleted now. On btrfs and XFS the copies hold what they have
+  in common once, which is nine tenths of a page. Copies made before this version stay as
+  they are.
 - **Cleaning up worktrees keeps commits that are on no branch.** Git removes such a
   worktree without a word, and its commits with it. Settings now lists the
   worktree as kept and says why.
@@ -130,6 +143,9 @@ reaches 1.0. Until then, `0.x` minor bumps may include breaking changes.
 - **A settings file with a slip in it is kept.** After a hand edit with a mistake in it,
   the next star, logo, default or switch replaced the whole file. Yours is now left
   beside it as `<file>.unreadable`.
+- **Going back to an older version keeps your tabs and stars.** One value it did not know made
+  the whole list read as empty. It now leaves out that line alone and keeps the file.
+- **Two windows adding a project at the same moment both add it.**
 - **A settings file that is a link stays a link.** Saving a setting, turning on the
   briefing hook or choosing the default terminal replaced the link with a plain copy,
   and left the dotfiles repository behind it unchanged.
@@ -156,6 +172,12 @@ reaches 1.0. Until then, `0.x` minor bumps may include breaking changes.
 - **What you write in the side panel is saved when you hide the panel, and when the
   terminal's tab or the window closes.** It is never saved over a file that has
   changed on disk since you opened it.
+- **An edit the file's other writer got in front of is not lost with the window.** It waits,
+  and is there when you next edit that file.
+- **The caret in the side panel's editor stands between the letters it is between**, in
+  Chinese, Japanese and Korean too, and a click lands in the nearer gap.
+- **Ctrl+Shift+W asks about closing the tab from the side panel too.**
+- **A note written while another is being saved is kept** when the page closes at once.
 - **Find looks through what you have written**, where it used to search the file as
   it was before.
 - **A file with both kinds of line ending keeps each line's own**, and Enter in front
@@ -264,6 +286,11 @@ reaches 1.0. Until then, `0.x` minor bumps may include breaking changes.
   next update cannot be misjudged.
 - **A window onto another machine, opened from a torn-off window, starts clean.**
   It used to start that window's agent again on this machine.
+- **A pane popped out into its own window is not also in the bay.** Its agent was running
+  twice in one conversation.
+- **A pane put back never makes a fifth in a tab.** It gets a tab of its own.
+- **A tab you are dragging stays the one you picked up** when an agent opens or closes
+  another meanwhile.
 - **A machine that stops answering cannot hold a call forever**, and the way to take
   back a restricted agent's permission stays open for as long as the agent runs.
 - **An oddly worded usage limit no longer closes the window.**

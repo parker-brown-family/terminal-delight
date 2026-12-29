@@ -613,8 +613,12 @@ impl Workspace {
                                     n += 1;
                                 }
                                 let token = token_for(n);
-                                c.text.insert_capped(&token, 20_000);
-                                c.pastes.push((token, text));
+                                // Whole or not at all: half a token stands
+                                // for nothing when the sentence is sent.
+                                if c.text.room(20_000) >= token.chars().count() {
+                                    c.text.insert_capped(&token, 20_000);
+                                    c.pastes.push((token, text));
+                                }
                             } else {
                                 c.text.insert_capped(&text, 20_000);
                             }

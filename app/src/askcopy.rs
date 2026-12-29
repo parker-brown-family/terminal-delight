@@ -589,15 +589,14 @@ fn run_codex(plan: &CopyPlan, question: &str) -> Result<Answer, End> {
 
 /// `<exe> --version`, in the copy's own environment.
 fn command_version(plan: &CopyPlan) -> Result<String, End> {
-    let out = Command::new(&plan.exe)
+    let mut asked = Command::new(&plan.exe);
+    asked
         .arg("--version")
         .env_clear()
-        .envs(plan.env.iter().map(|(k, v)| (k, v)))
-        .stdin(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .output()
+        .envs(plan.env.iter().map(|(k, v)| (k, v)));
+    let out = crate::engstate::run_command(asked, "it", Duration::from_secs(20), 1 << 16, 0)
         .map_err(|_| End::Failed("the agent's program could not be asked its version".into()))?;
-    Ok(String::from_utf8_lossy(&out.stdout)
+    Ok(String::from_utf8_lossy(&out.out)
         .lines()
         .next()
         .unwrap_or("")

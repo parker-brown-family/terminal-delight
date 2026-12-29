@@ -458,6 +458,11 @@ fn unpack(home: &Path, id: &str, src: &str) -> Result<PathBuf, String> {
     Ok(path)
 }
 
+/// How long one collector may take, and a whole round of them. They talk to
+/// vendors, and one that never answers would keep the card on "refreshing".
+const ONE_BUDGET: std::time::Duration = std::time::Duration::from_secs(120);
+const ALL_BUDGET: std::time::Duration = std::time::Duration::from_secs(300);
+
 /// Run one collector and publish its record. Returns the record's id on success.
 ///
 /// The collector's stdout is parsed before anything is written: a collector that
@@ -465,10 +470,9 @@ fn unpack(home: &Path, id: &str, src: &str) -> Result<PathBuf, String> {
 /// for the panel to read as truth. The write is atomic for the same reason.
 pub fn collect_one(home: &Path, id: &str, src: &str) -> Result<String, String> {
     let script = unpack(home, id, src)?;
-    let out = std::process::Command::new("python3")
-        .arg(&script)
-        .stdin(std::process::Stdio::null())
-        .output()
+    let mut python = std::process::Command::new("python3");
+    python.arg(&script);
+    let out = crate::engstate::run_command(python, "python3", ONE_BUDGET, 4 << 20, 64 << 10)
         .map_err(|e| {
             if e.kind() == std::io::ErrorKind::NotFound {
                 "python3 not found — the bundled collectors need it".to_string()
@@ -476,12 +480,12 @@ pub fn collect_one(home: &Path, id: &str, src: &str) -> Result<String, String> {
                 format!("python3: {e}")
             }
         })?;
-    if !out.status.success() {
-        let err = String::from_utf8_lossy(&out.stderr);
+    if out.code != 0 {
+        let err = String::from_utf8_lossy(&out.err);
         let line = err.lines().last().unwrap_or("collector failed").trim();
         return Err(format!("{id}: {line}"));
     }
-    let text = String::from_utf8_lossy(&out.stdout);
+    let text = String::from_utf8_lossy(&out.out);
     let v: Value = serde_json::from_str(text.trim())
         .map_err(|e| format!("{id}: collector printed no usable JSON ({e})"))?;
     let rec = Record::from_json(&v).ok_or_else(|| format!("{id}: record has no id"))?;
@@ -620,20 +624,20 @@ pub fn refresh(home: &Path) -> Result<(), String> {
     let Some((cmd, args)) = refresh_command(home) else {
         return Err(p.usage_err_no_collector.into());
     };
-    let out = std::process::Command::new(&cmd)
-        .args(&args)
-        .stdin(std::process::Stdio::null())
-        .output()
-        .map_err(|e| {
+    let mut updater = std::process::Command::new(&cmd);
+    updater.args(&args);
+    let out = crate::engstate::run_command(updater, &cmd, ALL_BUDGET, 4 << 20, 64 << 10).map_err(
+        |e| {
             crate::lang::fill(
                 p.usage_err_could_not_run,
                 &[("cmd", &cmd), ("e", &e.to_string())],
             )
-        })?;
-    if out.status.success() {
+        },
+    )?;
+    if out.code == 0 {
         Ok(())
     } else {
-        let err = String::from_utf8_lossy(&out.stderr);
+        let err = String::from_utf8_lossy(&out.err);
         let line = err
             .lines()
             .next()

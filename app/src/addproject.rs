@@ -868,17 +868,12 @@ pub fn load_projects(config: &Path) -> Result<Vec<Added>, String> {
 /// Two windows adding at once take turns on a lock file beside it, and each
 /// writes a temp file of its own, so neither loses the other's line (Codex's
 /// review, round one). The lock is released when the file closes.
-fn append_block(path: &Path, header: &str, block: &str) -> Result<(), String> {
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-    }
-    let lock = std::fs::OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .open(path.with_extension("toml.lock"))
-        .map_err(|e| e.to_string())?;
-    lock.lock().map_err(|e| e.to_string())?;
+fn append_block(
+    path: &Path,
+    header: &str,
+    block: &str,
+    _held: &std::fs::File,
+) -> Result<(), String> {
     let existing = match std::fs::read_to_string(path) {
         Ok(text) => text,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => header.to_string(),
@@ -898,6 +893,8 @@ fn append_block(path: &Path, header: &str, block: &str) -> Result<(), String> {
 /// Remember an added project, once: the same folder on the same machine is
 /// not written twice. Returns whether anything was written.
 pub fn remember_project(config: &Path, added: &Added) -> Result<bool, String> {
+    // Held from the look to the write, so two windows cannot both find it new.
+    let held = crate::session::hold(&projects_path(config)).map_err(|e| e.to_string())?;
     let known = load_projects(config)?;
     if known
         .iter()
@@ -909,7 +906,7 @@ pub fn remember_project(config: &Path, added: &Added) -> Result<bool, String> {
         project: vec![added.clone()],
     })
     .map_err(|e| e.to_string())?;
-    append_block(&projects_path(config), PROJECTS_HEADER, &block)?;
+    append_block(&projects_path(config), PROJECTS_HEADER, &block, &held)?;
     Ok(true)
 }
 
@@ -932,6 +929,7 @@ pub fn add_machine(config: &Path, alias: &str) -> Result<Machine, String> {
     if !entry::valid_destination(alias) {
         return Err(format!("{alias:?} is not an ssh destination"));
     }
+    let held = crate::session::hold(&entry::machines_path(config)).map_err(|e| e.to_string())?;
     let known = entry::load_machines(config)?;
     if let Some(m) = known.iter().find(|m| m.ssh.as_deref() == Some(alias)) {
         return Ok(m.clone());
@@ -948,7 +946,12 @@ pub fn add_machine(config: &Path, alias: &str) -> Result<Machine, String> {
         }],
     })
     .map_err(|e| e.to_string())?;
-    append_block(&entry::machines_path(config), MACHINES_HEADER, &block)?;
+    append_block(
+        &entry::machines_path(config),
+        MACHINES_HEADER,
+        &block,
+        &held,
+    )?;
     Ok(Machine {
         name: alias.to_string(),
         ssh: Some(alias.to_string()),

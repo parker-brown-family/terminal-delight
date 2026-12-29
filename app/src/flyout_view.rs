@@ -406,6 +406,23 @@ impl FileEdit {
     }
 }
 
+/// Where writing that could not be saved waits when its window goes, beside
+/// the notes TD keeps on documents.
+fn unsaved_root(cx: &App) -> PathBuf {
+    crate::docview::notes_root(cx).with_file_name("unsaved-edits")
+}
+
+/// The file `path`'s waiting writing is kept in: the path itself, spelled as
+/// one name, so a person looking in the folder can tell whose it is.
+fn unsaved_at(root: &Path, path: &Path) -> PathBuf {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let mut h = DefaultHasher::new();
+    path.hash(&mut h);
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let name: String = name.chars().take(60).collect();
+    root.join(format!("{:016x}-{name}", h.finish()))
+}
+
 /// Write `text` over the file at `path` in one step: into a file beside it,
 /// then renamed over it, keeping its permissions, so a reader never sees half
 /// of it. A link is followed, so the link stays a link.
@@ -1368,6 +1385,26 @@ impl Ink {
     }
 }
 
+/// A line of the text being edited, laid out as [`code_text`] draws it.
+fn lay_line(
+    window: &gpui::Window,
+    line: &str,
+    face: &gpui::Font,
+    size: Pixels,
+) -> gpui::ShapedLine {
+    let mut text = crate::textedit::shown(line);
+    let mut cut = text.len().min(LINE_DRAWN);
+    while !text.is_char_boundary(cut) {
+        cut -= 1;
+    }
+    text.truncate(cut);
+    let mut run = window.text_style().to_run(text.len());
+    run.font = face.clone();
+    window
+        .text_system()
+        .shape_line(text.into(), size, &[run], None)
+}
+
 /// A line of code, coloured. `inside` carries a block comment across lines.
 /// `marks` are byte ranges of `text` lit with `mark` over the colours: the
 /// words that changed inside a changed line, or the places a find found.
@@ -2150,7 +2187,18 @@ impl Workspace {
         }
         if f.edit.is_none() {
             match std::fs::read_to_string(path) {
-                Ok(text) => f.edit = Some(FileEdit::new(text)),
+                Ok(text) => {
+                    let mut edit = FileEdit::new(text);
+                    // Writing a window went away with comes back as it was,
+                    // and the first save asks before it writes over the file.
+                    let kept = unsaved_at(&unsaved_root(cx), path);
+                    if let Ok(mine) = std::fs::read_to_string(&kept) {
+                        edit.ed.rewrite(&mine);
+                        edit.note = Some(self.lang.strings().flyout.edit_conflict.to_string());
+                        edit.force = true;
+                    }
+                    f.edit = Some(edit);
+                }
                 Err(e) => {
                     f.face_note = Some(e.to_string());
                     cx.notify();
@@ -2186,6 +2234,7 @@ impl Workspace {
         };
         let saved = ed.save(path, f_strings);
         if saved == Ok(true) {
+            let _ = std::fs::remove_file(unsaved_at(&unsaved_root(cx), path));
             self.file_read(t, path.clone(), true, cx);
         }
         if saved != Ok(false) {
@@ -2215,6 +2264,25 @@ impl Workspace {
         kept
     }
 
+    /// The window is going: save every edit, and put what was refused where
+    /// the next one to edit that file finds it.
+    pub(crate) fn edits_leave_for_good(&mut self, cx: &App) {
+        let root = unsaved_root(cx);
+        for t in self.edits_leave(|_| true) {
+            let (Target::File { path }, Some(Live::File(f))) = (&t, self.flyout.live.get(&t))
+            else {
+                continue;
+            };
+            let Some(ed) = &f.edit else { continue };
+            let at = unsaved_at(&root, path);
+            let kept = std::fs::create_dir_all(&root)
+                .and_then(|()| crate::session::write_atomic(&at, &ed.ed.text()));
+            if let Err(e) = kept {
+                eprintln!("terminal-delight: an unsaved edit could not be kept: {e}");
+            }
+        }
+    }
+
     /// Stop editing, saving first. An edit that could not be saved stays,
     /// saying why.
     fn edit_stop(&mut self, t: &Target, cx: &mut Context<Self>) -> bool {
@@ -2229,20 +2297,24 @@ impl Workspace {
     }
 
     /// A click on a line of the source being edited: the caret goes where it
-    /// landed. `x` is the window x of the click.
+    /// landed. `x` is the window x of the click, and `line_as_drawn` lays a
+    /// line out in the panel's own type.
     fn edit_click(
         &mut self,
         t: &Target,
         line: usize,
         x: Pixels,
-        char_w: f32,
+        line_as_drawn: impl Fn(&str) -> gpui::ShapedLine,
         cx: &mut Context<Self>,
     ) {
         if let Some(Live::File(f)) = self.flyout.live.get_mut(t) {
             if let Some(ed) = f.edit.as_mut() {
                 let col = match (ed.text_x.get(), ed.ed.lines().get(line)) {
                     (Some(x0), Some(text)) => {
-                        crate::textedit::col_at_shown(text, f32::from(x - x0) / char_w.max(1.))
+                        let laid = line_as_drawn(text);
+                        crate::textedit::col_near(text, f32::from(x - x0), |byte| {
+                            f32::from(laid.x_for_index(byte))
+                        })
                     }
                     _ => 0,
                 };
@@ -3441,6 +3513,11 @@ impl Workspace {
         }
         if m.control && m.shift && key == "r" {
             self.flyout_toggle(window, cx);
+            return true;
+        }
+        // The tab's own close, asked about as it is from a pane.
+        if m.control && m.shift && !m.alt && key == "w" {
+            self.confirm_close_active_tab(cx);
             return true;
         }
         if m.control && !m.shift && !m.alt && key == "w" {
@@ -5422,24 +5499,9 @@ impl Workspace {
                 t.widest,
             ),
         };
-        let caret = edit.map(|e| {
-            let shown =
-                e.ed.lines()
-                    .get(e.ed.line)
-                    .map_or(0, |l| crate::textedit::shown_col(l, e.ed.col));
-            (e.ed.line, shown)
-        });
+        let caret = edit.map(|e| (e.ed.line, e.ed.col));
         let text_x = edit.map(|e| e.text_x.clone());
-        let char_w = {
-            let ts = cx.text_system();
-            ts.advance(
-                ts.resolve_font(&gpui::font(th.font_family.clone())),
-                code_px,
-                'M',
-            )
-            .map(|w| f32::from(w.width))
-            .unwrap_or(f32::from(code_px) * 0.6)
-        };
+        let face = gpui::font(th.font_family.clone());
         let me = cx.entity().downgrade();
         let edit_key = key.clone();
         let caret_ink = th.accent;
@@ -5532,14 +5594,27 @@ impl Workspace {
                                     .when_some(
                                         caret.filter(|(line, _)| *line == i),
                                         |d, (_, col)| {
+                                            let (line, face) = (lines[i].clone(), face.clone());
+                                            let wide = px((1.5 * s).max(1.));
                                             d.child(
-                                                div()
-                                                    .absolute()
-                                                    .top_0()
-                                                    .bottom_0()
-                                                    .left(px(col as f32 * char_w))
-                                                    .w(px((1.5 * s).max(1.)))
-                                                    .bg(caret_ink),
+                                                canvas(
+                                                    |_, _, _| {},
+                                                    move |b, _, w, _| {
+                                                        let at =
+                                                            crate::textedit::shown_byte(&line, col);
+                                                        let x = lay_line(w, &line, &face, code_px)
+                                                            .x_for_index(at);
+                                                        w.paint_quad(gpui::fill(
+                                                            Bounds::new(
+                                                                b.origin + gpui::point(x, px(0.)),
+                                                                gpui::size(wide, b.size.height),
+                                                            ),
+                                                            caret_ink,
+                                                        ));
+                                                    },
+                                                )
+                                                .absolute()
+                                                .inset_0(),
                                             )
                                         },
                                     ),
@@ -5547,12 +5622,14 @@ impl Workspace {
                             .when(caret.is_some(), |d| {
                                 let me = me.clone();
                                 let k = edit_key.clone();
+                                let face = face.clone();
                                 d.cursor_text().on_mouse_down(
                                     MouseButton::Left,
-                                    move |ev: &MouseDownEvent, _w, cx| {
+                                    move |ev: &MouseDownEvent, w, cx| {
                                         cx.stop_propagation();
                                         let x = ev.position.x;
-                                        me.update(cx, |ws, cx| ws.edit_click(&k, i, x, char_w, cx))
+                                        let lay = |line: &str| lay_line(w, line, &face, code_px);
+                                        me.update(cx, |ws, cx| ws.edit_click(&k, i, x, lay, cx))
                                             .ok();
                                     },
                                 )
@@ -7955,6 +8032,7 @@ case \"$1 $2\" in
         let (ws, cx) = flyout_window(cx);
         redraw(cx);
         let dir = crate::testsync::Scratch::new("flyout-leave");
+        cx.update(|_, cx| crate::docview::set_notes_root(cx, dir.join("state/notes")));
         let [mine, theirs, put_by, last] =
             ["mine.md", "theirs.md", "put-by.md", "last.md"].map(|n| dir.join(n));
         for f in [&mine, &theirs, &put_by, &last] {
@@ -8003,6 +8081,39 @@ case \"$1 $2\" in
         cx.run_until_parked();
         assert_eq!(read(&last), "x# Page\n", "saved when the window closed");
         assert_eq!(read(&theirs), "# Theirs\n");
+
+        // What was refused is not gone with the window. The next one to edit
+        // the file starts from it, and saves over the file only when asked.
+        let kept = unsaved_at(&dir.join("state/unsaved-edits"), &theirs);
+        assert_eq!(read(&kept), "x# Page\n");
+        let (ws, cx) = flyout_window(cx);
+        cx.update(|_, cx| crate::docview::set_notes_root(cx, dir.join("state/notes")));
+        redraw(cx);
+        write_an_x(&ws, &theirs, cx);
+        cx.simulate_keystrokes("ctrl-s");
+        redraw(cx);
+        assert_eq!(read(&theirs), "xx# Page\n");
+        assert!(!kept.exists(), "saved, so nothing waits");
+    }
+
+    /// Ctrl+Shift+W asks about closing the tab whichever side of the window
+    /// has the keyboard.
+    #[gpui::test]
+    fn the_side_panel_asks_about_closing_the_tab_too(cx: &mut gpui::TestAppContext) {
+        let _warp = crate::warp::WARP_SERIAL
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let (ws, cx) = flyout_window(cx);
+        redraw(cx);
+        let dir = crate::testsync::Scratch::new("flyout-close-tab");
+        let page = dir.join("a.md");
+        std::fs::write(&page, "# Page\n").unwrap();
+        write_an_x(&ws, &page, cx);
+        cx.simulate_keystrokes("ctrl-shift-w");
+        ws.read_with(cx, |ws, _| {
+            assert!(ws.flyout.focused, "the panel had the keys");
+            assert_eq!(ws.confirm_close, ws.tab_id(ws.active));
+        });
     }
 
     /// A find lights the text being written, and the light goes with the next

@@ -18,6 +18,7 @@ pub(crate) struct AdminState {
     builds: Option<Result<BuildCount, String>>,
     prune_armed: bool,
     prune_busy: bool,
+    plan_busy: bool,
     prune_done: Option<Result<String, String>>,
     /// Why removal refuses on this machine; `None` when it may run.
     protected: Option<String>,
@@ -292,36 +293,57 @@ impl Workspace {
     /// and open it where the person can read every line.
     fn admin_review(&mut self, cx: &mut Context<Self>) {
         let retention = self.admin.retention.0;
-        let written = Roots::current().and_then(|roots| {
-            let plan = uninstall::make_plan(&roots, retention, &uninstall::now_stamp());
-            uninstall::write_review(&roots, &plan)
-        });
-        match written {
-            Ok(r) => {
-                self.admin.reviewed = Some((retention, r.json, r.sha256));
-                self.admin.remove_armed = false;
-                if self.doc_here(&r.md, cx).starts_with("err") {
-                    pane::open_with_system(&r.md.to_string_lossy());
-                }
+        self.admin_plan(uninstall::write_review, cx, move |ws, r, _| {
+            // The choice moved while the plan was made: this one is for another.
+            if ws.admin.retention.0 == retention {
+                ws.admin.reviewed = Some((retention, r.json, r.sha256));
+                ws.admin.remove_armed = false;
             }
-            Err(e) => self.admin.remove_done = Some(Err(e)),
-        }
+            r.md
+        });
     }
 
     fn admin_handoff(&mut self, cx: &mut Context<Self>) {
-        let retention = self.admin.retention.0;
-        let written = Roots::current().and_then(|roots| {
-            let plan = uninstall::make_plan(&roots, retention, &uninstall::now_stamp());
-            uninstall::write_handoff(&roots, &plan)
-        });
-        match written {
-            Ok(path) => {
-                if self.doc_here(&path, cx).starts_with("err") {
-                    pane::open_with_system(&path.to_string_lossy());
-                }
-            }
-            Err(e) => self.admin.remove_done = Some(Err(e)),
+        self.admin_plan(uninstall::write_handoff, cx, |_, path, _| path);
+    }
+
+    /// Make the plan and write it, away from the drawing: it looks through every
+    /// folder this program keeps. `then` says which page to open.
+    fn admin_plan<T: Send + 'static>(
+        &mut self,
+        write: fn(&Roots, &uninstall::plan::Plan) -> Result<T, String>,
+        cx: &mut Context<Self>,
+        then: impl FnOnce(&mut Self, T, &mut Context<Self>) -> std::path::PathBuf + 'static,
+    ) {
+        if self.admin.plan_busy {
+            return;
         }
+        self.admin.plan_busy = true;
+        let retention = self.admin.retention.0;
+        cx.spawn(async move |this, cx| {
+            let written = cx
+                .background_executor()
+                .spawn(async move {
+                    let roots = Roots::current()?;
+                    let plan = uninstall::make_plan(&roots, retention, &uninstall::now_stamp());
+                    write(&roots, &plan)
+                })
+                .await;
+            let _ = this.update(cx, |ws, cx| {
+                ws.admin.plan_busy = false;
+                match written {
+                    Ok(made) => {
+                        let page = then(ws, made, cx);
+                        if ws.doc_here(&page, cx).starts_with("err") {
+                            pane::open_with_system(&page.to_string_lossy());
+                        }
+                    }
+                    Err(e) => ws.admin.remove_done = Some(Err(e)),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn admin_remove(&mut self, cx: &mut Context<Self>) {

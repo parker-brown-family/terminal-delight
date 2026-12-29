@@ -76,7 +76,35 @@ fn the_forwarded_socket_is_kept_out_of_the_folder_local_sessions_are_found_in() 
     // What a plain launch scans is the runtime folder itself.
     assert_ne!(sock.parent(), Some(runtime));
     // And the key it binds is not one a workspace would mint.
-    assert_eq!(far.local_key(), "far-Far-Box-2");
+    assert!(far.local_key().starts_with("far-Far-Box-2-"));
+}
+
+/// Two machines, or two sessions, never share a window's files here.
+#[test]
+fn no_two_far_sessions_share_a_local_key() {
+    let key = |name: &str, session: &str| {
+        FarSession {
+            name: name.into(),
+            dest: "d".into(),
+            session: session.into(),
+        }
+        .local_key()
+    };
+    let long = "m".repeat(70);
+    let pairs = [
+        ("box a", "2"),
+        ("box-a", "2"),
+        ("box.a", "2"),
+        ("a", "1-2"),
+        ("a-1", "2"),
+        (&format!("{long}x"), "2"),
+        (&format!("{long}y"), "2"),
+    ];
+    let keys: std::collections::HashSet<_> = pairs.iter().map(|(n, s)| key(n, s)).collect();
+    assert_eq!(keys.len(), pairs.len(), "{keys:?}");
+    for k in &keys {
+        assert_eq!(&instance::sanitize_key(k), k, "a key is filed as it is");
+    }
 }
 
 #[test]

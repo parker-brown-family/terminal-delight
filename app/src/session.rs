@@ -157,12 +157,33 @@ pub fn write_atomic(path: &Path, body: &str) -> io::Result<()> {
 pub fn write_settings<T: serde::de::DeserializeOwned>(path: &Path, body: &str) -> io::Result<()> {
     if let Ok(theirs) = std::fs::read_to_string(path) {
         if toml::from_str::<T>(&theirs).is_err() {
-            let mut kept = path.as_os_str().to_owned();
-            kept.push(".unreadable");
-            write_atomic(Path::new(&kept), &theirs)?;
+            keep_unreadable(path, &theirs)?;
         }
     }
     write_atomic(path, body)
+}
+
+/// Keep `text`, what `path` held and this build could not read, beside it as
+/// `<name>.unreadable`, before something writes over it.
+pub fn keep_unreadable(path: &Path, text: &str) -> io::Result<()> {
+    let mut kept = path.as_os_str().to_owned();
+    kept.push(".unreadable");
+    write_atomic(Path::new(&kept), text)
+}
+
+/// Take the lock on `path`, for a change that reads the file and writes it
+/// back: two windows then do it one after the other. Dropping it lets go.
+pub fn hold(path: &Path) -> io::Result<File> {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let lock = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(path.with_extension("toml.lock"))?;
+    lock.lock()?;
+    Ok(lock)
 }
 
 /// Where to stage a write to `path`: beside it, so the rename stays on one

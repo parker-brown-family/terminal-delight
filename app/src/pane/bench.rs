@@ -673,7 +673,7 @@ impl TerminalView {
             }
             Hit::Arm => {
                 if self.wb_compose.is_none() {
-                    self.wb_compose = Some(crate::workbench::Line::new());
+                    self.wb_compose = Some(self.fresh_draft());
                 }
                 window.focus(&self.focus_handle, cx);
             }
@@ -1083,7 +1083,7 @@ impl TerminalView {
                 }
                 Peel::Typing => {
                     self.wb_draft_verb = None;
-                    self.wb_compose = None;
+                    self.wb_put_away = self.wb_compose.take().map(|l| l.put_away());
                     cx.notify();
                 }
                 Peel::Card => {
@@ -1105,6 +1105,27 @@ impl TerminalView {
         if crate::workbench::is_paste_chord(&ks.key, ks.modifiers.control, ks.modifiers.shift)
             && self.bench_takes_paste(cx)
         {
+            return true;
+        }
+        // A paste with nothing here to take it stops here too. It went on to the
+        // shell as a raw ctrl+v, which made the shell take the next key literally.
+        if crate::workbench::is_paste_chord(&ks.key, ks.modifiers.control, ks.modifiers.shift) {
+            return true;
+        }
+        // Escape put a draft away; ctrl+z brings it back.
+        let m = &ks.modifiers;
+        if !talking
+            && m.control
+            && !m.alt
+            && !m.shift
+            && ks.key == "z"
+            && self.wb_put_away.is_some()
+        {
+            let mut line = self.fresh_draft();
+            line.undo();
+            self.wb_compose = Some(line);
+            self.composer_follows();
+            cx.notify();
             return true;
         }
         if talking {
@@ -1306,7 +1327,7 @@ impl TerminalView {
                 // Start talking, carrying the character that started it —
                 // so there is no "click here first". Locally: the draft is
                 // a document, and nothing leaves it until SEND.
-                self.wb_compose = Some(crate::workbench::Line::new());
+                self.wb_compose = Some(self.fresh_draft());
                 self.wb_recall = None;
                 if let (Some(line), Some(c)) = (self.wb_compose.as_mut(), ks.key_char.as_deref()) {
                     line.insert(c);
@@ -1508,6 +1529,12 @@ impl TerminalView {
             return false;
         }
         true
+    }
+
+    /// An empty draft. When Escape put one away since the last, its words are one
+    /// ctrl+z behind this one.
+    fn fresh_draft(&mut self) -> crate::workbench::Line {
+        self.wb_put_away.take().unwrap_or_default()
     }
 
     /// Walk back (`up`) or forward (`down`) through what this bench has sent.
@@ -3302,7 +3329,7 @@ impl TerminalView {
     /// selection the way every text box on this desk does (#615).
     pub(super) fn bench_click(&mut self, at: gpui::Point<gpui::Pixels>, cx: &mut Context<Self>) {
         if self.wb_compose.is_none() {
-            self.wb_compose = Some(crate::workbench::Line::new());
+            self.wb_compose = Some(self.fresh_draft());
             return;
         }
         let Some(layout) = self.wb_slots.layout.borrow().clone() else {
@@ -3475,7 +3502,7 @@ impl TerminalView {
         // no caret and the path would land at the end of a line nobody could
         // see yet.
         if self.wb_compose.is_none() {
-            self.wb_compose = Some(crate::workbench::Line::new());
+            self.wb_compose = Some(self.fresh_draft());
         }
         self.bench_click(flat, cx);
         window.focus(&self.focus_handle, cx);
@@ -3493,7 +3520,7 @@ impl TerminalView {
             return;
         }
         if self.wb_compose.is_none() {
-            self.wb_compose = Some(crate::workbench::Line::new());
+            self.wb_compose = Some(self.fresh_draft());
         }
         if let Some(line) = self.wb_compose.as_mut() {
             line.insert(&text);

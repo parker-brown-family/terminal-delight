@@ -310,8 +310,25 @@ impl Backend for MarkdownDoc {
         }
         self.reading = Task::ready(());
         // A note being kept is let finish: it is the person's words, and it
-        // holds nothing on the GPU.
-        std::mem::replace(&mut self.keeping, Task::ready(())).detach();
+        // holds nothing on the GPU. One written meanwhile was waiting for that
+        // to land, and is kept after it.
+        let keeping = std::mem::replace(&mut self.keeping, Task::ready(()));
+        let Some((doc, edits, contexts)) = self.notes.as_ref().and_then(|l| l.left_waiting())
+        else {
+            keeping.detach();
+            return;
+        };
+        let store = md_notes::store_in(&super::notes_root(cx), &doc);
+        cx.background_spawn(async move {
+            keeping.await;
+            if let Err(why) = md_notes::keep_with_evidence(&store, &doc, &edits, &contexts) {
+                eprintln!(
+                    "terminal-delight: a note could not be kept: {}",
+                    why.english()
+                );
+            }
+        })
+        .detach();
     }
 
     fn as_any_mut(&mut self) -> &mut dyn Any {

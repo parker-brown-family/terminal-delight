@@ -376,6 +376,12 @@ pub(crate) fn load_record(roots: &Roots) -> Record {
         .unwrap_or_default()
 }
 
+/// Held by whoever reads the record to change it, so that of two windows whose
+/// daily check ends together, one announces the build and the other sees it.
+pub(crate) fn hold_record(roots: &Roots) -> std::io::Result<fs::File> {
+    crate::session::hold(&record_path(roots))
+}
+
 pub(crate) fn save_record(roots: &Roots, r: &Record) -> Result<(), String> {
     let text = toml::to_string_pretty(r).map_err(|e| e.to_string())?;
     let path = record_path(roots);
@@ -887,11 +893,21 @@ fn commit_notes(from: Option<&str>, to: &str) -> (String, bool) {
         return (String::new(), false);
     };
     let commits = c["commits"].as_array().cloned().unwrap_or_default();
-    let marked = commits.iter().any(|k| {
-        k["commit"]["message"]
-            .as_str()
-            .is_some_and(|m| m.contains(HOST_RESTART_MARK))
-    });
+    let mut marked = carries_restart_mark(&commits);
+    // One answer holds the newest 250. A build further behind than that asks
+    // for the older ones a page at a time, oldest first.
+    let total = c["total_commits"].as_u64().unwrap_or(0) as usize;
+    for page in older_pages(total, commits.len()) {
+        if marked {
+            break;
+        }
+        let Ok(older) = fetch_json(&format!("{url}?per_page={PAGE}&page={page}")) else {
+            break;
+        };
+        marked = older["commits"]
+            .as_array()
+            .is_some_and(|k| carries_restart_mark(k));
+    }
     let mut lines: Vec<String> = commits
         .iter()
         .filter_map(|k| {
@@ -903,6 +919,23 @@ fn commit_notes(from: Option<&str>, to: &str) -> (String, bool) {
     lines.reverse();
     lines.truncate(20);
     (lines.join("\n"), marked)
+}
+
+/// Commits in one page of a comparison, the most GitHub gives when asked by page.
+const PAGE: usize = 100;
+
+/// The pages that hold what the first answer left out: it had the newest
+/// `got` of `total`, and pages count from the oldest. Twenty pages at most.
+fn older_pages(total: usize, got: usize) -> std::ops::RangeInclusive<usize> {
+    1..=total.saturating_sub(got).div_ceil(PAGE).min(20)
+}
+
+fn carries_restart_mark(commits: &[serde_json::Value]) -> bool {
+    commits.iter().any(|k| {
+        k["commit"]["message"]
+            .as_str()
+            .is_some_and(|m| m.contains(HOST_RESTART_MARK))
+    })
 }
 
 fn branch_head(branch: &str) -> Option<String> {
@@ -1098,35 +1131,15 @@ pub(crate) fn smoke(binary: &Path) -> Result<Option<BuildInfo>, String> {
 
 /// Stdout of `binary flag` when it exits 0 inside the budget.
 fn run_bounded(binary: &Path, flag: &str) -> Result<Option<String>, String> {
-    let mut child = Command::new(binary)
-        .arg(flag)
-        .env_remove("TD_SESSION")
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .map_err(|e| format!("the new build would not run: {e}"))?;
-    let started = Instant::now();
-    loop {
-        match child.try_wait() {
-            Ok(Some(status)) => {
-                let mut s = String::new();
-                if let Some(mut o) = child.stdout.take() {
-                    let _ = o.read_to_string(&mut s);
-                }
-                return Ok(status.success().then_some(s));
-            }
-            Ok(None) if started.elapsed() > SMOKE_BUDGET => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(format!(
-                    "the new build did not answer {flag} within {}s",
-                    SMOKE_BUDGET.as_secs()
-                ));
-            }
-            Ok(None) => std::thread::sleep(Duration::from_millis(50)),
-            Err(e) => return Err(format!("cannot wait for the new build: {e}")),
-        }
+    let mut command = Command::new(binary);
+    command.arg(flag).env_remove("TD_SESSION");
+    match crate::engstate::run_command(command, "the new build", SMOKE_BUDGET, 1 << 20, 0) {
+        Ok(ran) => Ok((ran.code == 0).then(|| String::from_utf8_lossy(&ran.out).into_owned())),
+        Err(e) if e.kind() == std::io::ErrorKind::TimedOut => Err(format!(
+            "the new build did not answer {flag} within {}s",
+            SMOKE_BUDGET.as_secs()
+        )),
+        Err(e) => Err(format!("the new build would not run: {e}")),
     }
 }
 
@@ -2272,6 +2285,23 @@ pub(crate) fn refusal(i: &Install) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// GitHub gives the newest 250 of a long comparison; the mark may be on
+    /// an older commit than those.
+    #[test]
+    fn a_build_far_behind_reads_the_older_commits_too() {
+        assert!(older_pages(12, 12).is_empty());
+        assert!(older_pages(250, 250).is_empty());
+        assert_eq!(older_pages(309, 250), 1..=1);
+        assert_eq!(older_pages(700, 250), 1..=5);
+        assert_eq!(older_pages(90_000, 250), 1..=20);
+        let k = |m: &str| serde_json::json!({"commit": {"message": m}});
+        assert!(!carries_restart_mark(&[k("One\n\nBody")]));
+        assert!(carries_restart_mark(&[
+            k("One"),
+            k(&format!("Two\n\n{HOST_RESTART_MARK}"))
+        ]));
+    }
 
     /// The lines name the branch and commit they were given, and with none given
     /// leave the choice to the repository.

@@ -618,6 +618,10 @@ impl Workspace {
         match std::fs::read_to_string(&path) {
             Ok(text) => inbox::decode(&text, Instant::now()).unwrap_or_else(|e| {
                 eprintln!("terminal-delight: inbox {} not read: {e}", path.display());
+                // The next save writes over it.
+                if let Err(e) = session::keep_unreadable(&path, &text) {
+                    eprintln!("terminal-delight: inbox not set aside: {e}");
+                }
                 inbox::Store::default()
             }),
             Err(_) => inbox::Store::default(),

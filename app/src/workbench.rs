@@ -634,6 +634,17 @@ impl Line {
         }
     }
 
+    /// The draft emptied, with what it held one [`Self::undo`] behind it.
+    pub fn put_away(mut self) -> Line {
+        if !self.text.is_empty() {
+            self.snapshot();
+        }
+        Line {
+            undo: self.undo,
+            ..Line::default()
+        }
+    }
+
     /// Remember the draft as it is, ahead of a change.
     fn snapshot(&mut self) {
         let last = self.undo.last();

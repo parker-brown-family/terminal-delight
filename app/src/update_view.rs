@@ -430,8 +430,11 @@ impl Workspace {
         while !matches!(
             hostctl::probe_host(instance::key()),
             hostctl::HostProbe::NoSocket
-        ) && Instant::now() < deadline
-        {
+        ) {
+            // The window that starts next would find the old host still there.
+            if Instant::now() >= deadline {
+                return Err("the session host did not stop within 5 seconds".into());
+            }
             std::thread::sleep(Duration::from_millis(50));
         }
         Ok(())
@@ -489,6 +492,7 @@ impl Workspace {
                 // goes on saying when a check last got through, and the next
                 // look, six hours on, asks again.
                 let Ok(found) = found else { return };
+                let _held = update::hold_record(&roots);
                 let mut rec = update::load_record(&roots);
                 rec.last_check = Some(update::now_unix());
                 if let Some(o) = &found.offer {

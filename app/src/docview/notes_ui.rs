@@ -1900,6 +1900,22 @@ impl NotesLayer {
         self.in_store() && !self.pending.is_empty() && !self.saving && self.can_edit().is_ok()
     }
 
+    /// What was written while a save ran, for a view that goes before that
+    /// save lands: the document, those edits and where each was made.
+    #[allow(clippy::type_complexity)]
+    pub fn left_waiting(
+        &self,
+    ) -> Option<(
+        std::path::PathBuf,
+        Vec<NoteEdit>,
+        Vec<super::md_notes::evidence::EditContext>,
+    )> {
+        let doc = self.store_doc().filter(|_| self.saving)?;
+        let edits = self.pending.get(self.saving_count..)?;
+        let contexts = self.md_contexts.get(self.saving_count..).unwrap_or(&[]);
+        (!edits.is_empty()).then(|| (doc.to_path_buf(), edits.to_vec(), contexts.to_vec()))
+    }
+
     /// Every picture kept for the document, in element order then number
     /// order: its label, the element it is on, its file's full path and
     /// whether that file was here when last looked for. `null` while the list
@@ -4353,6 +4369,7 @@ mod tests {
         );
         let first = layer.begin_save();
         let first_context = layer.markdown_contexts();
+        assert!(layer.left_waiting().is_none(), "nothing written since");
         layer.add_note(
             anchor.nid.clone(),
             anchor.title,
@@ -4364,6 +4381,11 @@ mod tests {
             "First note".into(),
             Some("first".into()),
         );
+        // The view may go before the first save lands: what was written since is
+        // what it still has to keep, each with where it was made.
+        let (whose, edits, contexts) = layer.left_waiting().unwrap();
+        assert_eq!((whose, edits.len(), contexts.len()), (doc.clone(), 2, 2));
+        assert!(!edits.contains(&first[0]));
         let saved =
             super::super::md_notes::keep_with_evidence(&store, &doc, &first, &first_context)
                 .unwrap();
