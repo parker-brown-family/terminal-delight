@@ -1129,7 +1129,8 @@ impl Host {
         let merged = schema == LAYOUT_SCHEMA;
         let body = if merged {
             let mut body = merge_capture_into_layout(&layout, &self.runtimes());
-            mark_quit(&mut body, &self.quit_panes(QUIT_FOR));
+            let quit = self.agents_quit(QUIT_FOR, |pane| self.asleep(pane));
+            mark_quit(&mut body, &quit);
             body
         } else {
             layout
@@ -1246,16 +1247,23 @@ impl Host {
             .contains_key(&pane.0.to_string())
     }
 
-    /// The panes whose agent a person quit, at least `for_this_long` ago.
-    fn quit_panes(&self, for_this_long: Duration) -> std::collections::HashSet<u64> {
-        self.pane_list()
-            .into_iter()
-            .filter(|(id, pane)| {
-                matches!(*pane.agent.held(), AgentHere::Left(at) if at.elapsed() >= for_this_long)
-                    && !self.asleep(*id)
-            })
-            .map(|(id, _)| id.0)
-            .collect()
+    /// For each pane this host has seen an agent in, whether a person quit it at
+    /// least `for_this_long` ago. One that is asleep was not quit.
+    fn agents_quit(
+        &self,
+        for_this_long: Duration,
+        asleep: impl Fn(PaneId) -> bool,
+    ) -> std::collections::HashMap<u64, bool> {
+        let quit = |(id, pane): (PaneId, Arc<HostPane>)| {
+            let agent = *pane.agent.held();
+            let gone = match agent {
+                AgentHere::Unseen => return None,
+                AgentHere::Running => false,
+                AgentHere::Left(at) => at.elapsed() >= for_this_long && !asleep(id),
+            };
+            Some((id.0, gone))
+        };
+        self.pane_list().into_iter().filter_map(quit).collect()
     }
 
     /// Start telling this connection about changes.
@@ -1645,19 +1653,21 @@ fn fill_leaves(
     }
 }
 
-/// Say on each leaf whether its agent was quit, taking the word off the others:
-/// the file read back may be an older host's, and its pane numbers another's.
+/// Say on each leaf whether its agent was quit, where this host has seen one in
+/// its pane. Any other leaf keeps the word it has: a host that has just started
+/// has seen nothing, and it writes the file before the window reads which agents
+/// to start.
 ///
 /// Beside the resume line and not in place of it, because the line is what a
 /// window that does not know this word goes by.
-fn mark_quit(layout: &mut toml::Value, quit: &std::collections::HashSet<u64>) {
-    fn walk(node: &mut toml::Value, quit: &std::collections::HashSet<u64>) {
+fn mark_quit(layout: &mut toml::Value, quit: &std::collections::HashMap<u64, bool>) {
+    fn walk(node: &mut toml::Value, quit: &std::collections::HashMap<u64, bool>) {
         if let Some(leaf) = node.get_mut("Leaf").and_then(toml::Value::as_table_mut) {
             let pane = leaf.get("pane_id").and_then(toml::Value::as_integer);
-            if pane.is_some_and(|id| u64::try_from(id).is_ok_and(|id| quit.contains(&id))) {
-                leaf.insert("agent_quit".into(), toml::Value::Boolean(true));
-            } else {
-                leaf.remove("agent_quit");
+            match pane.and_then(|id| quit.get(&u64::try_from(id).ok()?)) {
+                Some(true) => drop(leaf.insert("agent_quit".into(), true.into())),
+                Some(false) => drop(leaf.remove("agent_quit")),
+                None => {}
             }
         } else if let Some(split) = node.get_mut("Split") {
             for side in ["a", "b"] {
@@ -3875,25 +3885,34 @@ mod owning {
         assert_eq!(host.pane_count(), 2);
     }
 
-    /// A host whose panes run a real shell, and a stand-in agent it can start
+    /// A host whose pane runs a real shell with a stand-in agent in it, started
     /// as `claude --resume 48be90b8`: a copy of the shell under that name, which
-    /// runs until it is told to stop.
-    fn host_with_an_agent(tag: &str) -> (Arc<Host>, crate::testsync::Scratch, String) {
+    /// runs until it is told to quit. The caller holds `forks_and_locks` for as
+    /// long as it lives, or a test that counts agents finds this one.
+    fn host_with_an_agent(tag: &str) -> (Arc<Host>, crate::testsync::Scratch, Spawn) {
         let dir = crate::testsync::Scratch::new(tag);
-        let claude = dir.path().join("claude");
+        let (claude, agent) = (dir.path().join("claude"), dir.path().join("agent.sh"));
         crate::testsync::copy_program(Path::new("/bin/sh"), &claude);
-        let agent = dir.path().join("agent.sh");
         std::fs::write(
             &agent,
             "while read -r l; do [ \"$l\" = quit ] && exit; done\n",
         )
         .unwrap();
-        let recipe = format!(
-            "'{}' '{}' --resume 48be90b8",
-            claude.display(),
-            agent.display()
-        );
-        (Host::with_shell(tag, Some("/bin/sh".into())), dir, recipe)
+        let (claude, agent) = (claude.display(), agent.display());
+        let recipe = format!("'{claude}' '{agent}' --resume 48be90b8");
+        let host = Host::with_shell(tag, Some("/bin/sh".into()));
+        let spawn = host.spawn_pane(None, Some(recipe), PaneGeom::default());
+        (host, dir, spawn.expect("start a pane"))
+    }
+
+    /// End a stand-in agent however its test left it.
+    fn end_the_agent(pane: &HostPane) {
+        let children = format!("/proc/{0}/task/{0}/children", pane.shell_pid);
+        let pids = || std::fs::read_to_string(&children).unwrap_or_default();
+        for pid in pids().split_whitespace().filter_map(|p| p.parse().ok()) {
+            unsafe { libc::kill(pid, libc::SIGKILL) };
+        }
+        assert!(within(Duration::from_secs(5), || pids().trim().is_empty()));
     }
 
     /// Look until pane 0's agent is as `want` says.
@@ -3910,8 +3929,8 @@ mod owning {
     fn an_agent_a_person_quit_is_not_running_in_its_shell() {
         // #1675. The line that resumes it stays, so asking for the conversation
         // again was answered with the shell the agent had left.
-        let (host, _dir, recipe) = host_with_an_agent("agent-quit");
-        let first = spawn_agent(&host, &recipe);
+        let _guard = crate::testsync::forks_and_locks();
+        let (host, _dir, first) = host_with_an_agent("agent-quit");
         assert!(agent_becomes(&host, |a| a == AgentHere::Running));
         let pane = host.pane_list().remove(0).1;
         // As a reading of a real one would leave it: this one keeps no
@@ -3919,7 +3938,9 @@ mod owning {
         let line = "claude --resume 48be90b8".to_string();
         pane.runtime.held().resume = Some(line.clone());
         assert!(pane.runs(&line, || false), "it is running");
-        assert!(host.quit_panes(Duration::ZERO).is_empty());
+        let id = first.info.pane.0;
+        let quit = |after, asleep: bool| host.agents_quit(after, |_| asleep)[&id];
+        assert!(!quit(Duration::ZERO, false));
 
         pane.input.notify(b"quit\n".to_vec());
         assert!(agent_becomes(&host, |a| matches!(a, AgentHere::Left(_))));
@@ -3928,15 +3949,15 @@ mod owning {
         assert!(!pane.runs(&line, || false), "the shell is not the agent");
         assert!(pane.runs(&line, || true), "asleep, it wakes there");
         // It has only just gone, as it would have in a shutdown.
-        assert!(host.quit_panes(QUIT_FOR).is_empty());
-        let gone = host.quit_panes(Duration::ZERO);
-        assert_eq!(gone, [first.info.pane.0].into_iter().collect());
+        assert!(!quit(QUIT_FOR, false));
+        assert!(quit(Duration::ZERO, false));
+        assert!(!quit(Duration::ZERO, true), "asleep, it was not quit");
     }
 
     #[test]
     fn a_suspended_agent_has_not_been_quit() {
-        let (host, _dir, recipe) = host_with_an_agent("agent-suspended");
-        let started = spawn_agent(&host, &recipe);
+        let _guard = crate::testsync::forks_and_locks();
+        let (host, _dir, started) = host_with_an_agent("agent-suspended");
         assert!(agent_becomes(&host, |a| a == AgentHere::Running));
         host.pane_list().remove(0).1.input.notify(b"\x1a".to_vec());
         // The shell is at its prompt again, with the agent stopped behind it.
@@ -3947,10 +3968,11 @@ mod owning {
         }));
         host.watch_once();
         assert_eq!(*pane.agent.held(), AgentHere::Running);
+        end_the_agent(&pane);
     }
 
     #[test]
-    fn a_quit_agent_is_marked_beside_its_line_and_old_marks_go() {
+    fn a_quit_agent_is_marked_beside_its_line_and_one_that_runs_is_not() {
         let layout = r#"
 [[tabs]]
 [tabs.node.Split]
@@ -3965,12 +3987,29 @@ resume = "claude --resume 5b2d"
 agent_quit = true
 "#;
         let mut layout: toml::Value = layout.parse().unwrap();
-        mark_quit(&mut layout, &[1].into_iter().collect());
+        mark_quit(&mut layout, &[(1, true), (2, false)].into());
         let split = &layout["tabs"][0]["node"]["Split"];
         assert_eq!(split["a"]["Leaf"]["agent_quit"].as_bool(), Some(true));
         let line = split["a"]["Leaf"]["resume"].as_str();
         assert_eq!(line, Some("claude --resume 4a1c"));
         assert!(split["b"]["Leaf"].get("agent_quit").is_none());
+    }
+
+    #[test]
+    fn a_new_host_leaves_the_word_of_the_last_one_for_the_window_to_read() {
+        // It writes the file within milliseconds of starting, with no panes yet,
+        // and took every mark off: each quit agent was started again.
+        let scratch = crate::testsync::Scratch::new("quit-restart");
+        let path = state_file_in(&scratch);
+        let saved = "[[tabs]]\n[tabs.node.Leaf]\npane_id = 2\n\
+                     resume = \"claude --resume 4a1c\"\nagent_quit = true\n";
+        std::fs::write(&path, saved).unwrap();
+        let host = Host::with_shell("test", Some("/bin/cat".into()));
+        host.persist_to(path.clone());
+        host.checkpoint_once();
+        let written = std::fs::read_to_string(&path).unwrap();
+        assert!(written.contains("panes = 1"), "it did write: {written}");
+        assert!(written.contains("agent_quit = true"), "{written}");
     }
 
     #[test]

@@ -226,7 +226,9 @@ keys and the workbench each have rules that no compiler checks.
   agent, and clearing the resume line on that reading would lose every agent's place at
   each reboot. The host keeps the line, notes when the agent left (`AgentHere` in
   `app/src/host.rs`), and after ten minutes writes `agent_quit = true` beside it in the
-  session file. An agent put to sleep has left too: ask `Host::asleep` first (#1675).
+  session file. An agent put to sleep has left too: ask `Host::asleep` first (#1675). A
+  new host writes that file within milliseconds of starting, before the window reads it, so
+  it takes a mark off only where it has itself seen an agent (`mark_quit`).
 - **A scratch or hostless window has no pane id.** `TD_SCRATCH=1` and `TD_NO_SESSIOND=1`
   both report `pane_id: null`, so nothing keyed on the pane's surfaces directory works
   there (the comments board cannot save; `TD_WORKBENCH_DEMO` seeds nothing). Exercise the
