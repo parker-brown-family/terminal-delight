@@ -221,6 +221,7 @@ impl Guard {
                     let Some(&next) = bytes.get(i) else {
                         break;
                     };
+                    self.finish_a_reference();
                     // A command the core will read — one that is not being
                     // cancelled — may begin, continue or finish an upload.
                     if next != CAN && next != SUB && !self.admit(Instant::now()) {
@@ -417,6 +418,31 @@ impl Guard {
         true
     }
 
+    /// Takes every `m=` out of a held command that names a file or shared memory.
+    ///
+    /// `m=1` promises more of the data in the commands that follow, and this
+    /// one's data is elsewhere, whole: kitty reads it at once and does not look
+    /// at `m`. rio-vt keeps any `m=1` as an unfinished upload, and waited for a
+    /// piece that never comes. mpv sends one on every frame (#833).
+    fn finish_a_reference(&mut self) {
+        let Some(control) = self.held.get(2..).and_then(|c| std::str::from_utf8(c).ok()) else {
+            return;
+        };
+        let of = |pair: &str, key: &str| pair.split_once('=').is_some_and(|(k, _)| k == key);
+        let medium = control.split(',').rev().find(|pair| of(pair, "t"));
+        if !matches!(medium, Some("t=f" | "t=t" | "t=s")) || !control.split(',').any(|p| of(p, "m"))
+        {
+            return;
+        }
+        let kept = control
+            .split(',')
+            .filter(|pair| !of(pair, "m"))
+            .collect::<Vec<_>>()
+            .join(",");
+        self.held.truncate(2);
+        self.held.extend_from_slice(kept.as_bytes());
+    }
+
     /// Takes every `S=` out of the held control data. On a piece of an upload
     /// the size means nothing in kitty's protocol.
     fn drop_declared_size(&mut self) {
@@ -470,15 +496,13 @@ impl Guard {
 
     /// A held `t=t` command's control data, rewritten to `t=f`, and an empty
     /// path to collect its payload into. `None`, and nothing rewritten, for
-    /// any other command. A command that says more chunks follow (`m=1`) is
-    /// rewritten but never deleted: the core has not read it when it ends.
+    /// any other command.
     fn rewrite_temporary_file(&mut self) -> Option<Vec<u8>> {
         let control = std::str::from_utf8(self.held.get(2..)?).ok()?;
         let pairs: Vec<&str> = control.split(',').collect();
         if !pairs.contains(&"t=t") {
             return None;
         }
-        let more = pairs.contains(&"m=1");
         let rewritten = pairs
             .iter()
             .map(|pair| if *pair == "t=t" { "t=f" } else { pair })
@@ -486,7 +510,7 @@ impl Guard {
             .join(",");
         self.held.truncate(2);
         self.held.extend_from_slice(rewritten.as_bytes());
-        (!more).then(Vec::new)
+        Some(Vec::new())
     }
 
     /// Note a `t=t` command's path as handed to the core, whole.
@@ -799,18 +823,26 @@ mod tests {
     }
 
     #[test]
-    fn a_temporary_file_sent_in_chunks_is_never_deleted_by_the_first() {
-        let path = temporary_file("chunked");
-        let stream = command(
-            "a=T,f=24,s=1,v=1,t=t,m=1",
-            path.to_str().unwrap().as_bytes(),
-        );
-        guarded(&stream, &[]);
-        assert!(
-            path.exists(),
-            "the core has not read it when the first chunk ends"
-        );
-        std::fs::remove_file(&path).ok();
+    fn a_file_that_says_more_follows_is_whole_all_the_same() {
+        let path = temporary_file("more");
+        let name = path.to_str().unwrap().as_bytes();
+        for (sent, handed) in [
+            ("a=T,f=24,s=1,v=1,t=f,m=1", "a=T,f=24,s=1,v=1,t=f"),
+            ("m=1,a=T,f=24,s=1,v=1,t=t", "a=T,f=24,s=1,v=1,t=f"),
+        ] {
+            let whole = command(handed, name);
+            for cut in 0..command(sent, name).len() {
+                assert_eq!(
+                    guarded(&command(sent, name), &[cut]).0,
+                    whole,
+                    "{sent} {cut}"
+                );
+            }
+        }
+        assert!(!path.exists(), "read at once, so deleted as kitty does");
+        // Data that is in the command still comes in pieces.
+        let piece = command("a=T,f=24,s=1,v=1,t=d,m=1", b"rgb");
+        assert_eq!(guarded(&piece, &[]).0, piece);
     }
 
     #[test]

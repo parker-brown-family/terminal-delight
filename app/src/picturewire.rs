@@ -278,13 +278,16 @@ fn keys(control: &str) -> impl Iterator<Item = (&str, &str)> {
     control.split(',').filter_map(|pair| pair.split_once('='))
 }
 
-/// Whether a command's control data names a temporary file or shared memory,
-/// in one piece rather than as a chunk of a longer command.
+/// Whether a command's control data names a temporary file or shared memory.
+///
+/// Such a command is whole whatever it says about chunks: `m=1` promises more
+/// of the data in the command, and here the data is elsewhere. kitty reads it
+/// at once, and mpv sends `m=1` on every frame it puts in shared memory (#833).
 fn names_a_reference(held: &[u8]) -> bool {
-    let control = control_of(held);
-    let medium = keys(control).find(|(k, _)| *k == "t").map(|(_, v)| v);
-    let more = keys(control).any(|(k, v)| k == "m" && v == "1");
-    matches!(medium, Some("t" | "s")) && !more
+    let medium = keys(control_of(held))
+        .find(|(k, _)| *k == "t")
+        .map(|(_, v)| v);
+    matches!(medium, Some("t" | "s"))
 }
 
 /// The command rewritten to carry its pixels, or `None` to send it as it was.
@@ -533,6 +536,9 @@ mod tests {
             libc::close(fd);
         }
         let out = through(&command("a=T,f=24,s=1,v=1,t=s", name.as_bytes()), &[]);
+        // Whole all the same when it says more follows, as mpv's does.
+        let more = command("a=T,f=24,s=1,v=1,t=s,m=1", name.as_bytes());
+        assert_eq!(through(&more, &[]), out);
         let still_there = unsafe { libc::shm_open(c.as_ptr(), libc::O_RDONLY, 0) };
         assert!(
             still_there >= 0,
