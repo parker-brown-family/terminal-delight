@@ -1,0 +1,74 @@
+/* ==========================================================================
+   The two pages that are not docs pages: the overview (info.html) and the
+   Omarchy page (omarchy.html). They wear the docs' shell (docs.css); this
+   file is only how their sections are laid out. A section is a heading on the
+   wallpaper and one sheet of glass under it. What belongs to one page alone,
+   such as the drawn window, stays in that page.
+   ========================================================================== */
+
+.site { position: relative; max-width: 1120px; margin: 0 auto; padding: 0 34px 40px; }
+.stop { padding: 54px 0 0; scroll-margin-top: 8px; }
+.stop > h2, .hero h1 { text-shadow: var(--halo-text); }
+.stop > h2 { margin: 0 0 14px; font: 800 clamp(28px, 3.4vw, 40px)/1.08 var(--mono); letter-spacing: -.02em; color: var(--fgb); }
+.stop > h2 .n { margin-right: .5em; font-weight: 500; color: var(--dim); }
+.sheet { padding: 30px 34px 32px; border-radius: 16px; color: var(--ink); background: var(--sheet), var(--pane); border: 1px solid var(--edge); box-shadow: var(--lift);
+  -webkit-backdrop-filter: var(--glass-blur); backdrop-filter: var(--glass-blur); }
+.sheet > :first-child { margin-top: 0; } .sheet > :last-child { margin-bottom: 0; }
+.sheet p { margin: 0 0 14px; max-width: 74ch; color: var(--ink); }
+.sheet h3 { margin: 28px 0 8px; font: 700 17px/1.35 var(--sans); color: var(--fgb); }
+.sheet .lead { font-size: 18px; line-height: 1.6; }
+.sheet b, .sheet strong { color: var(--fgb); }
+.sheet a:not(.td-btn):not(.tile):not([data-photo]) { color: var(--acc-2); text-underline-offset: 4px; text-decoration-thickness: 1px; }
+.sheet code { padding: 1px 6px; border-radius: 5px; font: .88em/1.4 var(--mono); color: var(--fgb); background: var(--well); overflow-wrap: anywhere; }
+.sheet kbd { display: inline-block; padding: 1px 7px; border-radius: 6px; font: 600 .8em/1.6 var(--mono); color: var(--fgb); background: var(--well); border: 1px solid var(--line-2); border-bottom-width: 2px; white-space: nowrap; }
+.sheet pre { margin: 0 0 16px; padding: 14px 16px; overflow-x: auto; border-radius: 10px; font: 13.5px/1.7 var(--mono); color: var(--fg); background: var(--bg0); border: 1px solid var(--line); }
+.sheet pre code { padding: 0; background: none; color: inherit; font: inherit; overflow-wrap: normal; }
+.sheet pre .c { color: var(--dim); }
+.note { font-size: 14px; color: var(--ink-2) !important; }
+.row { display: flex; flex-wrap: wrap; gap: 10px; margin: 18px 0 0; }
+.duo { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 22px 30px; align-items: start; }
+.trio { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; margin: 20px 0; padding: 0; list-style: none; }
+
+/* a hollow in the sheet: one fact with its name on it */
+.tile { display: block; min-width: 0; padding: 15px 17px 16px; border-radius: 12px; color: var(--ink); background: var(--well); border: 1px solid var(--line); text-decoration: none; }
+.tile > b { display: block; margin-bottom: 5px; font: 600 14.5px/1.4 var(--sans); color: var(--fgb); }
+.tile > b code { padding: 0; background: none; font-size: 14px; }
+.tile > span { display: block; font-size: 14.5px; line-height: 1.55; color: var(--ink-2); }
+li > a.tile { height: 100%; }
+a.tile { transition: border-color .14s ease; }
+a.tile:hover { border-color: var(--acc); }
+
+.hero { padding-top: 40px; }
+.hero .kick { margin: 0; font: 600 12px/1 var(--mono); letter-spacing: .22em; text-transform: uppercase; color: var(--fg); text-shadow: var(--halo-text); }
+.hero h1 { margin: 14px 0 20px; font: 800 clamp(34px, 6.2vw, 78px)/1 var(--mono); letter-spacing: -.045em; color: var(--fgb); }
+.hero .photo { margin: 26px 0 0; }
+
+/* keys and what they do, as one table that stacks on a phone */
+.keyrows { width: 100%; margin: 14px 0 18px; border-collapse: collapse; }
+.keyrows td { padding: 9px 14px 9px 0; vertical-align: top; border-bottom: 1px solid var(--line); font-size: 15px; line-height: 1.55; }
+.keyrows td:first-child { width: 220px; white-space: nowrap; }
+
+.site .foot { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 22px; margin-top: 46px; padding: 16px 22px; border-radius: 12px; font: 13px/1.6 var(--mono); color: var(--ink-2);
+  background: var(--sheet), var(--pane); border: 1px solid var(--edge); }
+.site .foot a { color: var(--ink); text-underline-offset: 4px; }
+.site .foot .ch { margin-left: auto; display: flex; }
+.site .foot .ch a { display: grid; place-items: center; width: 28px; height: 28px; text-decoration: none; }
+.site .foot .ch a::before { content: ""; width: 10px; height: 10px; border-radius: 50%; background: var(--well); border: 1px solid var(--line-2); }
+.site .foot .ch a:hover::before { background: var(--acc); border-color: var(--acc); }
+.site .foot p { flex-basis: 100%; margin: 6px 0 0; font: 13.5px/1.6 var(--sans); }
+
+@media (max-width: 960px) {
+  .site { padding: 0 12px 30px; }
+  .stop { padding-top: 40px; }
+  .hero { padding-top: 24px; }
+  .sheet { padding: 20px 16px 22px; }
+  .duo, .trio { grid-template-columns: minmax(0, 1fr); }
+  .site .foot a { display: inline-flex; align-items: center; min-height: 44px; }
+  .site .foot .ch a { display: grid; width: 44px; height: 44px; }
+  .sheet .td-btn { min-height: 44px; }
+}
+@media (max-width: 560px) {
+  .keyrows td { display: block; border: 0; padding: 0; }
+  .keyrows td:first-child { width: auto; padding-top: 12px; }
+  .keyrows td + td { padding: 5px 0 12px; border-bottom: 1px solid var(--line); }
+}

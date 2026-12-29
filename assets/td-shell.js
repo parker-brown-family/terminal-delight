@@ -1,5 +1,5 @@
 /* ==========================================================================
-   The vanilla Terminal Delight shell — behaviour. See td-shell.css for the
+   The vanilla Terminal Delight shell — behaviour. See docs.css for the
    look. Nothing here is needed to read a page: with scripting off the page is
    glass or paper by the reader's OS setting, the registers still swap (they
    are radios), and every link still goes where it says.
@@ -181,6 +181,10 @@
       var top = tube ? tube.getBoundingClientRect().top : 0, line = top + (innerHeight - top) * .34, now = links[0];
       links.forEach(function (a) { if (document.getElementById(a.getAttribute('href').slice(1)).getBoundingClientRect().top <= line) now = a; });
       if (scroller.scrollTop + scroller.clientHeight >= scroller.scrollHeight - 2 && scroller.scrollTop > 0) now = links[links.length - 1];
+      /* a short part jumped to shares the top of the screen with the next one:
+         the one asked for is the one you are at, while it is up there */
+      var asked = links.filter(function (a) { return a.getAttribute('href') === location.hash; })[0];
+      if (asked) { var at = document.getElementById(location.hash.slice(1)).getBoundingClientRect().top; if (at >= top - 4 && at <= line) now = asked; }
       if (now === on) return;
       if (on) { on.classList.remove('is-here'); on.removeAttribute('aria-current'); }
       on = now; on.classList.add('is-here'); on.setAttribute('aria-current', 'location'); keepInRail(on);
@@ -198,9 +202,13 @@
     else if (b.bottom > r.bottom - 8) rail.scrollTop += b.bottom - r.bottom + 60;
   }
   /* n and p: the next and the previous part of the page */
+  var steppedAt = 0;
   function step(by) {
     var links = parts(); if (!links.length) return;
-    var at = links.findIndex(function (a) { return a.classList.contains('is-here'); });
+    /* pressed again before the page has got there, it counts from where it was going */
+    var going = Date.now() - steppedAt < 900 ? location.hash : '';
+    var at = links.findIndex(function (a) { return going ? a.getAttribute('href') === going : a.classList.contains('is-here'); });
+    steppedAt = Date.now();
     var to = links[Math.min(links.length - 1, Math.max(0, at + by))];
     history.replaceState(null, '', to.getAttribute('href')); openFromHash();
   }
@@ -246,6 +254,8 @@
     }
     return target;
   }
+  /* A page opened at a place is already there; only a jump within a page glides. */
+  var arrived = false;
   function openFromHash() {
     var h = (location.hash || '').slice(1), words = null;
     try { h = decodeURIComponent(h); } catch (e) { /* a stray %: keep it as written */ }
@@ -258,7 +268,7 @@
     var panel = el.closest('.reg-panel'), radio = panel && REGS[panel.id] && document.getElementById(REGS[panel.id]);
     if (radio && !radio.checked) { radio.checked = true; railParts(); }
     var target = land(el, words);
-    requestAnimationFrame(function () { (target === el ? el : target).scrollIntoView({ block: target === el ? 'start' : 'center' }); });
+    requestAnimationFrame(function () { (target === el ? el : target).scrollIntoView({ block: target === el ? 'start' : 'center', behavior: arrived ? 'auto' : 'instant' }); arrived = true; });
   }
   function railParts() { partsOfPage(); spy(); }
   railParts();

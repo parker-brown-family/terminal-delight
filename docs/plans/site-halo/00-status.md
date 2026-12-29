@@ -9,9 +9,9 @@ Asked for by Parker, 2026-12-29: "/info documentation ... omarchy page all need 
 - [x] 3 to 6 one plan (plan.md), decided by the agent on 2026-12-29
 - [ ] 7 second opinion
 - [ ] 8 build
-  - [ ] slice 1: the shared shell, on the docs
-  - [ ] slice 2: the overview wears it, and its facts are 0.5.6's
-  - [ ] slice 3: the Omarchy page wears it, and its false claims are gone
+  - [x] slice 1: the shared shell, on the docs
+  - [x] slice 2: the overview wears it, and its facts are 0.5.6's
+  - [x] slice 3: the Omarchy page wears it, and its false claims are gone
   - [ ] slice 4: the docs pages last traced on 1 November, traced again
   - [ ] slice 5: checks
 - [ ] 9 two reviews

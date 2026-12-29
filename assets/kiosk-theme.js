@@ -87,6 +87,10 @@
     try { global.localStorage.setItem(KEY, name); } catch (e) { /* as above */ }
   }
 
+  function forget() {
+    try { global.localStorage.removeItem(KEY); global.localStorage.removeItem(LEGACY_KEY); } catch (e) { /* as above */ }
+  }
+
   function fromQuery() {
     try {
       return new URLSearchParams(global.location.search).get('t');
@@ -193,6 +197,7 @@
     resolve: resolve,
     recall: recall,
     remember: remember,
+    forget: forget,
     fromQuery: fromQuery,
     mountRail: mountRail,
     mark: mark,

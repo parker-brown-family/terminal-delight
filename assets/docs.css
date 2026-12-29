@@ -14,8 +14,7 @@
    every page's figures repaint with the theme without being rewritten.
 
    Layout is the tube's: the header and spine are fixed and flat, #tube is the
-   scroller, and td-glass.js bends #tube alone. The Omarchy page scrolls the
-   window instead (data-scroll="page"), because its theme follows that scroll.
+   scroller, and td-glass.js bends #tube alone.
    ========================================================================== */
 
 /* A switch between pages is a fade of both, the wall included, so nothing is
@@ -41,7 +40,7 @@
   /* Muted text. Some palettes' own muted role (everforest #4f585e, miasma
      #555555) sits almost on their background, and over a wallpaper it
      vanishes, so muted ink is pulled toward the foreground. */
-  --dim: color-mix(in srgb, var(--fg) 60%, var(--fg2));
+  --dim: color-mix(in srgb, var(--fg) 88%, var(--fg2));
 
   /* the shell's tokens, from the palette's roles */
   --bg-2: var(--bg2);
@@ -52,9 +51,9 @@
   --ink-2: color-mix(in srgb, var(--fg) 82%, var(--dim));
   --ink-3: var(--dim);
   --phos: var(--fgb);
-  --acc-2: color-mix(in srgb, var(--acc) 70%, var(--fgb));
+  --acc-2: color-mix(in srgb, var(--acc) 56%, var(--fgb));
   --acc-ink: var(--bg0);
-  --amber: var(--yel);
+  --amber: color-mix(in srgb, var(--yel) 66%, var(--fgb));
   --you: var(--blu);
   --glow: color-mix(in srgb, var(--acc) 30%, transparent);
 
@@ -67,7 +66,7 @@
      a hollow in it, --lift its edge and shadow. */
   --sheet: linear-gradient(#ffffff16, #ffffff05); --edge: #ffffff24;
   --lift: 0 14px 38px #00000052, inset 0 1px 0 #ffffff3a, inset 0 -1px 0 #00000038;
-  --pane: color-mix(in srgb, var(--bg2) 78%, transparent);
+  --pane: color-mix(in srgb, color-mix(in srgb, var(--bg2) 50%, var(--bg0)) 84%, transparent);
   --well: color-mix(in srgb, var(--bg0) 58%, transparent);
   --corner: color-mix(in srgb, var(--mut) 70%, transparent);
   --halo-text: 0 1px 14px var(--bg), 0 0 3px var(--bg);
@@ -84,6 +83,9 @@
   --pane: color-mix(in srgb, var(--bg2) 90%, transparent);
   --well: color-mix(in srgb, var(--bg0) 76%, transparent);
   --scrim: .66;
+  /* an accent made to be seen on black is too pale to read on paper */
+  --acc-2: color-mix(in srgb, var(--acc) 42%, var(--fgb));
+  --amber: color-mix(in srgb, var(--yel) 34%, var(--fgb));
   color-scheme: light;
 }
 
@@ -115,13 +117,13 @@ button { font: inherit; color: inherit; }
 .td-top, .td-spine, .td-icon, .td-themebtn, .td-search, .td-btn, .td-pal-box, .td-pop, .td-chip, .td-wallbtn,
 .td-doc .box, .td-doc .facts, .reg-tabs, .td-pager a, .td-doc .td-note, .td-copy {
   -webkit-backdrop-filter: var(--glass-blur); backdrop-filter: var(--glass-blur);
-  background: linear-gradient(var(--glass-tint), var(--glass-tint-2)), color-mix(in srgb, var(--bg2) 55%, transparent);
+  background: linear-gradient(var(--glass-tint), var(--glass-tint-2)), color-mix(in srgb, color-mix(in srgb, var(--bg2) 45%, var(--bg0)) 70%, transparent);
   border: 1px solid var(--glass-edge); box-shadow: var(--glass-shadow);
 }
 
 /* ---------------------------------------------------------------- header */
 .td-top { position: fixed; inset: 0 0 auto 0; height: var(--top-h); z-index: 30; border-width: 0 0 1px; border-radius: 0; border-color: var(--edge);
-  background: var(--sheet), radial-gradient(ellipse 34% 130% at 100% 0%, var(--corner), transparent), color-mix(in srgb, var(--bg) 66%, transparent);
+  background: var(--sheet), radial-gradient(ellipse 34% 130% at 100% 0%, var(--corner), transparent), color-mix(in srgb, var(--bg0) 60%, color-mix(in srgb, var(--bg) 72%, transparent));
   box-shadow: 0 14px 34px #00000055; }
 .td-top .r1 { display: grid; grid-template-columns: 1fr minmax(240px, 460px) 1fr; align-items: center; gap: 16px; height: 58px; padding: 0 18px; }
 .td-top .left { display: flex; align-items: center; gap: 10px; min-width: 0; }
@@ -130,7 +132,7 @@ button { font: inherit; color: inherit; }
 .td-brand .cur { display: inline-block; width: .55em; height: 1.05em; margin-left: 2px; vertical-align: -3px; background: var(--acc); animation: td-blink 1.06s steps(1) infinite; }
 @keyframes td-blink { 50% { opacity: 0; } }
 .td-search { justify-self: center; width: 100%; display: flex; align-items: center; gap: 10px; height: 38px; padding: 0 10px 0 14px;
-  border-radius: 999px; font: 14px/1 var(--sans); color: var(--dim); cursor: text; text-align: left; }
+  border-radius: 999px; font: 14px/1 var(--sans); color: var(--dim); cursor: text; text-align: left; text-decoration: none; }
 .td-search:hover { border-color: color-mix(in srgb, var(--acc) 65%, transparent); }
 .td-search svg { width: 16px; height: 16px; flex: none; }
 .td-search span { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -150,8 +152,8 @@ button { font: inherit; color: inherit; }
 /* the glyph names the theme; the word only comes back when there is room for it */
 @media (max-width: 1360px) { .td-themebtn .nm { display: none; } }
 .td-btn { height: 38px; display: inline-flex; align-items: center; padding: 0 18px; border-radius: 999px; font: 700 14px/1 var(--mono); color: var(--fgb); text-decoration: none; white-space: nowrap; }
-.td-btn.primary { background: linear-gradient(#ffffff38, #ffffff0d), color-mix(in srgb, var(--acc) 55%, transparent); border-color: color-mix(in srgb, var(--acc) 55%, #ffffff 45%); }
-:root[data-theme="paper"] .td-btn.primary { background: linear-gradient(#ffffff70, #ffffff20), color-mix(in srgb, var(--acc) 35%, transparent); }
+.td-btn.primary { color: var(--bg0); background: linear-gradient(#ffffff38, #ffffff0d), color-mix(in srgb, var(--acc) 72%, var(--fgb)); border-color: color-mix(in srgb, var(--acc) 55%, #ffffff 45%); }
+:root[data-theme="paper"] .td-btn.primary { color: var(--fgb); background: linear-gradient(#ffffff70, #ffffff20), color-mix(in srgb, var(--acc) 35%, transparent); }
 .td-btn:hover { transform: translateY(-1px); }
 .td-menu { display: none !important; }
 
@@ -310,7 +312,7 @@ canvas.td-tube[hidden] { display: none; }
 .reg > input { position: absolute; opacity: 0; width: 1px; height: 1px; pointer-events: none; }
 /* a glass pill with a lit segment, and no numbers on it */
 .reg-tabs { display: inline-flex; gap: 3px; padding: 3px; margin: 0 0 16px; border-radius: 999px; }
-.reg-tabs label { padding: 5px 16px; border: 1px solid transparent; border-radius: 999px; cursor: pointer; font: 13px/1.4 var(--mono); color: var(--dim); }
+.reg-tabs label { padding: 5px 16px; border: 1px solid transparent; border-radius: 999px; cursor: pointer; font: 13px/1.4 var(--mono); color: var(--ink); }
 .reg-tabs label:hover { color: var(--fgb); }
 .reg-panel { display: none; }
 #r-brief:checked ~ .reg-body #brief,
@@ -319,7 +321,7 @@ canvas.td-tube[hidden] { display: none; }
 #r-brief:checked ~ .reg-tabs label[for="r-brief"],
 #r-story:checked ~ .reg-tabs label[for="r-story"],
 #r-technical:checked ~ .reg-tabs label[for="r-technical"] { color: var(--fgb); border-color: color-mix(in srgb, var(--acc) 75%, transparent);
-  background: linear-gradient(#ffffff30, #ffffff08), color-mix(in srgb, var(--acc) 38%, transparent); box-shadow: inset 0 1px 0 #ffffff60; }
+  background: linear-gradient(#ffffff1c, #ffffff05), color-mix(in srgb, var(--acc) 24%, var(--bg0)); box-shadow: inset 0 1px 0 #ffffff50; }
 #r-brief:focus-visible ~ .reg-tabs label[for="r-brief"],
 #r-story:focus-visible ~ .reg-tabs label[for="r-story"],
 #r-technical:focus-visible ~ .reg-tabs label[for="r-technical"] { outline: 2px solid var(--acc-2); outline-offset: 1px; }
@@ -563,13 +565,17 @@ canvas.td-tube[hidden] { display: none; }
     background: var(--sheet), color-mix(in srgb, var(--bg2) 96%, transparent); }
   :root.spine-open .td-spine { display: flex; flex-direction: column; }
   :root.spine-open #tube { overflow: hidden; }
-  :root.spine-open[data-scroll="page"] body { overflow: hidden; }
   .td-spine .here { order: -1; margin: 0 0 16px !important; }
   .td-group a { min-height: 44px; align-items: center; }
   .td-sections { overflow-x: auto; }
-  .td-icon { width: 44px; height: 44px; } .td-themebtn { height: 44px; min-width: 44px; } .td-search { height: 44px; } .td-tab { min-height: 42px; }
-  .reg-tabs label { padding: 11px 16px; } .reg-body .reg-head { position: static; margin: 0 0 14px; justify-content: flex-end; }
-  .td-doc .td-copy { height: 40px; }
+  .td-icon { width: 44px; height: 44px; } .td-themebtn { height: 44px; min-width: 44px; } .td-search { height: 44px; } .td-tab { min-height: 44px; min-width: 44px; justify-content: center; } .td-sections { height: 44px; }
+  .td-brand { min-width: 44px; min-height: 44px; justify-content: center; }
+  .reg-tabs label { padding: 12px 16px; } .reg-body .reg-head { position: static; margin: 0 0 14px; justify-content: flex-end; }
+  .td-doc .td-copy { height: 44px; }
+  /* over a command, the pill stays small and the thumb's room is around it */
+  .td-doc pre.cmd { padding-top: 34px; }
+  .td-doc pre.cmd .td-copy { top: -6px; right: 6px; height: 44px; padding: 0 16px; }
+  .td-doc .reel-toggle { min-height: 44px; padding: 0 18px; }
   .reg-body, .td-doc > .plain, .td-sheet-glass { padding: 22px 18px 20px; } .td-doc > .src { padding: 14px 18px 14px 38px; }
   .td-doc { padding: 26px 14px 90px; }
   .td-doc .room, .td-doc .cards, .td-doc .three, .td-doc .omarchy-row { grid-template-columns: 1fr; }
@@ -594,11 +600,7 @@ canvas.td-tube[hidden] { display: none; }
   .td-themebtn { padding: 0; width: 44px; justify-content: center; } .td-themebtn .caret { display: none; }
 }
 /* no hover and no keyboard: the key hints say nothing to a finger */
-@media (hover: none) { .td-pal .keys, .td-pal .hk { display: none; } .td-pal .hit { padding-right: 15px; } }
-/* the Omarchy page scrolls the window, with the same header and rail */
-:root[data-scroll="page"], :root[data-scroll="page"] body { height: auto; }
-:root[data-scroll="page"] { scroll-padding-top: calc(var(--top-h) + 20px); }
-:root[data-scroll="page"] body { overflow: visible; }
+@media (hover: none) { .td-doc .hash { display: none; } .td-pal .keys, .td-pal .hk { display: none; } .td-pal .hit { padding-right: 15px; } }
 @media (prefers-reduced-motion: reduce) {
   ::view-transition-group(*), ::view-transition-old(*), ::view-transition-new(*) { animation: none !important; }
   .landed.settled, .landed.settled::after, .backdrop .layer { transition: none; }

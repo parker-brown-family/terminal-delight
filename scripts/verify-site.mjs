@@ -38,10 +38,17 @@ mkdirSync(OUT, { recursive: true });
 let pass = 0, fail = 0; const bad = [];
 const ok = (name, cond, detail) => { if (cond) pass++; else { fail++; bad.push(name + (detail ? ' — ' + detail : '')); } };
 
-const browser = await chromium.launch({ executablePath: '/usr/bin/chromium' });
+/* Every section opens its own page and shares nothing with the others, so they
+   run side by side, each worker in a browser of its own (a clipboard belongs
+   to a browser, and several sections read it back). TD_VERIFY_JOBS sets how
+   many; TD_VERIFY_ONLY runs the sections whose name holds a word. */
+const JOBS = Number(process.env.TD_VERIFY_JOBS) || 6, ONLY = process.env.TD_VERIFY_ONLY || '';
+const ARGS = (process.env.TD_CHROMIUM_ARGS || '').split(' ').filter(Boolean);
+const sections = [];
+const section = (name, run) => { if (name.includes(ONLY)) sections.push({ name, run }); };
 
-async function open(path, { w = 1440, h = 900, prefs = null } = {}) {
-  const ctx = await browser.newContext({ viewport: { width: w, height: h } });
+async function openIn(browser, path, { w = 1440, h = 900, prefs = null, touch = false } = {}) {
+  const ctx = await browser.newContext({ viewport: { width: w, height: h }, hasTouch: touch, isMobile: touch });
   await ctx.grantPermissions(['clipboard-read', 'clipboard-write']);
   const page = await ctx.newPage();
   const errors = [];
@@ -91,7 +98,7 @@ const overflow = page => page.evaluate(() => {
 
 for (const [path, name] of [['/info', 'info'], [DOCS + '/', 'docs-index'], [DOCS + '/workbench', 'workbench'], [DOCS + '/install', 'install']]) {
   for (const w of [1440, 968, 390]) {
-    for (const prefs of [{ theme: 'glass', crt: 'on' }, { theme: 'paper', crt: 'off' }, { theme: 'paper', crt: 'on' }]) {
+    for (const prefs of [{ theme: 'glass', crt: 'on' }, { theme: 'paper', crt: 'off' }, { theme: 'paper', crt: 'on' }]) section(`${name}@${w} ${prefs.theme}/${prefs.crt}`, async (browser, open) => {
       const { ctx, page, errors, offsite } = await open(path, { w, h: w === 390 ? 844 : 900, prefs });
       const tag = `${name}@${w} ${prefs.theme}/${prefs.crt}`;
       const tubeOn = prefs.theme === 'glass' && prefs.crt === 'on';
@@ -112,12 +119,12 @@ for (const [path, name] of [['/info', 'info'], [DOCS + '/', 'docs-index'], [DOCS
         tubeOn ? (g.shown && g.corner === 255 && g.centre < 80) : !g.shown, JSON.stringify(g));
       await page.screenshot({ path: `${OUT}/${name}-${w}-${prefs.theme}-${prefs.crt}.png` });
       await ctx.close();
-    }
+    });
   }
 }
 
 // toggles flip state and persist; the glass follows them
-{
+section('the switches', async (browser, open) => {
   const { ctx, page } = await open('/info', { prefs: { theme: 'glass', crt: 'off' } });
   await page.click('.td-actions [data-td-toggle="crt"]');
   ok('crt toggle brings the true curve up', await tubeLive(page));
@@ -139,10 +146,10 @@ for (const [path, name] of [['/info', 'info'], [DOCS + '/', 'docs-index'], [DOCS
   await page.waitForTimeout(500);
   ok('spine marks the bench stop', await page.evaluate(() => !!document.querySelector('.td-spine a.is-here[href="#bench"]')));
   await ctx.close();
-}
+});
 
 // the true curve: clicks and hover land on what is drawn, and the live island moves
-{
+section('the true curve', async (browser, open) => {
   const { ctx, page } = await open('/info', { prefs: { theme: 'glass', crt: 'on' } });
   ok('engine: live on info', await tubeLive(page));
   /* Where on the glass is an element drawn? Invert the barrel: find the
@@ -180,7 +187,7 @@ for (const [path, name] of [['/info', 'info'], [DOCS + '/', 'docs-index'], [DOCS
   ok('engine: a chip clicked where it is drawn paints the window', await page.evaluate(() => document.getElementById('win').dataset.wear === 'field-command'), `naive target ${naive}`);
   await page.evaluate(() => { const t = document.getElementById('tube'); t.scrollTop = document.getElementById('bench').offsetTop + 60; });
   await page.waitForTimeout(300);
-  const more = await onGlass('#bench .more');
+  const more = await onGlass('#bench .sheet > p a');
   await page.mouse.move(more.x, more.y);
   await page.waitForTimeout(250);
   ok('engine: hovering a link where it is drawn marks it clickable', await page.evaluate(() => document.documentElement.classList.contains('tube-pointer')));
@@ -202,10 +209,10 @@ for (const [path, name] of [['/info', 'info'], [DOCS + '/', 'docs-index'], [DOCS
   await Promise.all([page.waitForURL(/\/tv$/, { timeout: 5000 }).catch(() => null), page.mouse.click(dot.x, dot.y)]);
   ok('engine: clicking the dot where it is drawn opens its channel', /\/tv$/.test(page.url()), page.url());
   await ctx.close();
-}
+});
 
 // the hero window: each pane bent on its own (assets/td-panes.js)
-{
+section('the hero window', async (browser, open) => {
   const { ctx, page, errors } = await open('/info', { prefs: { theme: 'glass', crt: 'off' } });
   const drawn = await page.waitForFunction(() => { const c = document.querySelector('canvas.pane-warp'); return c && !c.hidden; }, null, { timeout: 20000 }).then(() => true, () => false);
   ok('hero: the pane-warped window is drawn', drawn);
@@ -228,17 +235,19 @@ for (const [path, name] of [['/info', 'info'], [DOCS + '/', 'docs-index'], [DOCS
   ok('hero: a theme chip redraws the bent window', redrawn);
   ok('hero: clean console', errors.length === 0, errors.join(' | '));
   await ctx.close();
-}
-{
+});
+section('the hero window under the tube', async (browser, open) => {
   const { ctx, page } = await open('/info', { prefs: { theme: 'glass', crt: 'on' } });
   await tubeLive(page);
+  /* only what is on screen is copied into the tube, so go to the window first */
+  await page.evaluate(() => { const t = document.getElementById('tube'); t.style.scrollBehavior = 'auto'; t.scrollTop = document.getElementById('glass').offsetTop; });
   const up = await page.waitForFunction(() => /:\d+$/.test((document.querySelector('canvas.pane-warp') || {}).__tdUploaded || ''), null, { timeout: 20000 }).then(() => true, () => false);
   ok('hero: under the tube the bent window reaches the curved page', up);
   await ctx.close();
-}
+});
 
 // registers: deep link, radios, copy scoped to one register
-{
+section('registers and search', async (browser, open) => {
   const { ctx, page } = await open(DOCS + '/workbench#story', { prefs: { theme: 'glass', crt: 'off' } });
   const vis = () => page.evaluate(() => [...document.querySelectorAll('.reg-panel')].filter(p => p.offsetParent !== null).map(p => p.id));
   ok('deep link opens Story', JSON.stringify(await vis()) === '["story"]', JSON.stringify(await vis()));
@@ -257,13 +266,15 @@ for (const [path, name] of [['/info', 'info'], [DOCS + '/', 'docs-index'], [DOCS
   await page.keyboard.press('Control+k');
   ok('ctrl+k opens the search palette', await page.evaluate(() => !!document.querySelector('.td-pal.open')));
   await page.keyboard.type('bench');
-  ok('palette finds Workbench', await page.evaluate(() => [...document.querySelectorAll('.td-pal li')].some(li => /Workbench/.test(li.textContent))));
+  ok('palette finds Workbench', await page.evaluate(() => [...document.querySelectorAll('.td-pal .hit')].some(li => /Workbench/.test(li.textContent))));
   /* Full text: a phrase no title or heading holds is found in the pages that
      say it, the Workbench's among them. */
   await page.fill('.td-pal input', 'bracketed paste');
   await page.waitForTimeout(150);
-  const hits = await page.evaluate(() => [...document.querySelectorAll('.td-pal li')].map(li => li.textContent));
-  ok('search finds body text, not only titles', hits.some(h => /Workbench/.test(h)) && hits.every(h => /bracketed|paste/i.test(h)), hits.join(' | ').slice(0, 200));
+  const hits = await page.evaluate(() => [...document.querySelectorAll('.td-pal .hit')].map(li => li.textContent));
+  /* each page's name heads the group of its hits */
+  const pages = await page.evaluate(() => [...document.querySelectorAll('.td-pal .hg')].map(li => li.textContent));
+  ok('search finds body text, not only titles', pages.some(h => /Workbench/.test(h)) && hits.every(h => /bracketed|paste/i.test(h)), hits.join(' | ').slice(0, 200));
   await page.fill('.td-pal input', 'cargo install');
   await page.waitForTimeout(150);
   await Promise.all([page.waitForURL(/\/install#/, { timeout: 5000 }).catch(() => null), page.keyboard.press('Enter')]);
@@ -271,33 +282,35 @@ for (const [path, name] of [['/info', 'info'], [DOCS + '/', 'docs-index'], [DOCS
   const landed = await page.evaluate(() => ({ url: location.pathname + location.hash, tech: document.getElementById('r-technical') && document.getElementById('r-technical').checked }));
   ok('a search hit opens its page in the right register', /^\/install#technical/.test(landed.url) && landed.tech, JSON.stringify(landed));
   await ctx.close();
-}
+});
 // The kiosk's top bar keeps its four sections; the docs have their own
 // header, with no kiosk in its tabs and the tools in Parker's order.
 for (const path of ['/info', DOCS + '/', DOCS + '/workbench', DOCS + '/install']) {
-  const { ctx, page } = await open(path, { prefs: { theme: 'glass', crt: 'off' } });
-  const bar = await page.evaluate(() => ({
-    sections: [...document.querySelectorAll('.td-sections > a, .td-sections > span')].map(a => a.firstChild && a.childNodes.length ? [...a.childNodes].filter(n => n.nodeType === 3).map(n => n.textContent).join('').trim() : a.textContent.trim()),
-    tools: [...document.querySelectorAll('.td-actions > *')].map(e => e.matches('.td-themebtn') ? 'theme' : e.matches('[data-td-toggle="crt"]') ? 'crt' : e.matches('.td-keysbtn') ? 'keys' : e.matches('[data-td-toggle="theme"]') ? 'light-dark' : e.matches('.gh') ? 'github' : e.matches('.td-btn.primary') ? 'install' : e.className),
-    button: (document.querySelector('.td-actions .td-btn.primary') || {}).textContent,
-    href: (document.querySelector('.td-actions .td-btn.primary') || {}).href || '',
-    download: [...document.querySelectorAll('.td-top a, .td-top button')].some(el => /download/i.test(el.textContent)),
-    kioskTabs: [...document.querySelectorAll('.td-sections > a')].filter(a => a.host && a.host !== location.host).map(a => a.href),
-  }));
-  if (path === '/info') ok(`${path}: top bar reads Overview · Docs · Omarchy · Global`, bar.sections.join('|') === 'Overview|Docs|Omarchy|Global', bar.sections.join('|'));
-  else {
-    ok(`${path}: tabs read Documentation · Reference · Languages · Keymapping`, bar.sections.join('|') === 'Documentation|Reference ▾|Languages|Keymapping', bar.sections.join('|'));
-    ok(`${path}: no kiosk among the tabs`, bar.kioskTabs.length === 0, bar.kioskTabs.join(' '));
-    ok(`${path}: tools run theme · CRT · keys · light/dark · GitHub · Install`, bar.tools.join('|') === 'theme|crt|keys|light-dark|github|install', bar.tools.join('|'));
-  }
-  ok(`${path}: the bar's button is Install`, (bar.button || '').trim() === 'Install', bar.button);
-  ok(`${path}: Install opens the install page`, /\/install$/.test(bar.href), bar.href);
-  ok(`${path}: nothing in the bar says Download`, !bar.download);
-  await ctx.close();
+  section(`${path}`, async (browser, open) => {
+    const { ctx, page } = await open(path, { prefs: { theme: 'glass', crt: 'off' } });
+    const bar = await page.evaluate(() => ({
+      sections: [...document.querySelectorAll('.td-sections > a, .td-sections > span')].map(a => a.firstChild && a.childNodes.length ? [...a.childNodes].filter(n => n.nodeType === 3).map(n => n.textContent).join('').trim() : a.textContent.trim()),
+      tools: [...document.querySelectorAll('.td-actions > *')].map(e => e.matches('.td-themebtn') ? 'theme' : e.matches('[data-td-toggle="crt"]') ? 'crt' : e.matches('.td-keysbtn') ? 'keys' : e.matches('[data-td-toggle="theme"]') ? 'light-dark' : e.matches('.gh') ? 'github' : e.matches('.td-btn.primary') ? 'install' : e.className),
+      button: (document.querySelector('.td-actions .td-btn.primary') || {}).textContent,
+      href: (document.querySelector('.td-actions .td-btn.primary') || {}).href || '',
+      download: [...document.querySelectorAll('.td-top a, .td-top button')].some(el => /download/i.test(el.textContent)),
+      kioskTabs: [...document.querySelectorAll('.td-sections > a')].filter(a => a.host && a.host !== location.host).map(a => a.href),
+    }));
+    if (path === '/info') ok(`${path}: top bar reads Overview · Docs · Omarchy · Global`, bar.sections.join('|') === 'Overview|Docs|Omarchy|Global', bar.sections.join('|'));
+    else {
+      ok(`${path}: tabs read Documentation · Reference · Languages · Keymapping`, bar.sections.join('|') === 'Documentation|Reference ▾|Languages|Keymapping', bar.sections.join('|'));
+      ok(`${path}: no kiosk among the tabs`, bar.kioskTabs.length === 0, bar.kioskTabs.join(' '));
+      ok(`${path}: tools run theme · CRT · keys · light/dark · GitHub · Install`, bar.tools.join('|') === 'theme|crt|keys|light-dark|github|install', bar.tools.join('|'));
+    }
+    ok(`${path}: the bar's button is Install`, (bar.button || '').trim() === 'Install', bar.button);
+    ok(`${path}: Install opens the install page`, /\/install$/.test(bar.href), bar.href);
+    ok(`${path}: nothing in the bar says Download`, !bar.download);
+    await ctx.close();
+  });
 }
 
 // the docs' own furniture: numbers, the theme, the wallpaper, the keys
-{
+section("the docs' furniture", async (browser, open) => {
   const { ctx, page, errors } = await open(DOCS + '/install', { prefs: { theme: 'glass', crt: 'off' } });
   const nums = await page.evaluate(() => ({
     h1: getComputedStyle(document.querySelector('.td-doc > h1'), '::before').content,
@@ -361,13 +374,13 @@ for (const path of ['/info', DOCS + '/', DOCS + '/workbench', DOCS + '/install']
   const b0 = await page.evaluate(() => document.querySelector('.backdrop').getBoundingClientRect().top);
   await page.evaluate(() => { const t = document.getElementById('tube'); t.style.scrollBehavior = 'auto'; t.scrollTop = (t.scrollHeight - t.clientHeight) * 0.5; });
   await page.waitForTimeout(400);
-  const ch = await page.evaluate(() => ({ s: parseFloat(document.querySelector('.backdrop').style.getPropertyValue('--s')), out: document.querySelectorAll('#tube .choreo.out').length,
-    top: document.querySelector('.backdrop').getBoundingClientRect().top, bottom: document.querySelector('.backdrop').getBoundingClientRect().bottom, vh: innerHeight,
-    cut: [...document.querySelectorAll('#tube .choreo:not(.out)')].filter(e => getComputedStyle(e).filter !== 'none' || getComputedStyle(e).opacity !== '1').length }));
+  const ch = await page.evaluate(() => ({ s: parseFloat(document.querySelector('.backdrop').style.getPropertyValue('--s')), soft: [...document.querySelectorAll('.td-doc > *, .reg-panel > *')].filter(e => { const c = getComputedStyle(e); return c.filter !== 'none' || c.opacity !== '1' || c.transform !== 'none'; }).length,
+    top: document.querySelector('.backdrop').getBoundingClientRect().top, bottom: document.querySelector('.backdrop').getBoundingClientRect().bottom, vh: innerHeight, }));
   ok('docs: the wall grows as you scroll down', ch.s > s0 + 0.05, JSON.stringify({ s0, ...ch }));
   ok('docs: and the view pans down it, with no edge showing', ch.top < b0 - 20 && ch.bottom > ch.vh, JSON.stringify({ b0, ...ch }));
-  ok('docs: blocks leaving the pane roll out of focus', ch.out > 0, JSON.stringify(ch));
-  ok('docs: a block in focus carries no filter or fade that would cut its glass off from the wall', ch.cut === 0, JSON.stringify(ch));
+  /* until 29 December 2026 the blocks leaving the pane blurred and slid; a
+     reader's words now hold still, wherever on the page they are */
+  ok('docs: scrolling never blurs, fades or moves the words', ch.soft === 0, JSON.stringify(ch));
   await page.evaluate(() => { document.getElementById('tube').scrollTop = 0; });
   await page.keyboard.press('2');
   ok('docs: 2 opens the second version', await page.evaluate(() => document.getElementById('r-technical').checked && location.hash === '#technical'));
@@ -379,9 +392,9 @@ for (const path of ['/info', DOCS + '/', DOCS + '/workbench', DOCS + '/install']
   await Promise.all([page.waitForURL(/\/first-launch$/, { timeout: 5000 }).catch(() => null), page.keyboard.press(']')]);
   ok('docs: ] turns to the next page', /\/first-launch$/.test(page.url()), page.url());
   await ctx.close();
-}
+});
 // With the tube on, it bends the reading pane and nothing else, and a new theme reaches it.
-{
+section('the tube on the docs', async (browser, open) => {
   const { ctx, page } = await open(DOCS + '/install', { prefs: { theme: 'glass', crt: 'on' } });
   ok('docs: the tube goes live', await tubeLive(page));
   const box = await page.evaluate(() => {
@@ -403,10 +416,10 @@ for (const path of ['/info', DOCS + '/', DOCS + '/workbench', DOCS + '/install']
   ok('docs: a theme picked under the tube keeps the tube live', await page.evaluate(() => document.documentElement.dataset.tube === 'gl' && document.documentElement.dataset.palette === 'everforest'));
   ok('docs: and the snapshot reads the new palette', await page.evaluate(() => window.TD_SNAP.css().then(c => /--acc:#7fbbb3/.test(c))) && gen0 !== await page.evaluate(() => document.getElementById('td-palette').textContent));
   await ctx.close();
-}
+});
 
 // the install page: two registers, deep link to technical, command copy is commands only
-{
+section('install', async (browser, open) => {
   const { ctx, page } = await open(DOCS + '/install#technical', { prefs: { theme: 'glass', crt: 'off' } });
   const vis = () => page.evaluate(() => [...document.querySelectorAll('.reg-panel')].filter(p => p.offsetParent !== null).map(p => p.id));
   ok('install: deep link opens Technical', JSON.stringify(await vis()) === '["technical"]', JSON.stringify(await vis()));
@@ -428,12 +441,12 @@ for (const path of ['/info', DOCS + '/', DOCS + '/workbench', DOCS + '/install']
   const reg = await page.evaluate(() => window.__tdLastCopy || '');
   ok('install: register copy carries the commands without a button label', reg.includes('chmod +x terminal-delight-x86_64.AppImage') && !/\nCopy\n|Copy$/.test(reg), reg.slice(-200));
   await ctx.close();
-}
+});
 
 // when something goes wrong or a reader is quick: a second theme before the
 // first has loaded, a refused clipboard, a stray % in the address, a graphics
 // card that lets go of the page
-{
+section('when it goes wrong', async (browser, open) => {
   const slow = (page, re) => page.route(re, async r => { await new Promise(k => setTimeout(k, 700)); await r.continue().catch(() => {}); });
   const { ctx, page } = await open(DOCS + '/install', { prefs: { theme: 'glass', crt: 'off' } });
   await slow(page, /bg\/gruvbox\.webp/);
@@ -463,8 +476,8 @@ for (const path of ['/info', DOCS + '/', DOCS + '/workbench', DOCS + '/install']
   await page.waitForTimeout(200);
   ok('copy says so when the browser refuses', await label('#brief pre.cmd [data-copy-code]') === 'not copied', await label('#brief pre.cmd [data-copy-code]'));
   await ctx.close();
-}
-{
+});
+section('the reel', async (browser, open) => {
   const { ctx, page } = await open(DOCS + '/', { prefs: { theme: 'glass', crt: 'off' } });
   await page.waitForTimeout(500);
   await page.route(/reel\/gruvbox\.mp4/, async r => { await new Promise(k => setTimeout(k, 700)); await r.continue().catch(() => {}); });
@@ -476,8 +489,8 @@ for (const path of ['/info', DOCS + '/', DOCS + '/workbench', DOCS + '/install']
   });
   ok('docs: and the reel keeps its own take', reel.now === reel.was, JSON.stringify(reel));
   await ctx.close();
-}
-{
+});
+section('a lost graphics card', async (browser, open) => {
   const { ctx, page, errors } = await open(DOCS + '/install#50%', { prefs: { theme: 'glass', crt: 'on' } });
   ok('a stray % in the address leaves the page working', errors.length === 0 && await page.evaluate(() => !!window.__tdShell), errors.join(' | '));
   ok('docs: the tube is up before the card is lost', await tubeLive(page));
@@ -489,10 +502,124 @@ for (const path of ['/info', DOCS + '/', DOCS + '/workbench', DOCS + '/install']
   });
   ok('docs: a lost graphics card shows the page itself', lost.tube === null && lost.hidden, JSON.stringify(lost));
   await ctx.close();
-}
+});
+
+// where a jump lands is lit, by every route, and a photograph opens whole
+section('landings', async (browser, open) => {
+  const lit = page => page.evaluate(() => { const e = document.querySelector('.landed, .settled'); return e && (e.id || (e.querySelector('[id]') || {}).id || e.closest('[id]')?.id || e.tagName); });
+  const { ctx, page } = await open(DOCS + '/side-panel#technical-keys', { prefs: { theme: 'glass', crt: 'off' } });
+  ok('landing: a page opened at a place lights it', /keys/i.test(await lit(page) || ''), String(await lit(page)));
+  /* settled: on the screen, clear of the header, and named by the contents.
+     Waited for, since a busy machine draws the first frame when it can. */
+  const at = async id => {
+    const there = await page.waitForFunction(i => { const t = document.getElementById(i).getBoundingClientRect().top, h = document.querySelector('.td-spine .is-here'); return t > 90 && t < 600 && h && h.getAttribute('href') === '#' + i && location.hash === '#' + i; }, id, { timeout: 6000 }).then(() => true, () => false);
+    return { there, saw: await page.evaluate(i => `${location.hash} top ${Math.round(document.getElementById(i).getBoundingClientRect().top)}, contents at ${(document.querySelector('.td-spine .is-here') || {}).textContent}`, id) };
+  };
+  const first = await at('technical-keys');
+  ok('landing: and it is on the screen, clear of the header', first.there, first.saw);
+  await page.click('.td-spine .sub a[href="#technical-a-file"]');
+  const second = await at('technical-a-file');
+  ok('landing: the contents mark the part they led to, not the one after it', second.there, second.saw);
+  ok('landing: the contents light what they lead to', /a-file/.test(await lit(page) || ''), String(await lit(page)));
+  await page.keyboard.press('n');
+  const third = await at('technical-keys');
+  ok('landing: n goes on to the next part', third.there, third.saw);
+  await page.keyboard.press('/');
+  await page.keyboard.type('changed since the last commit');
+  await page.waitForTimeout(250);
+  const found = await page.evaluate(() => ({ hits: document.querySelectorAll('.td-pal .hit').length, heads: document.querySelectorAll('.td-pal .hg').length, marks: document.querySelectorAll('.td-pal mark').length }));
+  ok('search: results stand in groups with the words lit', found.hits > 0 && found.heads > 0 && found.marks > 0, JSON.stringify(found));
+  await page.keyboard.press('Escape');
+  await page.click('label[for="r-brief"]');
+  await page.click('[data-photo]');
+  ok('photograph: a press opens it whole', await page.evaluate(() => { const d = document.querySelector('dialog.td-photo[open] img'); return !!d && d.getBoundingClientRect().width > 1000; }));
+  await page.keyboard.press('Escape');
+  ok('photograph: Escape puts it back, with the focus where it was', await page.waitForFunction(() => !document.querySelector('dialog.td-photo') && document.activeElement.hasAttribute('data-photo'), null, { timeout: 4000 }).then(() => true, () => false));
+  await ctx.close();
+});
+
+// the Omarchy page wears the section being read until someone picks a theme
+section('the Omarchy page', async (browser, open) => {
+  const { ctx, page, errors, offsite } = await open('/omarchy', { prefs: { theme: 'glass', crt: 'off' } });
+  const worn = () => page.evaluate(() => document.documentElement.dataset.palette);
+  const go = id => page.evaluate(i => { const t = document.getElementById('tube'); t.style.scrollBehavior = 'auto'; t.scrollTop = document.getElementById(i).offsetTop; }, id);
+  const wears = name => page.waitForFunction(n => document.documentElement.dataset.palette === n, name, { timeout: 4000 }).then(() => name, worn);
+  const top = await worn(); await go('wear'); const mid = await wears('tokyo-night'); await go('top'); const back = await wears('praus');
+  ok('omarchy: the theme follows the page down and back', top === 'praus' && mid === 'tokyo-night' && back === 'praus', [top, mid, back].join(' '));
+  ok('omarchy: following keeps no pick', await page.evaluate(() => localStorage.getItem('td-kiosk-theme') === null));
+  await page.click('#rail [data-name="gruvbox"]'); await go('wear'); await page.waitForTimeout(600);
+  ok('omarchy: a pick stays on whatever is read', await worn() === 'gruvbox', await worn());
+  ok('omarchy: and is remembered', await page.evaluate(() => localStorage.getItem('td-kiosk-theme')) === 'gruvbox');
+  await page.click('#rail .follow'); await page.waitForTimeout(300);
+  ok('omarchy: follow gives the choice back to the page', await page.evaluate(() => localStorage.getItem('td-kiosk-theme') === null && document.querySelector('#rail .follow').getAttribute('aria-pressed') === 'true'));
+  ok('omarchy: clean console, nothing off-site', !errors.length && !offsite.length, errors.concat(offsite).join(' | '));
+  await ctx.close();
+});
+for (const w of [1440, 968, 390]) section(`omarchy@${w}`, async (browser, open) => {
+  const { ctx, page } = await open('/omarchy', { w, h: w === 390 ? 844 : 900, prefs: { theme: 'paper', crt: 'off' } });
+  const o = await overflow(page);
+  ok(`omarchy@${w}: no horizontal overflow`, o.doc <= 0 && o.tube <= 1, JSON.stringify(o));
+  await ctx.close();
+});
+
+// a thumb: everything pressed on a phone is 44px each way, but for links inside a sentence
+for (const path of ['/info', '/omarchy', DOCS + '/', DOCS + '/side-panel', DOCS + '/install']) section(`thumbs ${path}`, async (browser, open) => {
+  const { ctx, page } = await open(path, { w: 390, h: 844, touch: true, prefs: { theme: 'glass', crt: 'off' } });
+  await page.click('[data-td-menu]');
+  await page.waitForTimeout(250);
+  const r = await page.evaluate(() => {
+    const all = [...document.querySelectorAll('a[href], button, .reg-tabs label')].filter(e => e.offsetParent !== null && !e.closest('p, td, li:not(.td-spine li), figcaption, .win, .td-tray, .td-keys, .td-sheet, .foot, .td-foot, .path'));
+    return { seen: all.length, small: all.map(e => [e, e.getBoundingClientRect()]).filter(([, b]) => b.width && (b.height < 43.5 || b.width < 43.5)).map(([e, b]) => (e.getAttribute('aria-label') || e.textContent.trim()).slice(0, 24) + ` ${Math.round(b.width)}x${Math.round(b.height)}`) };
+  });
+  ok(`${path}: a phone's buttons are big enough for a thumb`, r.seen > 5 && r.small.length === 0, `${r.seen} looked at; ${r.small.join(', ')}`);
+  await ctx.close();
+});
+
+/* Words against what is really behind them. The page is photographed with its
+   words made clear, so what is left is the glass and the wallpaper under each
+   one, and the ink is held against the tenth of those pixels nearest to it. */
+const LUM = `(c => { const f = v => (v /= 255) <= .03928 ? v / 12.92 : ((v + .055) / 1.055) ** 2.4; return .2126 * f(c[0]) + .7152 * f(c[1]) + .0722 * f(c[2]); })`;
+for (const theme of ['glass', 'paper']) for (const pal of (await (await fetch(BASE + '/assets/kiosk-theme.js')).text()).matchAll(/"name":"([a-z0-9-]+)"/g)) section(`contrast ${theme} ${pal[1]}`, async (browser, open) => {
+  const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 }, reducedMotion: 'reduce' });
+  await ctx.addInitScript(([t, p]) => { localStorage.setItem('td-shell', JSON.stringify({ theme: t, crt: 'off' })); localStorage.setItem('td-kiosk-theme', p); }, [theme, pal[1]]);
+  const page = await ctx.newPage();
+  for (const [path, at] of [['/info', 'wall'], ['/omarchy', 'agents'], [DOCS + '/side-panel', null], [DOCS + '/keys#technical', null]]) {
+    await page.goto((/^http/.test(path) ? '' : BASE) + path, { waitUntil: 'load' });
+    if (at) await page.evaluate(i => { const t = document.getElementById('tube'); t.style.scrollBehavior = 'auto'; t.scrollTop = document.getElementById(i).offsetTop - 30; }, at);
+    await page.waitForFunction(() => document.querySelector('.backdrop .layer.on')); await page.waitForTimeout(1000);
+    const words = await page.evaluate(() => {
+      const out = [], walk = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+      while (walk.nextNode()) {
+        const n = walk.currentNode, e = n.parentElement; if (!n.data.trim() || !e.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true }) || e.closest('.win, svg, .bdg, [aria-hidden="true"]')) continue;
+        const range = document.createRange(); range.selectNodeContents(n); const b = range.getClientRects()[0], cs = getComputedStyle(e);
+        if (!b || b.width < 6 || b.top < 0 || b.bottom > innerHeight || b.left < 0 || b.right > innerWidth) continue;
+        const mid = document.elementFromPoint(b.left + b.width / 2, b.top + b.height / 2); if (!mid || !(mid === e || e.contains(mid) || mid.contains(e))) continue;
+        out.push({ t: n.data.trim().slice(0, 28), x: b.left, y: b.top, w: b.width, h: b.height, c: cs.color, big: parseFloat(cs.fontSize) >= 24 || (parseFloat(cs.fontSize) >= 18.6 && +cs.fontWeight >= 700) });
+      }
+      const st = document.createElement('style'); st.textContent = '*, *::before, *::after { color: transparent !important; -webkit-text-fill-color: transparent !important; text-shadow: none !important; transition: none !important; }'; document.head.appendChild(st);
+      return out;
+    });
+    const shot = (await page.screenshot()).toString('base64');
+    const low = await page.evaluate(async ([src, words, lumSrc]) => {
+      const lum = eval(lumSrc), img = new Image(); img.src = 'data:image/png;base64,' + src; await img.decode();
+      const cv = document.createElement('canvas'); cv.width = img.width; cv.height = img.height; const g = cv.getContext('2d', { willReadFrequently: true }); g.drawImage(img, 0, 0);
+      const one = document.createElement('canvas').getContext('2d');
+      return words.map(w => {
+        const d = g.getImageData(w.x, w.y, Math.max(1, w.w), Math.max(1, w.h)).data, ls = [];
+        for (let i = 0; i < d.length; i += 28) ls.push(lum(d.slice(i, i + 3)));
+        ls.sort((a, b) => a - b);
+        one.clearRect(0, 0, 1, 1); one.fillStyle = w.c; one.fillRect(0, 0, 1, 1);
+        const ink = lum(one.getImageData(0, 0, 1, 1).data), dark = ls[Math.floor(ls.length * .1)], light = ls[Math.floor(ls.length * .9)], r = b => (Math.max(ink, b) + .05) / (Math.min(ink, b) + .05);
+        return { ...w, r: Math.min(r(dark), r(light)) };
+      }).filter(w => w.r < (w.big ? 3 : 4.5)).map(w => `${w.t} ${w.r.toFixed(2)}`);
+    }, [shot, words, LUM]);
+    ok(`contrast ${theme} ${pal[1]} ${path.replace(DOCS, 'docs')}: every word is readable`, words.length > 15 && low.length === 0, `${words.length} words; ${low.length} low: ${low.slice(0, 8).join(' | ')}`);
+  }
+  await ctx.close();
+});
 
 // no-JS: tabs still work, default is Brief
-{
+section('without JavaScript', async (browser, open) => {
   const ctx = await browser.newContext({ viewport: { width: 1200, height: 900 }, javaScriptEnabled: false });
   const page = await ctx.newPage();
   await page.goto(DOCS + '/workbench', { waitUntil: 'load' });
@@ -503,10 +630,10 @@ for (const path of ['/info', DOCS + '/', DOCS + '/workbench', DOCS + '/install']
   const shown2 = await page.$$eval('.reg-panel', ps => ps.filter(p => p.offsetParent !== null).map(p => p.id));
   ok('no JS: Story tab works', JSON.stringify(shown2) === '["story"]', JSON.stringify(shown2));
   await ctx.close();
-}
+});
 
 // photographs of specific states
-{
+section('photographs', async (browser, open) => {
   const { ctx, page } = await open(DOCS + '/workbench#story', { prefs: { theme: 'glass', crt: 'off' } });
   await page.screenshot({ path: `${OUT}/workbench-story.png` });
   await page.click('label[for="r-technical"]');
@@ -514,13 +641,15 @@ for (const path of ['/info', DOCS + '/', DOCS + '/workbench', DOCS + '/install']
   await page.waitForTimeout(300);
   await page.screenshot({ path: `${OUT}/workbench-figure.png` });
   await ctx.close();
-}
+});
 for (const [id, prefs] of [['wall', { theme: 'glass', crt: 'on' }], ['bench', { theme: 'glass', crt: 'on' }], ['glass', { theme: 'paper', crt: 'on' }], ['kiosks', { theme: 'glass', crt: 'off' }]]) {
-  const { ctx, page } = await open('/info', { prefs });
-  await page.evaluate(i => { const t = document.getElementById('tube'); t.style.scrollBehavior = 'auto'; t.scrollTop = document.getElementById(i).offsetTop - 20; }, id);
-  await page.waitForTimeout(500);
-  await page.screenshot({ path: `${OUT}/info-stop-${id}-${prefs.theme}.png` });
-  await ctx.close();
+  section(`${id}`, async (browser, open) => {
+    const { ctx, page } = await open('/info', { prefs });
+    await page.evaluate(i => { const t = document.getElementById('tube'); t.style.scrollBehavior = 'auto'; t.scrollTop = document.getElementById(i).offsetTop - 20; }, id);
+    await page.waitForTimeout(500);
+    await page.screenshot({ path: `${OUT}/info-stop-${id}-${prefs.theme}.png` });
+    await ctx.close();
+  });
 }
 
 /* Every page the site publishes, not only the four above: the list comes from
@@ -528,30 +657,39 @@ for (const [id, prefs] of [['wall', { theme: 'glass', crt: 'on' }], ['bench', { 
    here. Each register a page has is opened by its hash, on a desktop and on
    a phone, and must load clean, fetch nothing off-site, and not scroll
    sideways. */
-{
-  const index = await (await fetch(DOCS + '/search.json')).json();
-  const urls = [...new Set(index.map(e => e.u.split('#')[0]))];
-  ok('every page: the search index lists at least 29 pages', urls.length >= 29, `${urls.length}`);
-  for (const u of urls) {
-    for (const w of [1440, 390]) {
-      const { ctx, page, errors, offsite } = await open(DOCS + u, { w, h: w === 390 ? 844 : 900, prefs: { theme: 'glass', crt: 'off' } });
-      const regs = await page.evaluate(() => [...document.querySelectorAll('section.reg-panel[id]')].map(s => s.id));
-      for (const reg of regs.length ? regs : ['']) {
-        if (reg) { await page.evaluate(r => { location.hash = r; }, reg); await page.waitForTimeout(150); }
-        const shown = reg ? await page.evaluate(r => getComputedStyle(document.getElementById(r)).display !== 'none', reg) : true;
-        const o = await overflow(page);
-        const tag = `every page: ${u}${reg ? '#' + reg : ''}@${w}`;
-        ok(`${tag} shows`, shown);
-        ok(`${tag} no horizontal overflow`, o.doc <= 0 && o.tube <= 1, JSON.stringify(o));
-      }
-      ok(`every page: ${u}@${w} clean console`, errors.length === 0, errors.join(' | '));
-      ok(`every page: ${u}@${w} nothing off-site`, offsite.length === 0, offsite.join(' '));
-      await ctx.close();
+const index = await (await fetch(DOCS + '/search.json')).json();
+const urls = [...new Set(index.map(e => e.u.split('#')[0]))];
+ok('every page: the search index lists at least 29 pages', urls.length >= 29, `${urls.length}`);
+for (const u of urls) section(`every page ${u}`, async (browser, open) => {
+  for (const w of [1440, 390]) {
+    const { ctx, page, errors, offsite } = await open(DOCS + u, { w, h: w === 390 ? 844 : 900, prefs: { theme: 'glass', crt: 'off' } });
+    const regs = await page.evaluate(() => [...document.querySelectorAll('section.reg-panel[id]')].map(s => s.id));
+    for (const reg of regs.length ? regs : ['']) {
+      if (reg) { await page.evaluate(r => { location.hash = r; }, reg); await page.waitForTimeout(150); }
+      const shown = reg ? await page.evaluate(r => getComputedStyle(document.getElementById(r)).display !== 'none', reg) : true;
+      const o = await overflow(page);
+      const tag = `every page: ${u}${reg ? '#' + reg : ''}@${w}`;
+      ok(`${tag} shows`, shown);
+      ok(`${tag} no horizontal overflow`, o.doc <= 0 && o.tube <= 1, JSON.stringify(o));
     }
+    ok(`every page: ${u}@${w} clean console`, errors.length === 0, errors.join(' | '));
+    ok(`every page: ${u}@${w} nothing off-site`, offsite.length === 0, offsite.join(' '));
+    await ctx.close();
   }
-}
+});
 
-await browser.close();
+let at = 0;
+await Promise.all(Array.from({ length: Math.min(JOBS, sections.length) }, async () => {
+  const browser = await chromium.launch({ executablePath: '/usr/bin/chromium', args: ARGS });
+  const open = (path, opts) => openIn(browser, path, opts);
+  while (at < sections.length) {
+    const s = sections[at++];
+    /* a section that throws is a failure with a name, and the rest still run */
+    try { await s.run(browser, open); } catch (e) { ok(`${s.name}: ran to its end`, false, String(e).split('\n')[0]); }
+  }
+  await browser.close();
+}));
+if (!sections.length) ok(`no section is named ${ONLY}`, false);
 console.log(`${pass} passed, ${fail} failed`);
 if (bad.length) console.log(bad.map(b => '  ✗ ' + b).join('\n'));
 process.exit(fail ? 1 : 0);

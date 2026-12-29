@@ -15,6 +15,9 @@ Measured before: header and rail targets under 44 px on a phone were 19, 18 and 
 | Text holds still and sharp: the blur that rolled blocks into focus is gone | keeping it, gentler | restore the choreography block in `docs.js` |
 | The Omarchy page keeps changing theme as you scroll, because that is its argument | one theme per visit, as the docs | the follow switch |
 | Its floating theme dock goes; the header's theme button does that job on every page | two pickers | revert |
+| It scrolls the docs' pane and not the window, so it gets the tube, the rail and the same checks as every other page | a second way of scrolling, for one page | revert |
+| A photograph of the app leads the docs, the overview and the README; the drawn window moves down to Glass, where its theme buttons are | the drawing first | swap two blocks |
+| The side panel gets a docs page of its own | a table row | delete the page |
 | Kiosk search opens the docs' search | a copied index, which would drift | none needed |
 
 ## Rules it is held to

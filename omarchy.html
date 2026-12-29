@@ -1,1618 +1,363 @@
 <!doctype html>
-<html lang="en" data-theme="terminal-delight">
+<html lang="en" data-crt-default="off">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <!-- Same posture as the other kiosks: nothing third-party can ever load here.
-       The palette payload is inline, the mascot art is same-origin. -->
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; script-src 'self' 'unsafe-inline'; frame-src 'none'; object-src 'none'; base-uri 'self'; form-action 'none'" />
-  <title>terminal-delight — the Omarchy kiosk</title>
-<!-- kiosk family chrome -->
-<link rel="icon" href="/favicon.ico" sizes="any">
-<link rel="icon" href="/favicon.svg" type="image/svg+xml">
-<link rel="stylesheet" href="/assets/kiosk-chrome.css">
-<script src="/assets/kiosk-theme.js"></script>
-<script src="/assets/kiosk-chrome.js" data-kiosk="omarchy" data-rail="off" data-paint="none" data-float="off"></script>
-  <meta name="description" content="Terminal Delight on Omarchy: panes that wear the desktop's own colour schemes, a keyboard-first paint overlay over the whole workspace, per-agent status on the tab bar, and SUPER+ALT+T to search every Terminal Delight key in Omarchy's own key menu." />
-
-  <meta property="og:title" content="terminal-delight — the Omarchy kiosk" />
-  <meta property="og:description" content="The desktop is agentic. So is the terminal. Wear the desktop's own themes — seven of Omarchy's and two of ours, wallpaper and all — paint the whole workspace from the keyboard, and watch every agent from the tab bar." />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; font-src 'self'; script-src 'self' 'unsafe-inline'; frame-src 'none'; object-src 'none'; base-uri 'self'; form-action 'none'" />
+  <title>Terminal Delight on Omarchy</title>
+  <meta name="description" content="Terminal Delight on Omarchy: the terminal the desktop opens, in the desktop's own theme, with every key in Omarchy's key menu and a badge on each tab for the agent inside it." />
+  <link rel="canonical" href="https://terminal-delight.brownfamilysports.com/omarchy" />
+  <link rel="icon" href="/favicon.ico" sizes="any" />
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+  <meta property="og:title" content="Terminal Delight on Omarchy" />
+  <meta property="og:description" content="The terminal your desktop opens, in the desktop's own theme, with every key in its key menu." />
   <meta property="og:type" content="website" />
-  <meta property="og:url" content="https://terminal-delight.brownfamilysports.com/omarchy.html" />
-  <meta property="og:image" content="assets/crt-wall.png" />
+  <meta property="og:url" content="https://terminal-delight.brownfamilysports.com/omarchy" />
+  <meta property="og:image" content="https://terminal-delight.brownfamilysports.com/assets/shots/desk-pull-request.webp" />
   <meta name="twitter:card" content="summary_large_image" />
 
-  <link rel="preconnect" href="https://fonts.googleapis.com" />
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;500;700&family=JetBrains+Mono:wght@400;700;800&family=Inter:wght@400;600;800&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/assets/fonts/fonts.css" />
+  <link rel="stylesheet" href="/assets/td-docs.css" />
+  <link rel="stylesheet" href="/assets/docs.css" />
+  <link rel="stylesheet" href="/assets/td-site.css" />
+  <script src="/assets/kiosk-theme.js"></script>
+  <!-- before first paint: glass or paper, the tube, the wallpaper, and the theme's colours -->
+  <script>(function(){var s={};try{s=JSON.parse(localStorage.getItem('td-shell'))||{}}catch(e){}var r=document.documentElement;r.dataset.theme=s.theme||(matchMedia('(prefers-color-scheme: light)').matches?'paper':'glass');r.dataset.crt=s.crt||r.dataset.crtDefault||'off';r.dataset.wall=s.wall||'on';var K=window.TD_KIOSK;if(!K)return;var p=K.resolve().palette,el=document.createElement('style');el.id='td-palette';el.textContent=':root{'+K.VARS.map(function(k){return'--'+k+':'+p[k]}).join(';')+'}';document.head.appendChild(el);r.dataset.palette=p.name;})();</script>
 
   <style>
-    /* ------------------------------------------------------------------
-       Every colour on this page is a role from an Omarchy `colors.toml`.
-       Nothing is hard-coded: the theme rail rewrites these custom
-       properties, which is the same thing a painted pane does to its
-       colour table. The page IS the demo.
-       ------------------------------------------------------------------ */
-    :root {
-      --bg:  #030708;  --bg2: #0a1410;  --bg0: #010304;
-      --fg:  #b9f7c0;  --fg2: #4f8f63;  --fgb: #ffffff;
-      --acc: #67F454;  --mut: #163a22;  --sel: #123018;
-      --red: #ff6b6b;  --grn: #67F454;  --yel: #ffd166;
-      --blu: #6fd0ff;  --mag: #d98eff;  --cyn: #5ee7d7;
+    .hero h1 { font-size: clamp(32px, 5.2vw, 64px); }
+    .hero h1 .u { color: var(--acc-2); }
 
-      --mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
-      --sans: "Inter", system-ui, sans-serif;
-      --display: "Space Grotesk", "Inter", system-ui, sans-serif;
-      --maxw: 1080px;
-      --line: color-mix(in srgb, var(--mut) 85%, var(--fg) 15%);
+    /* the nine themes this page can wear, and who is choosing */
+    .themes { display: flex; flex-wrap: wrap; gap: 8px; margin: 22px 0 0; }
+    .themes button { display: inline-flex; align-items: center; gap: 9px; min-height: 38px; padding: 0 13px; border-radius: 999px; cursor: pointer; font: 500 13px/1 var(--mono); color: var(--ink); background: var(--well); border: 1px solid var(--line); }
+    .themes button:hover { border-color: var(--acc); }
+    .themes button[aria-pressed="true"] { color: var(--fgb); border-color: var(--acc); background: color-mix(in srgb, var(--acc) 22%, transparent); }
+    .themes i { display: grid; grid-template-columns: 1fr 1fr; width: 16px; height: 16px; border-radius: 4px; overflow: hidden; box-shadow: 0 0 0 1px #0005; }
+    .themes .follow i { display: block; width: 9px; height: 9px; border-radius: 50%; background: transparent; box-shadow: 0 0 0 1.5px var(--dim); }
+    .themes .follow[aria-pressed="true"] i { background: var(--acc-2); box-shadow: none; }
 
-      /* Glass, lifted verbatim from the recipe this was modelled on: a hard
-         top highlight, a dark bottom lip, and a wide inner bloom — that trio is
-         what reads as a thick pane rather than a tinted rectangle. */
-      --glass-shadow:
-        0 12px 34px #00000047,
-        inset 0 1px 0 #ffffff80,
-        inset 0 -1px 0 #00000038,
-        inset 0 0 30px #ffffff0d;
-      --glass-tint: #ffffff1a;
-      --glass-tint-2: #ffffff05;
-      --glass-edge: #ffffff33;
-      /* Scrim over the backdrop. Lower = more wall showing. The hero opens it
-         up; the reading sections close it down so prose stays legible. */
-      --scrim: 0.84;
-      /* 0.50 in #243, when the wall was one blurred screenshot. A photographic
-         wallpaper carries far more contrast of its own, and the hero's small
-         `.sub` line was the first thing to lose against it. */
-      --scrim-hero: 0.58;
-    }
-    /* Last Voyage's plate is the brightest on the page by a distance — two
-       thirds of it is lit orange, where every Omarchy wallpaper here is
-       dark-dominant. At the shared 0.58 the hero's `.sub` line sits on the sun
-       and disappears. Only the hero number moves: the reading scrim already
-       holds by the MCP section below, because the backdrop's drift has carried
-       the crop off the sun and down into the waves by then. Same lesson as
-       #243, one theme further along. Praus opens the page now and its plate is
-       nearly black, so it keeps the shared 0.58; this rule still matters to a
-       reader who picks Last Voyage, whose own stop is the notifications
-       section, where the reading scrim holds as well. */
-    :root[data-theme="last-voyage"] { --scrim-hero: 0.72; }
-    * { box-sizing: border-box; }
-    html { scroll-behavior: smooth; }
-    body {
-      margin: 0;
-      background: var(--bg);
-      color: var(--fg);
-      font-family: var(--sans);
-      line-height: 1.55;
-      -webkit-font-smoothing: antialiased;
-      transition: background 320ms ease, color 320ms ease;
-    }
-    /* ---- the backdrop: our own wall, behind everything, moving on scroll ----
-       A fixed layer that translates slower than the page and scales up as you
-       descend, so the wall appears to push toward you. The image is the repo's
-       own crt-wall screenshot — MIT, already shipped, no third-party photo.
-       `--bgy` and `--s` are written by rAF on scroll; with JS off or motion
-       reduced they stay at their defaults and this is simply a still image. */
-    .backdrop {
-      position: fixed; inset: -10vh -4vw; z-index: 0; pointer-events: none;
-      /* Blurred on purpose. Unblurred, the wall is a screenshot full of small
-         legible terminal text, and it fights the headline for the eye — the
-         reference works because a sky is calm behind the words. Blur turns the
-         same image into what we actually want from it: phosphor bloom, pane
-         geometry, and the theme's colour, with nothing to read. The saturate
-         puts back the glow the blur averages away.
-         Rasterised once; only the transform re-composites per frame. */
-      transform: translate3d(0, calc(var(--bgy, 0) * 1px), 0) scale(var(--s, 1));
-      transform-origin: 50% 38%;
-      will-change: transform;
-    }
-    /* Every layer fills the backdrop; only one is `.on` at a time. `filter`
-       cannot be undone by a child, so it lives on the layers rather than on
-       the backdrop — the wall needs a heavy blur to stop being legible text,
-       a wallpaper needs almost none. */
-    .backdrop .layer {
-      position: absolute; inset: 0;
-      background-position: center center; background-size: cover;
-      background-repeat: no-repeat;
-      transition: opacity 760ms ease;
-    }
-    .backdrop .wall {
-      background-image: url("assets/crt-wall.png");
-      background-position: center 30%;
-      filter: blur(7px) saturate(1.25);
-    }
-    /* The desktop's own wallpaper for the theme this stop wears. Art, not a
-       screenshot: it wants a whisper of blur, not seven pixels of it. */
-    .backdrop .paper { filter: blur(2.5px) saturate(1.08); opacity: 0; }
-    .backdrop .paper.on { opacity: 1; }
-    /* Once a wallpaper is up, the wall underneath it would only muddy the
-       colour, so it steps back. */
-    .backdrop.papered .wall { opacity: 0; }
-    /* The scrim is what keeps text readable and what ties the wall to the
-       selected palette — it is the theme's own background colour, so a
-       gruvbox page gets a gruvbox-tinted wall. */
-    .backdrop::after {
-      content: ""; position: absolute; inset: 0;
-      background: var(--bg);
-      opacity: var(--scrim);
-      transition: opacity 320ms ease, background 320ms ease;
-    }
-    .hero-scrim {
-      position: fixed; inset: 0; z-index: 0; pointer-events: none;
-      background: linear-gradient(to bottom,
-        color-mix(in srgb, var(--bg) 20%, transparent) 0%,
-        transparent 42%);
-    }
+    .mock { min-height: 206px; }
+    .mock .p { color: var(--acc-2); font-weight: 700; } .mock .r { color: var(--red); } .mock .g { color: var(--grn); } .mock .y { color: var(--yel); }
+    .mock .b { color: var(--blu); } .mock .m { color: var(--mag); } .mock .d { color: var(--dim); }
+    .slots { display: grid; grid-template-columns: repeat(10, minmax(0, 1fr)); gap: 8px; margin: 4px 0 16px; }
+    .slots div { border-radius: 9px; overflow: hidden; border: 1px solid var(--line); background: var(--well); }
+    .slots i { display: block; height: 30px; }
+    .slots b { display: block; padding: 6px 9px 0; font: 600 12px/1.3 var(--mono); }
+    .slots span { display: block; padding: 0 9px 7px; font: 11.5px/1.4 var(--mono); color: var(--ink-2); }
 
-    /* The scanline veil is a texture, not a colour — painting a pane with a
-       desktop palette leaves its texture alone, and so does this page. It sits
-       ABOVE the backdrop so the wall is seen through the CRT, not beside it. */
-    body::before {
-      content: ""; position: fixed; inset: 0; pointer-events: none; z-index: 1;
-      background: repeating-linear-gradient(0deg, rgba(0,0,0,0.16) 0 1px, transparent 1px 3px);
-      mix-blend-mode: multiply; opacity: 0.55;
-    }
-    body::after {
-      content: ""; position: fixed; inset: 0; pointer-events: none; z-index: 1;
-      background: radial-gradient(120% 100% at 50% 45%, transparent 58%, rgba(0,0,0,0.5) 100%);
-    }
-    body[data-mode="light"]::before { opacity: 0.22; }
-    body[data-mode="light"]::after  { background: radial-gradient(120% 100% at 50% 45%, transparent 65%, rgba(0,0,0,0.14) 100%); }
-
-    /* A light palette cannot carry white glass or a dark wall — both invert. */
-    body[data-mode="light"] {
-      --glass-tint: #ffffffb0;
-      --glass-tint-2: #ffffff5c;
-      --glass-edge: #00000018;
-      --glass-shadow:
-        0 12px 30px #0000001f,
-        inset 0 1px 0 #ffffffcc,
-        inset 0 -1px 0 #00000012,
-        inset 0 0 30px #ffffff40;
-      --scrim: 0.93;
-      --scrim-hero: 0.80;
-    }
-
-    .wrap { position: relative; z-index: 2; max-width: var(--maxw); margin: 0 auto; padding: 0 22px; }
-    a { color: var(--acc); text-decoration: none; }
-    a:hover { text-decoration: underline; }
-    code, kbd {
-      font-family: var(--mono); background: var(--bg2); border: 1px solid var(--line);
-      border-radius: 5px; padding: 1px 6px; font-size: 0.85em; color: var(--fgb);
-    }
-    kbd { font-weight: 700; color: var(--acc); }
-    h1, h2, h3 { font-family: var(--display); font-weight: 700; letter-spacing: -0.01em; line-height: 1.12; color: var(--fgb); }
-    section { padding: 62px 0; border-top: 1px solid var(--line); }
-    .eyebrow { font-family: var(--mono); color: var(--fg2); text-transform: uppercase; letter-spacing: 0.18em; font-size: 12px; }
-    .lede { font-size: 17.5px; max-width: 720px; }
-    .dim { color: var(--fg2); }
-
-    /* ---- nav ---- */
-    nav.top {
-      position: sticky; top: 0; z-index: 6;
-      backdrop-filter: blur(9px);
-      background: color-mix(in srgb, var(--bg) 82%, transparent);
-      border-bottom: 1px solid var(--line);
-    }
-    /* min-height, not height: on a narrow window the links wrap to a second
-       line, and a fixed 54px made them spill out of the bar and over whatever
-       sits under it. The tray measures this bar, so letting it grow is what
-       keeps the two from overlapping. */
-    nav.top .wrap { display: flex; align-items: center; gap: 20px; min-height: 54px; flex-wrap: wrap; padding-top: 4px; padding-bottom: 4px; }
-    .brand { font-family: var(--mono); font-weight: 800; color: var(--fgb); }
-    .brand .blink { animation: blink 1.1s steps(1) infinite; color: var(--acc); }
-    @keyframes blink { 50% { opacity: 0; } }
-    nav.top .links { margin-left: auto; display: flex; gap: 17px; font-size: 14px; }
-    nav.top .links a { color: var(--fg2); }
-    nav.top .links a:hover { color: var(--acc); text-decoration: none; }
-    @media (max-width: 760px) { nav.top .links a.hide-sm { display: none; } }
-
-    /* ---- hero ---- */
-    .hero { padding: 62px 0 26px; border-top: none; text-align: center; }
-    .hero h1 {
-      font-family: var(--mono); font-size: clamp(30px, 5.4vw, 54px);
-      margin: 12px 0 8px; color: var(--fgb);
-    }
-    .hero h1 .u { color: var(--acc); }
-    .hero .tag { font-size: clamp(16px, 2.3vw, 21px); max-width: 730px; margin: 8px auto 6px; }
-    .hero .sub { color: var(--fg2); max-width: 660px; margin: 0 auto 22px; font-size: 15px; }
-    .cta { display: inline-flex; gap: 11px; flex-wrap: wrap; justify-content: center; }
-    .btn {
-      font-family: var(--mono); font-weight: 700; font-size: 13.5px;
-      min-height: 44px; padding: 11px 20px; border-radius: 999px;
-      color: var(--fg); cursor: pointer;
-      display: inline-flex; align-items: center; justify-content: center;
-      transition: transform 140ms ease, border-color 140ms ease, background 240ms ease;
-    }
-
-    /* ---- the theme rail: the whole point of the page ---- */
-    .rail-shell { margin: 30px auto 0; max-width: 960px; text-align: left; }
-    .rail-head {
-      display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap;
-      font-family: var(--mono); font-size: 12px; color: var(--fg2);
-      text-transform: uppercase; letter-spacing: 0.16em; margin-bottom: 10px;
-    }
-    .rail-head .now { color: var(--acc); letter-spacing: 0.06em; text-transform: none; font-size: 13px; font-weight: 700; }
-    .rail {
-      display: grid; gap: 8px; padding: 4px 2px 12px;
-      grid-template-columns: repeat(auto-fit, minmax(136px, 1fr));
-    }
-    .chip {
-      display: flex; align-items: center; gap: 7px;
-      font-family: var(--mono); font-size: 12px; color: var(--fg);
-      background: var(--bg2); border: 1px solid var(--line);
-      border-radius: 999px; padding: 6px 12px 6px 7px; cursor: pointer;
-      transition: 110ms; white-space: nowrap;
-    }
-    .chip:hover { border-color: var(--acc); transform: translateY(-1px); }
-    .chip[aria-pressed="true"] { border-color: var(--acc); color: var(--fgb); background: color-mix(in srgb, var(--acc) 15%, var(--bg2)); }
-    .chip .sw {
-      width: 15px; height: 15px; border-radius: 50%;
-      border: 1px solid rgba(128,128,128,0.45);
-      background: conic-gradient(var(--c1) 0 25%, var(--c2) 0 50%, var(--c3) 0 75%, var(--c4) 0);
-    }
-    .chip .lt { font-size: 9px; opacity: 0.6; letter-spacing: 0.1em; }
-
-    /* ---- terminal mock ---- */
-    .screen {
-      border: 1px solid var(--line); border-radius: 13px; overflow: hidden;
-      background: var(--bg0); box-shadow: 0 26px 70px -34px color-mix(in srgb, var(--acc) 55%, transparent);
-      transition: background 320ms ease, border-color 320ms ease;
-    }
-    .screen .bar {
-      display: flex; align-items: center; gap: 9px; padding: 8px 12px;
-      background: var(--bg2); border-bottom: 1px solid var(--line);
-      font-family: var(--mono); font-size: 11.5px; color: var(--fg2);
-    }
-    .screen .bar .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--acc); box-shadow: 0 0 8px var(--acc); }
-    .screen .mock {
-      margin: 0; padding: 18px 18px 22px; font-family: var(--mono);
-      font-size: clamp(11.5px, 1.45vw, 14px); line-height: 1.7; color: var(--fg);
-      text-align: left; white-space: pre-wrap; word-break: break-word;
-      background: var(--bg);
-    }
-    .mock .p { color: var(--acc); font-weight: 700; }
-    .mock .r { color: var(--red); } .mock .g { color: var(--grn); }
-    .mock .y { color: var(--yel); } .mock .b { color: var(--blu); }
-    .mock .m { color: var(--mag); } .mock .c { color: var(--cyn); }
-    .mock .d { color: var(--fg2); }
-    .mock .cur { animation: blink 1.1s steps(1) infinite; color: var(--fgb); }
-
-    /* ---- ANSI slot table ---- */
-    .slots { display: grid; grid-template-columns: repeat(auto-fit, minmax(112px, 1fr)); gap: 8px; margin-top: 22px; }
-    .slot {
-      border: 1px solid var(--line); border-radius: 9px; overflow: hidden;
-      background: var(--bg2); font-family: var(--mono); font-size: 11px;
-    }
-    .slot .sw { height: 34px; border-bottom: 1px solid var(--line); }
-    .slot .nm { padding: 5px 8px 2px; color: var(--fgb); }
-    .slot .rl { padding: 0 8px 6px; color: var(--fg2); font-size: 10px; }
-
-    /* ---- generic cards ---- */
-    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(238px, 1fr)); gap: 15px; margin-top: 28px; }
-    .card { background: var(--bg2); border: 1px solid var(--line); border-radius: 12px; padding: 19px; }
-    .card h3 { margin: 0 0 6px; font-size: 16.5px; }
-    .card .ic { font-family: var(--mono); color: var(--acc); font-size: 19px; }
-    .card p { margin: 6px 0 0; color: var(--fg2); font-size: 14px; }
-
-    .two { display: grid; grid-template-columns: 1fr 1fr; gap: 26px; align-items: start; }
-    @media (max-width: 820px) { .two { grid-template-columns: 1fr; } }
-
-    pre.code {
-      background: var(--bg0); border: 1px solid var(--line); border-radius: 10px;
-      padding: 14px 16px; overflow-x: auto; font-family: var(--mono);
-      font-size: 12.5px; color: var(--fg); line-height: 1.65;
-    }
-    pre.code .c { color: var(--fg2); }
-    pre.code .k { color: var(--acc); }
-
-    /* ---- the mother bar / agent badges ---- */
-    .motherbar {
-      border: 1px solid var(--line); border-radius: 11px; background: var(--bg2);
-      padding: 10px 12px; display: flex; flex-wrap: wrap; gap: 9px; align-items: center;
-    }
-    .tabmock {
-      display: flex; align-items: center; gap: 8px;
-      border: 1px solid var(--line); border-radius: 7px;
-      background: var(--bg); padding: 5px 10px;
-      font-family: var(--mono); font-size: 12px; color: var(--fg);
-    }
-    .tabmock.on { border-color: var(--acc); color: var(--fgb); background: color-mix(in srgb, var(--acc) 13%, var(--bg)); }
-    .tabmock .strip { display: flex; align-items: center; gap: 4px; }
-    .bdg { width: 16px; height: 16px; position: relative; display: inline-block; line-height: 1; }
+    /* the badges are the app's own art, at the app's own timings */
+    .tabs { display: flex; flex-wrap: wrap; gap: 6px; margin: 0 0 18px; padding: 10px; border-radius: 12px; background: var(--bg0); border: 1px solid var(--line); }
+    .tabs span.t { display: inline-flex; align-items: center; gap: 8px; min-height: 34px; padding: 0 12px; border-radius: 7px; font: 600 12px/1 var(--mono); color: var(--fg); border: 1px solid var(--line); }
+    .tabs span.t.on { color: var(--fgb); border-color: var(--acc); }
+    .bdg { position: relative; display: inline-block; width: 22px; height: 22px; flex: none; font-size: 16px; line-height: 22px; text-align: center; }
     .bdg img { position: absolute; inset: 0; width: 100%; height: 100%; }
-    .bdg.emoji { font-size: 12px; text-align: center; }
-    /* NEEDS INPUT — hard square wave on a linear cycle. Onsets grab the eye. */
-    @keyframes heyblink { 0%,49.9% { opacity: 1; } 50%,100% { opacity: 0; } }
     .bdg .hey { animation: heyblink 700ms steps(1) infinite; }
-    /* WORKING — breathing, never down to zero. Gently but firmly. */
-    @keyframes breathe { 0%,100% { opacity: 0.42; } 50% { opacity: 1; } }
     .bdg.working img { animation: breathe 1400ms ease-in-out infinite; }
-
-    .states { display: grid; grid-template-columns: repeat(auto-fit, minmax(196px, 1fr)); gap: 13px; margin-top: 20px; }
-    .state {
-      border: 1px solid var(--line); border-radius: 10px; background: var(--bg2);
-      padding: 15px; display: flex; gap: 12px; align-items: flex-start;
-    }
-    .state .who { font-family: var(--mono); font-size: 11.5px; color: var(--acc); letter-spacing: 0.08em; }
-    .state p { margin: 3px 0 0; font-size: 13px; color: var(--fg2); line-height: 1.5; }
-    .state .bdg { flex: 0 0 auto; width: 22px; height: 22px; margin-top: 2px; }
-    .state .bdg.emoji { font-size: 17px; }
-
-    /* ---- key legend ---- */
-    .keys { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 10px; margin-top: 22px; }
-    .keyrow {
-      display: flex; gap: 11px; align-items: baseline;
-      border: 1px solid var(--line); border-radius: 9px; background: var(--bg2); padding: 11px 13px;
-    }
-    .keyrow .k {
-      font-family: var(--mono); font-weight: 700; color: var(--acc);
-      background: var(--bg0); border: 1px solid var(--line); border-radius: 5px;
-      padding: 2px 8px; font-size: 12px; flex: 0 0 auto;
-    }
-    .keyrow .t { font-size: 13px; color: var(--fg2); line-height: 1.45; }
-
-    /* ---- repo topology ---- */
-    .repos { display: grid; grid-template-columns: repeat(auto-fit, minmax(250px, 1fr)); gap: 15px; margin-top: 26px; }
-    .repo { border: 1px solid var(--line); border-radius: 12px; background: var(--bg2); padding: 18px; }
-    .repo .n { font-family: var(--mono); font-weight: 800; color: var(--fgb); font-size: 14px; }
-    .repo .w { font-family: var(--mono); font-size: 10.5px; color: var(--acc); letter-spacing: 0.14em; text-transform: uppercase; }
-    .repo p { margin: 8px 0 0; font-size: 13.5px; color: var(--fg2); }
-
-    .seam {
-      margin-top: 18px; border: 1px dashed var(--line); border-radius: 11px;
-      background: var(--bg0); padding: 16px 18px;
-    }
-    .seam b { color: var(--acc); font-family: var(--mono); }
-
-    /* ---- figure ---- */
-    figure.shot { margin: 26px 0 0; border: 1px solid var(--line); border-radius: 11px; overflow: hidden; background: var(--bg0); }
-    figure.shot img { display: block; width: 100%; }
-    figure.shot figcaption { font-family: var(--mono); font-size: 11.5px; color: var(--fg2); padding: 9px 12px; border-top: 1px solid var(--line); background: var(--bg2); }
-
-    /* ---- footer ---- */
-    footer { border-top: 1px solid var(--line); padding: 34px 0 60px; color: var(--fg2); font-size: 13.5px; }
-    footer .cols { display: grid; grid-template-columns: 1.3fr 1fr 1fr; gap: 22px; }
-    @media (max-width: 760px) { footer .cols { grid-template-columns: 1fr; } }
-    .pill {
-      font-family: var(--mono); font-size: 10.5px; border: 1px solid var(--line);
-      border-radius: 999px; padding: 2px 9px; color: var(--fg2); display: inline-block;
-    }
-
-    /* ================================================================ GLASS
-       Deliberately last in the sheet, so it wins over the solid backgrounds
-       declared above without those nineteen rules having to be rewritten —
-       each keeps its own radius, padding and layout, and only its surface is
-       replaced. One recipe: a layered white gradient over a translucent tint
-       of the theme's own surface colour, a hairline edge, and the four-part
-       shadow. saturate() earns its place — without it the blurred phosphor
-       behind the glass turns grey.
-
-       The wall is legible THROUGH the chrome, not merely around it. That is
-       the whole point: scrolling moves the backdrop *inside* every card. */
-    .btn, .chip, .card, .state, .keyrow, .repo, .seam, .slot,
-    .motherbar, .tabmock, figure.shot, .pill, pre.code, .screen .bar {
-      -webkit-backdrop-filter: blur(16px) saturate(1.5);
-      backdrop-filter: blur(16px) saturate(1.5);
-      background: linear-gradient(var(--glass-tint), var(--glass-tint-2)),
-                  color-mix(in srgb, var(--bg2) 55%, transparent);
-      border: 1px solid var(--glass-edge);
-      box-shadow: var(--glass-shadow);
-    }
-    /* The terminal mock stays OPAQUE. A screen you can see the wall through is
-       not a screen, and this one is standing in for a real pane. */
-    .screen { background: color-mix(in srgb, var(--bg0) 88%, transparent); }
-    .screen .mock { background: var(--bg); }
-    .slot .sw { box-shadow: none; }
-
-    .btn:hover {
-      text-decoration: none; transform: translateY(-2px);
-      border-color: color-mix(in srgb, var(--acc) 70%, transparent);
-    }
-    .btn.primary {
-      -webkit-backdrop-filter: blur(14px) saturate(1.5);
-      backdrop-filter: blur(14px) saturate(1.5);
-      background: linear-gradient(#ffffff38, #ffffff0d),
-                  color-mix(in srgb, var(--acc) 40%, transparent);
-      border: 1px solid color-mix(in srgb, var(--acc) 55%, #ffffff 45%);
-      color: var(--fgb);
-    }
-    /* NOT var(--bg0) here. In a light palette `darker_background` is still a
-       light colour, so using it as button text renders pale-on-pale — the
-       role name describes its position in the ramp, not its luminance. The
-       readable choice on light glass is the palette's own foreground. */
-    body[data-mode="light"] .btn.primary {
-      background: linear-gradient(#ffffff70, #ffffff20),
-                  color-mix(in srgb, var(--acc) 30%, transparent);
-      color: var(--fg);
-      border-color: color-mix(in srgb, var(--acc) 45%, transparent);
-    }
-    /* The muted role is chosen for contrast against a DARK ground; over a pale
-       scrimmed wall it drops under readable. Pull it toward the foreground. */
-    body[data-mode="light"] {
-      --fg2: color-mix(in srgb, var(--fg) 62%, var(--mut));
-    }
-    .chip:hover { border-color: color-mix(in srgb, var(--acc) 65%, transparent); }
-    .chip[aria-pressed="true"] {
-      border-color: color-mix(in srgb, var(--acc) 75%, transparent);
-      color: var(--fgb);
-      background: linear-gradient(var(--glass-tint), var(--glass-tint-2)),
-                  color-mix(in srgb, var(--acc) 26%, transparent);
-    }
-    .tabmock.on {
-      border-color: color-mix(in srgb, var(--acc) 70%, transparent);
-      color: var(--fgb);
-      background: linear-gradient(var(--glass-tint), var(--glass-tint-2)),
-                  color-mix(in srgb, var(--acc) 22%, transparent);
-    }
-
-    /* ---- the spine: one theme per stop, wallpaper and all ----------------
-       Each stop carries `data-spine="<theme>"`. The choreography is the one
-       from the wellness-with-kate build: content slides over the fixed
-       backdrop and each stop rolls into and out of focus through a central
-       band. The opacity floor is higher than that page's, and the blur
-       lighter, because this one is dense technical copy rather than
-       photographs — text you are still reading must not dim as far. */
-    @media (prefers-reduced-motion: no-preference) {
-      .choreo-on :is(section, footer)[data-spine] > .wrap {
-        opacity: calc(0.34 + 0.66 * var(--f, 1));
-        transform: scale(calc(0.992 + 0.008 * var(--f, 1)));
-        transform-origin: center top;
-        filter: blur(calc((1 - var(--f, 1)) * 2.6px));
-        will-change: opacity, transform, filter;
-      }
-      .choreo-on .hero-parallax {
-        transform: translateY(calc(var(--p, 0) * -54px));
-        opacity: calc(1 - 0.92 * var(--p, 0));
-        filter: blur(calc(var(--p, 0) * 4px));
-        will-change: opacity, transform, filter;
-      }
-    }
-
-    /* The name of the theme you are currently inside. */
-    .spine-tag {
-      position: fixed; left: 14px; bottom: 13px; z-index: 5;
-      font-family: var(--mono); font-size: 11px; letter-spacing: 0.14em;
-      text-transform: uppercase; color: var(--fg2);
-      background: linear-gradient(var(--glass-tint), var(--glass-tint-2)),
-                  color-mix(in srgb, var(--bg2) 55%, transparent);
-      border: 1px solid var(--glass-edge); box-shadow: var(--glass-shadow);
-      -webkit-backdrop-filter: blur(16px) saturate(1.5);
-      backdrop-filter: blur(16px) saturate(1.5);
-      border-radius: 999px; padding: 5px 11px; pointer-events: none;
-      transition: color 320ms ease, border-color 320ms ease;
-    }
-    .spine-tag b { color: var(--acc); font-weight: 700; letter-spacing: 0.06em; }
-    @media (max-width: 760px) { .spine-tag { display: none; } }
-
-
-    /* ================= the picker reassembles as you scroll ==============
-       Two rails exist at once: the one under the headline and the one that
-       rides along. A single scrubbed number, `--focus`, runs them in
-       opposition — 1 means "assembled here", 0 means "dispersed". The hero's
-       rail holds 1 at the top and falls to 0; the ride-along does the reverse,
-       so the picker never blinks out of existence, it travels.
-
-       The motion is the convergence stage from /offerings: each chip carries a
-       deterministic displacement, a shrink and a home-distance; the distance
-       drives the blur, so a chip far from home is far out of focus. Opacity is
-       focus², which keeps the middle of the journey legible and the ends
-       clean.
-       ------------------------------------------------------------------- */
-    /* The slot holds the cell; the chip inside it is what moves. */
-    .chip-slot { display: block; position: relative; }
-    .chip-slot > .chip { width: 100%; justify-content: flex-start; }
-    .rail .chip {
-      transform:
-        translate3d(calc(var(--dx, 0px) * (1 - var(--focus, 1))),
-                    calc(var(--dy, 0px) * (1 - var(--focus, 1))), 0)
-        scale(calc(1 - var(--ds, 0.3) * (1 - var(--focus, 1))));
-      filter: blur(calc(var(--mag, 0) * (1 - var(--focus, 1)) * 0.035px));
-      opacity: calc(var(--focus, 1) * var(--focus, 1));
-      /* Chips move under a scrubbed number, not a transition — a transition
-         here would fight the scroll and lag behind it. */
-      transition: border-color 110ms ease, background 110ms ease;
-      will-change: transform, filter, opacity;
-    }
-    .rail .chip:hover { transform:
-        translate3d(calc(var(--dx, 0px) * (1 - var(--focus, 1))),
-                    calc(var(--dy, 0px) * (1 - var(--focus, 1))), 0)
-        scale(calc(1 - var(--ds, 0.3) * (1 - var(--focus, 1)))) translateY(-1px); }
-
-    /* The ride-along. It exists from the first frame — fixed, out of the hero
-       (whose transform and filter would otherwise make themselves its
-       containing block), and simply dispersed until the scroll assembles it.
-       Nothing is moved between parents, which is what made the old snap
-       restore only sometimes. */
-    .rail-dock {
-      position: fixed; z-index: 8;
-      right: max(10px, calc(50vw - 720px));
-      top: 50%; transform: translateY(-50%);
-      width: 126px; max-height: 78vh; overflow: visible;
-      padding: 10px 10px 4px; border-radius: 16px;
-      border: 1px solid transparent;
-    }
-    /* The panel itself fades in behind the chips rather than with them, so the
-       glass arrives as they land instead of dragging a rectangle across the
-       page. */
-    .rail-dock::before {
-      content: ""; position: absolute; inset: 0; border-radius: inherit;
-      z-index: -1; opacity: var(--panel, 0);
-      border: 1px solid var(--glass-edge);
-      background: linear-gradient(var(--glass-tint), var(--glass-tint-2)),
-                  color-mix(in srgb, var(--bg2) 62%, transparent);
-      box-shadow: var(--glass-shadow);
-      -webkit-backdrop-filter: blur(18px) saturate(1.5);
-      backdrop-filter: blur(18px) saturate(1.5);
-      transition: opacity 200ms ease;
-    }
-    .rail-dock .rail { grid-template-columns: 1fr; gap: 6px; padding: 2px 0 6px; }
-    .rail-dock .rail-head {
-      flex-direction: column; align-items: flex-start; gap: 7px;
-      margin-bottom: 8px; font-size: 11px;
-    }
-    .rail-dock .rail-head .now { font-size: 12px; }
-    .rail-dock .chip { font-size: 11px; padding: 5px 7px 5px 5px; }
-    @media (min-width: 1250px) {
-      .rail-dock { right: max(20px, calc(50vw - 720px)); width: 158px; padding: 13px 13px 6px; }
-      .rail-dock .chip { font-size: 11.5px; padding: 6px 9px 6px 6px; }
-    }
-    @media (min-width: 1620px) {
-      .rail-dock { width: 214px; right: max(24px, calc(50vw - 792px)); }
-      .rail-dock .chip { font-size: 12px; padding: 6px 12px 6px 7px; }
-    }
-    /* Under 900px there is no gutter to sit in and a side panel would land on
-       the prose, so the ride-along is a tray under the nav instead. The chips
-       still fly in from the right; they just land in a row. */
-    @media (max-width: 899px) {
-      .rail-dock {
-        top: var(--navh, 54px); left: 0; right: 0; width: auto;
-        transform: none;
-        padding: 8px 12px 4px; max-height: 42vh; border-radius: 0;
-      }
-      .rail-dock::before { border: 0; border-bottom: 1px solid var(--glass-edge); border-radius: 0; }
-      .rail-dock .rail {
-        grid-template-columns: repeat(auto-fit, minmax(104px, 1fr));
-        gap: 6px; padding: 2px 0 4px;
-      }
-      .rail-dock .rail-head { flex-direction: row; align-items: baseline; gap: 10px; margin-bottom: 6px; }
-    }
-
-    /* Reduced motion keeps both rails, drops the flight: the ride-along simply
-       is there once you have left the hero. */
-    @media (prefers-reduced-motion: reduce) {
-      .rail .chip { transform: none !important; filter: none !important; }
-    }
-
-    /* The follow-scroll toggle is always present — a control that appears
-       only once you have broken something is a control nobody finds. It reads
-       its own state: lit while the scroll drives the page, dim while a pick
-       holds it. */
-    .rail-head .toggle {
-      display: inline-flex; align-items: center; gap: 7px;
-      font-family: var(--mono); font-size: 11.5px; letter-spacing: 0.06em;
-      text-transform: none; cursor: pointer; padding: 4px 11px 4px 8px;
-      border-radius: 999px; color: var(--fg2);
-      border: 1px solid var(--glass-edge);
-      background: linear-gradient(var(--glass-tint), var(--glass-tint-2)),
-                  color-mix(in srgb, var(--bg2) 55%, transparent);
-      -webkit-backdrop-filter: blur(14px) saturate(1.5);
-      backdrop-filter: blur(14px) saturate(1.5);
-      transition: color 160ms ease, border-color 160ms ease, background 160ms ease;
-    }
-    .rail-head .toggle .dot {
-      width: 7px; height: 7px; border-radius: 50%;
-      background: var(--fg2); transition: background 160ms ease, box-shadow 160ms ease;
-    }
-    .rail-head .toggle[aria-pressed="true"] {
-      color: var(--fgb);
-      border-color: color-mix(in srgb, var(--acc) 60%, transparent);
-    }
-    .rail-head .toggle[aria-pressed="true"] .dot {
-      background: var(--acc); box-shadow: 0 0 8px var(--acc);
-    }
-    .rail-head .toggle:hover { border-color: color-mix(in srgb, var(--acc) 70%, transparent); }
-
-    /* ---- button geometry, from the same Liquid Glass recipe -------------
-       #243 already gave every surface the glass material; what the reference
-       build does differently for BUTTONS is the shape and the light: a full
-       pill, a highlight raked across the top-left, and a lift on hover. The
-       tints stay #243's, so a button still repaints with the theme. */
-    .btn {
-      position: relative; isolation: isolate;
-      display: inline-flex; align-items: center; justify-content: center; gap: 0.5rem;
-      min-height: 42px; padding: 10px 20px; border-radius: 999px;
-      line-height: 1;
-      transition: transform 180ms cubic-bezier(.2,.7,.2,1), box-shadow 180ms ease,
-        background 180ms ease, border-color 180ms ease, filter 180ms ease;
-    }
-    .btn::before {
-      content: ""; position: absolute; inset: 0; border-radius: inherit;
-      pointer-events: none; z-index: 0; opacity: 0.8; transition: opacity 200ms ease;
-      background: radial-gradient(120% 100% at 28% -25%, #ffffff8c, #ffffff1f 32%, transparent 60%);
-    }
-    .btn > * { position: relative; z-index: 1; }
-    .btn:hover { filter: brightness(1.05); }
-    .btn:hover::before { opacity: 1; }
-    .btn:active { transform: translateY(1px) scale(0.985); filter: brightness(0.98); }
-    .btn:focus-visible { outline: 3px solid color-mix(in srgb, var(--acc) 85%, transparent); outline-offset: 3px; }
-    body[data-mode="light"] .btn::before {
-      background: radial-gradient(120% 100% at 28% -25%, #ffffffd9, #ffffff4d 32%, transparent 60%);
-    }
-
-    /* ---- lightbox --------------------------------------------------------
-       A screenshot on this page is 940px of terminal shrunk into a column;
-       the detail that makes it worth showing is unreadable at that size. A
-       click opens it at whatever the window will give it. */
-    figure.shot img { cursor: zoom-in; }
-    .lightbox {
-      position: fixed; inset: 0; z-index: 20; display: none;
-      align-items: center; justify-content: center; padding: 4vh 4vw;
-      background: color-mix(in srgb, var(--bg0) 82%, transparent);
-      -webkit-backdrop-filter: blur(10px) saturate(1.2);
-      backdrop-filter: blur(10px) saturate(1.2);
-    }
-    .lightbox[open] { display: flex; }
-    .lightbox img {
-      max-width: 100%; max-height: 84vh; display: block;
-      border-radius: 12px; border: 1px solid var(--glass-edge);
-      box-shadow: var(--glass-shadow); background: var(--bg0);
-    }
-    .lightbox figcaption {
-      font-family: var(--mono); font-size: 12px; color: var(--fg2);
-      margin-top: 10px; text-align: center;
-    }
-    .lightbox .close {
-      position: absolute; top: 16px; right: 18px; cursor: pointer;
-      font-family: var(--mono); font-size: 13px; color: var(--fg);
-      border-radius: 999px; padding: 7px 13px;
-      border: 1px solid var(--glass-edge);
-      background: linear-gradient(var(--glass-tint), var(--glass-tint-2)),
-                  color-mix(in srgb, var(--bg2) 55%, transparent);
-      -webkit-backdrop-filter: blur(14px) saturate(1.5);
-      backdrop-filter: blur(14px) saturate(1.5);
-    }
-    .lightbox .close:hover { border-color: color-mix(in srgb, var(--acc) 70%, transparent); }
-
-    /* Motion is an enhancement, never the content. Reduced motion parks the
-       backdrop at its resting transform; the scroll still picks the theme. */
-    @media (prefers-reduced-motion: reduce) {
-      *, *::before, *::after { animation-duration: 0.001ms !important; animation-iteration-count: 1 !important; transition-duration: 0.001ms !important; }
-      .backdrop { transform: none !important; }
-    }
+    @keyframes heyblink { 0%, 49.9% { opacity: 1; } 50%, 100% { opacity: 0; } }
+    @keyframes breathe { 0%, 100% { opacity: .42; } 50% { opacity: 1; } }
+    @media (prefers-reduced-motion: reduce) { .bdg img { animation: none !important; } }
+    .four { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; margin: 0 0 20px; padding: 0; list-style: none; }
+    .four .tile > b { display: flex; align-items: center; gap: 9px; }
+    .toast { padding: 14px 16px; border-radius: 10px; background: var(--bg0); border: 1px solid var(--line-2); font: 13.5px/1.6 var(--mono); color: var(--fg); }
+    .toast b { display: block; margin-bottom: 4px; }
+    @media (max-width: 1240px) { .slots { grid-template-columns: repeat(5, minmax(0, 1fr)); } }
+    @media (max-width: 960px) { .four { grid-template-columns: minmax(0, 1fr); } .themes button { min-height: 44px; } }
   </style>
 </head>
-<body data-mode="dark">
+<body>
 
-  <div class="backdrop" id="backdrop" aria-hidden="true">
-    <div class="layer wall"></div>
-  </div>
-  <div class="spine-tag" id="spineTag" aria-hidden="true"></div>
-
-  <!-- The ride-along picker. Present from the first frame and dispersed; the
-       scroll assembles it. Its chips are the same nine, wired to the same
-       handler as the rail under the headline. -->
-  <div class="rail-dock" id="railDock">
-    <div class="rail-head">
-      <span class="now" id="dockNow"></span>
-      <button class="toggle" id="dockAuto" type="button" aria-pressed="true"
-              title="When on, the page wears the theme of whatever you have scrolled to">
-        <span class="dot" aria-hidden="true"></span><span>follow scroll</span>
+<header class="td-top">
+  <div class="r1">
+    <div class="left">
+      <button class="td-icon td-menu" data-td-menu aria-label="Open the page menu">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
       </button>
+      <a class="td-brand" href="/info" aria-label="terminal delight, overview">
+        <svg viewBox="0 0 64 64" aria-hidden="true"><rect width="64" height="64" rx="13" fill="#1a1e24"/><path d="M9 12Q32 8.5 55 12Q59 32 55 52Q32 55.5 9 52Q5 32 9 12Z" fill="#05080a"/><clipPath id="bm"><path d="M9 12Q32 8.5 55 12Q59 32 55 52Q32 55.5 9 52Q5 32 9 12Z"/></clipPath><g clip-path="url(#bm)"><rect x="5" y="6" width="24" height="52" fill="#39ff7a" opacity=".92"/><rect x="34" y="6" width="25" height="24" fill="#ffb84d" opacity=".92"/><rect x="34" y="34" width="25" height="24" fill="#57d6ff" opacity=".92"/></g><path d="M31.5 6Q33 32 31.5 58" stroke="#1a1e24" stroke-width="5" fill="none"/><path d="M31 32Q45 33 60 31.5" stroke="#1a1e24" stroke-width="4.5" fill="none"/></svg>
+        <span class="word">terminal delight<span class="cur"></span></span>
+      </a>
     </div>
-    <div class="rail" id="dockRail" role="group" aria-label="The themes this page wears"></div>
-  </div>
-
-  <div class="lightbox" id="lightbox" role="dialog" aria-modal="true" aria-label="Enlarged image">
-    <button class="close" id="lightboxClose" type="button">esc ✕</button>
-    <figure style="margin:0;max-width:100%">
-      <img id="lightboxImg" src="" alt="" />
-      <figcaption id="lightboxCap"></figcaption>
-    </figure>
-  </div>
-  <div class="hero-scrim" aria-hidden="true"></div>
-
-  <nav class="top">
-    <div class="wrap">
-      <span class="brand">▸ terminal-delight<span class="blink">_</span></span>
-      <span class="links">
-        <a href="info.html">home</a>
-        <a href="#wear" style="color:var(--acc)">omarchy ★</a>
-        <a href="#mcp">MCP</a>
-        <a href="#agents" class="hide-sm">agents</a>
-        <a href="agents.html" class="hide-sm">live wall ↗</a>
-        <a href="#install">install</a>
-        <a href="https://github.com/parker-brown-family/terminal-delight">GitHub ↗</a>
-      </span>
+    <a class="td-search" href="https://docs.terminal-delight.brownfamilysports.com/#search" aria-label="Search the docs">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+      <span>Search docs</span><kbd>Ctrl K</kbd>
+    </a>
+    <div class="td-actions">
+      <button class="td-themebtn" type="button" aria-haspopup="true" aria-expanded="false" aria-label="Theme" title="Theme (t)"><span class="gl"></span><span class="nm"></span><span class="caret">▾</span></button>
+      <button class="td-icon" data-td-toggle="crt" aria-pressed="false" aria-label="CRT glass">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round"><rect x="2.5" y="3" width="19" height="15" rx="2.5"/><path d="M5.5 6.2Q12 5.2 18.5 6.2Q19.3 10.5 18.5 14.8Q12 15.8 5.5 14.8Q4.7 10.5 5.5 6.2Z"/><path d="M9 21h6M10.5 18v3M13.5 18v3"/><circle cx="18.6" cy="16.4" r=".45" fill="currentColor"/></svg>
+      </button>
+      <button class="td-icon td-keysbtn" type="button" aria-haspopup="dialog" aria-label="Keys for these pages" title="Keys for these pages (?)">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round"><rect x="2" y="6" width="20" height="12" rx="2.5"/><path d="M6 10h.01M9.5 10h.01M13 10h.01M16.5 10h.01M6.5 14h.01M17.5 14h.01M9.5 14h5"/></svg>
+      </button>
+      <button class="td-icon td-theme" data-td-toggle="theme" aria-label="Switch between glass and paper">
+        <svg class="moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M12 3v2M12 19v2M4.2 4.2l1.4 1.4M18.4 18.4l1.4 1.4M3 12h2M19 12h2M4.2 19.8l1.4-1.4M18.4 5.6l1.4-1.4"/><circle cx="12" cy="12" r="4"/></svg>
+        <svg class="sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M20 14.5A8 8 0 1 1 9.5 4a6.5 6.5 0 0 0 10.5 10.5Z"/></svg>
+      </button>
+      <a class="td-icon gh" href="https://github.com/parker-brown-family/terminal-delight" aria-label="Source on GitHub" title="Source on GitHub">
+        <svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 .5a11.5 11.5 0 0 0-3.64 22.41c.58.1.79-.25.79-.56v-2c-3.2.7-3.88-1.37-3.88-1.37-.52-1.33-1.28-1.69-1.28-1.69-1.04-.71.08-.7.08-.7 1.16.08 1.77 1.19 1.77 1.19 1.03 1.76 2.7 1.25 3.36.96.1-.75.4-1.25.73-1.54-2.55-.29-5.24-1.28-5.24-5.69 0-1.26.45-2.29 1.19-3.1-.12-.29-.52-1.46.11-3.05 0 0 .97-.31 3.17 1.18a11 11 0 0 1 5.77 0c2.2-1.49 3.17-1.18 3.17-1.18.63 1.59.23 2.76.11 3.05.74.81 1.19 1.84 1.19 3.1 0 4.42-2.7 5.39-5.26 5.68.41.36.78 1.06.78 2.14v3.17c0 .31.21.67.8.56A11.5 11.5 0 0 0 12 .5Z"/></svg>
+      </a>
+      <a class="td-btn primary hide-sm" href="https://docs.terminal-delight.brownfamilysports.com/install">Install</a>
     </div>
+  </div>
+  <nav class="td-sections" aria-label="Sections">
+    <a class="td-tab" href="/info">Overview</a>
+    <a class="td-tab" href="https://docs.terminal-delight.brownfamilysports.com/">Docs</a>
+    <a class="td-tab" href="/omarchy" aria-current="page">Omarchy</a>
+    <a class="td-tab" href="/global">Global</a>
   </nav>
+</header>
 
-  <header class="hero" data-spine="praus">
-    <div class="wrap hero-parallax">
-      <div class="eyebrow">the omarchy kiosk</div>
-      <h1>The desktop is agentic.<br /><span class="u">So is the terminal.</span></h1>
-      <p class="tag">
-        Omarchy hands every window the same colour vocabulary and the same
-        keyboard. Terminal Delight takes it literally: panes wear the desktop's
-        own themes, one keystroke paints the whole workspace, and the tab bar
-        tells you which agent needs you — from across the room.
-      </p>
-      <p class="sub">
-        Everything below is live. Pick a theme and the page repaints itself
-        through the exact role-to-slot mapping a painted pane uses.
-      </p>
-      <div class="cta">
-        <a class="btn primary" href="#wear">See it wear the desktop</a>
-        <a class="btn" href="agents.html">The agent wall ↗</a>
-        <a class="btn" href="#install">Install the desktop half</a>
+<nav class="td-spine" aria-label="On this page">
+  <div class="td-group here"><h6>This page</h6><ul>
+    <li><a href="#top"><span class="n">01</span>The desktop</a></li>
+    <li><a href="#default"><span class="n">02</span>Default terminal</a></li>
+    <li><a href="#wear"><span class="n">03</span>Themes</a></li>
+    <li><a href="#keys"><span class="n">04</span>Keys</a></li>
+    <li><a href="#paint"><span class="n">05</span>Paint</a></li>
+    <li><a href="#agents"><span class="n">06</span>Agents</a></li>
+    <li><a href="#mcp"><span class="n">07</span>MCP</a></li>
+    <li><a href="#send"><span class="n">08</span>Moving in</a></li>
+    <li><a href="#install"><span class="n">09</span>Install</a></li>
+  </ul></div>
+  <div class="td-group"><h6>Docs</h6><ul>
+    <li><a href="https://docs.terminal-delight.brownfamilysports.com/">Introduction</a></li>
+    <li><a href="https://docs.terminal-delight.brownfamilysports.com/keys">Keys</a></li>
+    <li><a href="https://docs.terminal-delight.brownfamilysports.com/workbench">Workbench</a></li>
+    <li><a href="https://docs.terminal-delight.brownfamilysports.com/agent-wall">Agent wall</a></li>
+    <li><a href="https://docs.terminal-delight.brownfamilysports.com/side-panel">Side panel</a></li>
+    <li><a href="https://docs.terminal-delight.brownfamilysports.com/crt">The CRT</a></li>
+  </ul></div>
+</nav>
+
+<main id="tube" tabindex="-1">
+  <div class="site">
+
+    <section class="stop hero" id="top" data-spine="praus">
+      <p class="kick">Terminal Delight on Omarchy</p>
+      <h1>The desktop is agentic.<br><span class="u">So is the terminal.</span></h1>
+      <div class="sheet">
+        <p class="lead">Omarchy gives every window the same colours and the same keys. Terminal Delight can be the terminal it opens: it wears the theme you picked for the desktop, lists its keys in the desktop's own menu, and puts a badge on each tab for the agent inside.</p>
+        <div class="row">
+          <a class="td-btn primary" href="#install">Set it up</a>
+          <a class="td-btn" href="https://docs.terminal-delight.brownfamilysports.com/omarchy">Every command, in the docs</a>
+        </div>
+        <figure class="photo">
+          <a href="/assets/shots/desk-pull-request.webp" data-photo><img src="/assets/shots/desk-pull-request.webp" width="2464" height="1488" alt="A Terminal Delight window. On the left, a list of projects and tabs. In the middle, an agent's reply about a change it finished, with a table of links. On the right, pull request 42 is open with its checks, reviewer, labels and description."></a>
+          <figcaption>The TERMINIMALIST skin draws flat, square chrome in whichever Omarchy theme you have on. This is Deep Quiet, with a pull request open in the side panel. The project and its agent are staged.</figcaption>
+        </figure>
+        <h3>Nine themes to try on this page</h3>
+        <p>Each section wears its own as you scroll, wallpaper included. Pick one and the page keeps it.</p>
+        <div class="themes" id="rail" role="group" aria-label="The themes this page wears"></div>
       </div>
+    </section>
 
-      <div class="rail-shell">
-        <div class="rail-head">
-          <span>desktop palettes</span>
-          <span id="railCount"></span>
-          <span class="now" id="railNow"></span>
-          <button class="toggle" id="railAuto" type="button" aria-pressed="true"
-                  title="When on, the page wears the theme of whatever you have scrolled to">
-            <span class="dot" aria-hidden="true"></span><span>follow scroll</span>
-          </button>
-        </div>
-        <div class="rail" id="rail" role="group" aria-label="The themes this page wears"></div>
+    <section class="stop" id="default" data-spine="osaka-jade">
+      <h2><span class="n">02</span>Default terminal</h2>
+      <div class="sheet">
+        <p class="lead"><kbd>Super</kbd>+<kbd>Return</kbd> can open Terminal Delight, and so can Omarchy's TUI launchers. From a checkout of the repository:</p>
+<pre><code>bash scripts/install-desktop.sh
+terminal-delight default-terminal on</code></pre>
+        <p>A terminal opened this way is a quick window with a shell in it. It never touches the session you work in; that opens when you start <code>terminal-delight</code> itself.</p>
+        <p><code>terminal-delight default-terminal off</code> puts the list of terminals back byte for byte. If you changed the default some other way in between, it leaves your newer choice alone and says so.</p>
       </div>
-    </div>
-  </header>
+    </section>
 
-  <!-- ============================================================= MCP -->
-  <section id="mcp" data-spine="praus">
-    <div class="wrap">
-      <div class="eyebrow">the control surface</div>
-      <h2>Every pane is readable by an agent, over MCP</h2>
-      <p class="lede">
-        The workspace is not just something you look at. Terminal Delight speaks
-        <b>MCP</b>, so an agent — or a browser on your phone — can ask who is
-        running where, tail an agent's own transcript, search every pane's
-        scrollback at once, and re-grade the whole wall in one call. Five tools,
-        one master switch, and a hard line: <b>appearance only</b>.
-      </p>
-
-      <div class="grid" style="margin-top:26px">
-        <div class="card">
-          <div class="ic">◱</div>
-          <h3><code>list_panes</code></h3>
-          <p>Every exposed pane: tab, title, mode, whether it is an agent, pid,
-             cwd, and a resumable session id.</p>
-        </div>
-        <div class="card">
-          <div class="ic">≣</div>
-          <h3><code>pane_events</code></h3>
-          <p>Recent tool calls for one agent pane, tailed from its <i>own
-             transcript</i> rather than the rendered screen.</p>
-        </div>
-        <div class="card">
-          <div class="ic">⌕</div>
-          <h3><code>grep</code></h3>
-          <p>One substring across every exposed pane's scrollback — how you find
-             <i>where</i> an error is across eighteen panes.</p>
-        </div>
-        <div class="card">
-          <div class="ic">◐</div>
-          <h3><code>get_pane_config</code></h3>
-          <p>The monitor grade as uniform 0–100 percents: brightness, contrast,
-             colour, gamma, warp, crawl. Read-only.</p>
-        </div>
-        <div class="card">
-          <div class="ic">◑</div>
-          <h3><code>set_pane_config</code></h3>
-          <p>PATCH semantics — only the channels you send change. Setting
-             <code>outer</code> re-grades every pane that inherits it.</p>
-        </div>
-        <div class="card">
-          <div class="ic">🔔</div>
-          <h3>push notifications</h3>
-          <p><code>agent_appeared</code> / <code>agent_vanished</code> arrive
-             without polling, so a watcher reacts instead of asking.</p>
-        </div>
-      </div>
-
-      <div class="seam" style="margin-top:20px">
-        <b>Appearance only.</b> Nothing in the control surface can write bytes to
-        a terminal or a PTY, and nothing is exposed until you turn the master
-        switch on — writes need a second toggle of their own. It watches agent
-        panes; it never types into one.
-      </div>
-
-      <p style="margin-top:20px">
-        <a class="btn primary" href="https://github.com/parker-brown-family/terminal-delight/blob/main/docs/mcp.md">Read the MCP docs ↗</a>
-        <a class="btn" href="#wall">See it on the agent wall</a>
-      </p>
-    </div>
-  </section>
-
-  <!-- ============================================================ WEAR -->
-  <section id="wear" data-spine="osaka-jade">
-    <div class="wrap">
-      <div class="eyebrow">wear the desktop</div>
-      <h2>A pane can match every other window — without giving up the look</h2>
-      <p class="lede">
-        The paint overlay carries two shelves. One holds Terminal Delight's own
-        colour sets. The other holds <b>every Omarchy theme installed on the
-        machine</b> — <code>/usr/share/omarchy/themes</code> plus
-        <code>~/.config/omarchy/themes</code>, user themes shadowing stock ones
-        by name, the same precedence Omarchy itself applies. This page wears
-        seven of them, one per stop, so the argument can be read by scrolling.
-        The one it opens on, <b>Praus</b>, and <b>Last Voyage</b> under it are
-        ours rather than Omarchy's, because the shelf takes both. The overlay on your own box lists
-        whatever you have installed.
-      </p>
-      <p class="lede dim" style="margin-top:14px">
-        A palette replaces the pane's whole colour table and leaves its
-        <b>texture</b> alone — scanlines, bloom, curvature, font all survive. So
-        a terminal can be tokyo-night like everything else on the workspace and
-        still be a CRT.
-      </p>
-
-      <div class="two" style="margin-top:30px">
-        <div>
-          <div class="screen">
-            <div class="bar"><span class="dot"></span><span id="paneTitle">claude · terminal-delight</span></div>
-<pre class="mock"><span class="d">$</span> <span class="p">cargo test</span> palette
-<span class="d">   Compiling</span> terminal-delight <span class="d">v0.2.0</span>
-<span class="g">test</span> the_ansi_table_is_omarchys_own_terminal_template <span class="g">... ok</span>
-<span class="g">test</span> a_user_theme_shadows_a_stock_one_by_name <span class="g">... ok</span>
-<span class="y">warn</span>  <span class="d">2 palettes carry no `cursor` role</span>
-<span class="r">fail</span>  <span class="d">0</span>
-
-<span class="c">roles</span> <span class="d">→</span> <span class="b">background</span> <span class="m">muted</span> <span class="y">accent</span> <span class="g">bright_*</span>
-<span class="d">$</span> <span class="cur">█</span></pre>
-          </div>
-          <p class="dim" style="font-size:13px;margin-top:12px">
-            The same six hues, re-read from whichever theme is selected above.
-          </p>
-        </div>
-        <div>
-          <h3 style="margin-top:0">The mapping is copied, not invented</h3>
-          <p class="dim" style="font-size:14.5px">
-            Omarchy publishes each theme as a <code>colors.toml</code> of named
-            roles, not an ANSI table. Turning roles into the sixteen terminal
-            slots is a decision, and getting it wrong is how a "matching" theme
-            ends up subtly not matching.
-          </p>
-          <p class="dim" style="font-size:14.5px">
-            So the mapping is taken verbatim from Omarchy's own terminal
-            template, <code>default/themed/alacritty.toml.tpl</code>: normal
-            black is <b>background</b>, bright black is <b>muted</b>, the cursor
-            is <b>bright_foreground</b>. A pane painted <code>tokyo-night</code>
-            renders colour for colour the way alacritty, foot and ghostty do
-            under the same theme — and there is a test that fails if it ever
-            stops doing so.
-          </p>
-          <div class="slots" id="slots"></div>
-        </div>
-      </div>
-    </div>
-  </section>
-
-  <!-- =========================================================== PAINT -->
-  <section id="paint" data-spine="tokyo-night">
-    <div class="wrap">
-      <div class="eyebrow">terminal paint</div>
-      <h2>One keystroke, the whole workspace</h2>
-      <p class="lede">
-        <code>terminal-delight ctl paint on</code> raises the palette over every
-        pane at once — from the 🎨 bar widget, a Hyprland bind, or any script.
-        It is mouse-optional and reads like Omarchy's own picker: the focused
-        pane is <b>spotlit</b> — a thin scrim and a bright frame on it, a heavy
-        scrim on everything else — so which terminal you are painting is
-        answered from across the room.
-      </p>
-
-      <div class="keys">
-        <div class="keyrow"><span class="k">← ↑ ↓ →</span><span class="t">Bare arrows walk the wall in the direction you press. <kbd>ctrl</kbd> keeps its usual meaning.</span></div>
-        <div class="keyrow"><span class="k">a … w</span><span class="t">A set's <b>first letter</b> paints it. The eleven names are unique and alphabetical, so the letters run in reading order.</span></div>
-        <div class="keyrow"><span class="k">z / shift+z</span><span class="t">Turn between the two shelves — <b>colour sets</b> and <b>desktop palettes</b>.</span></div>
-        <div class="keyrow"><span class="k">d</span><span class="t">Return the pane to the desktop's current theme.</span></div>
-        <div class="keyrow"><span class="k">esc</span><span class="t">Fold the overlay away.</span></div>
-        <div class="keyrow"><span class="k">🎨</span><span class="t">The Omarchy bar widget, from <code>omarchy-td-palette</code>, raises the same overlay.</span></div>
-      </div>
-
-      <div class="seam" style="margin-top:24px">
-        <b>Eleven names, shared with the desktop.</b> The colour-set shelf offers
-        exactly the variants the Omarchy theme pack ships —
-        <code>army badger cherry ember glacier nuclear pineapple retro tide
-        violet wood</code> — rather than a private vocabulary. Five sets took the
-        desktop's name for the same colours when the two lists were reconciled.
-        Renames are display-only: saved themes serialise the variant, not the
-        label, so nothing you already picked moved.
-      </div>
-    </div>
-  </section>
-
-  <!-- ========================================================== AGENTS -->
-  <section id="agents" data-spine="ethereal">
-    <div class="wrap">
-      <div class="eyebrow">agents on the bar</div>
-      <h2>Which agent needs you, without opening a tab</h2>
-      <p class="lede">
-        Omarchy is a desktop you drive with agents. A wall of them is only useful
-        if you can read it at a glance — so every tab carries a badge strip:
-        <b>one badge per agent pane that has something to say</b>, in pane order,
-        so a badge keeps its slot as long as the agent holds its state.
-      </p>
-
-      <div class="motherbar" style="margin-top:26px" aria-hidden="true">
-        <span class="tabmock on">TERMINAL DELIGHT
-          <span class="strip">
-            <span class="bdg"><img src="assets/omarchy/robot-only.png" alt="" /><img class="hey" src="assets/omarchy/blinker-only.png" alt="" /></span>
-            <span class="bdg working"><img src="assets/omarchy/robot-only.png" alt="" /></span>
-          </span>
-        </span>
-        <span class="tabmock">SKYTRAC <span class="strip"><span class="bdg emoji">✅</span></span></span>
-        <span class="tabmock">ROOT <span class="strip"><span class="bdg working"><img src="assets/omarchy/robot-only.png" alt="" /></span></span></span>
-        <span class="tabmock">RESEARCH <span class="strip"><span class="bdg emoji">❌</span></span></span>
-        <span class="tabmock">SYSTEM</span>
-      </div>
-      <p class="dim" style="font-size:12.5px;margin-top:9px;font-family:var(--mono)">
-        ↑ the real mascot art, the real timings. An idle agent shows nothing —
-        a quiet roster must not crowd out the tab's own name.
-      </p>
-
-      <div class="states">
-        <div class="state">
-          <span class="bdg"><img src="assets/omarchy/robot-only.png" alt="" /><img class="hey" src="assets/omarchy/blinker-only.png" alt="" /></span>
+    <section class="stop" id="wear" data-spine="tokyo-night">
+      <h2><span class="n">03</span>Themes</h2>
+      <div class="sheet">
+        <p class="lead">A new window follows the desktop. Change the Omarchy theme and Terminal Delight repaints with it, chrome and programs together. Any pane can wear a theme of its own instead.</p>
+        <div class="duo">
           <div>
-            <div class="who">NEEDS INPUT</div>
-            <p>Stopped, waiting on a human. The mascot stands steady while its
-            yellow HEY layer blinks as a hard square wave — deliberately not a
-            throb, because onsets grab the eye and a blink gives you two per
-            cycle.</p>
+<pre class="mock"><code><span class="d">$</span> <span class="p">cargo test</span> palette
+<span class="d">   Compiling</span> flight-planner
+<span class="g">test</span> a_burn_can_point_backwards ... <span class="g">ok</span>
+<span class="g">test</span> a_window_is_checked_twice ... <span class="g">ok</span>
+<span class="y">warning</span><span class="d">:</span> unused variable: <span class="b">`drift`</span>
+<span class="r">error</span><span class="d">:</span> 1 test <span class="m">timed out</span>
+<span class="d">$</span> <span class="p">█</span></code></pre>
           </div>
-        </div>
-        <div class="state">
-          <span class="bdg working"><img src="assets/omarchy/robot-only.png" alt="" /></span>
           <div>
-            <div class="who">WORKING</div>
-            <p>Mid-turn. The robot alone, breathing on a bounce-eased curve and
-            never falling to zero — gently but firmly, instead of strobing.</p>
+            <p style="margin-top:0">The painter shows a tile for each Omarchy theme on the machine, yours and the stock ones, and notices a new one within a second. The CRT stays as you set it: a pane can be tokyo-night like everything else on the workspace and still be a curved tube.</p>
+            <p>The colours land where Omarchy's own terminal template puts them, so a painted pane matches Alacritty, foot and Ghostty under the same theme.</p>
           </div>
         </div>
-        <div class="state">
-          <span class="bdg emoji">✅</span>
+        <div class="slots" id="slots"></div>
+        <p><a href="https://docs.terminal-delight.brownfamilysports.com/themes">Themes</a> · <a href="https://docs.terminal-delight.brownfamilysports.com/skins">Skins</a></p>
+      </div>
+    </section>
+
+    <section class="stop" id="keys" data-spine="ethereal">
+      <h2><span class="n">04</span>Keys</h2>
+      <div class="sheet">
+        <p class="lead">One installer adds <kbd>Super</kbd>+<kbd>Alt</kbd>+<kbd>T</kbd>: every Terminal Delight key, searchable, in the menu Omarchy uses for its own.</p>
+        <table class="keyrows">
+          <tr><td><kbd>Super</kbd>+<kbd>Alt</kbd>+<kbd>T</kbd></td><td>The key list. <code>scripts/install-keys-hotkey.sh</code> writes the binding, and <code>--uninstall</code> takes it out.</td></tr>
+          <tr><td><kbd>Super</kbd>+<kbd>Alt</kbd>+<kbd>P</kbd></td><td>The paint overlay, below. You add this line yourself; it is under <a href="#install">Install</a>.</td></tr>
+          <tr><td><kbd>Super</kbd>+<kbd>C</kbd>, <kbd>Super</kbd>+<kbd>V</kbd></td><td>Copy and paste in a pane. Nothing to set up: the window tells Omarchy it is a terminal.</td></tr>
+        </table>
+        <p><a href="https://docs.terminal-delight.brownfamilysports.com/keys">Every key in the app</a></p>
+      </div>
+    </section>
+
+    <section class="stop" id="paint" data-spine="everforest">
+      <h2><span class="n">05</span>Paint</h2>
+      <div class="sheet">
+        <p class="lead"><code>terminal-delight ctl paint toggle</code> raises a palette over every Terminal Delight window on the workspace. The pane you are aiming at stays bright and the rest go dark.</p>
+        <table class="keyrows">
+          <tr><td>a letter</td><td>Paints the pane in the theme that starts with it. Press it again for the next one.</td></tr>
+          <tr><td><kbd>←</kbd> <kbd>↑</kbd> <kbd>↓</kbd> <kbd>→</kbd></td><td>Walk the panes. Up from the top one aims at the window around them.</td></tr>
+          <tr><td><kbd>D</kbd></td><td>Gives the pane back to the window's own look.</td></tr>
+          <tr><td><kbd>Z</kbd>, <kbd>F</kbd></td><td>Turns the shelf between your favourites and every Omarchy theme. F goes straight to favourites.</td></tr>
+          <tr><td><kbd>Esc</kbd></td><td>Folds it away in every window.</td></tr>
+        </table>
+        <p>For foot, Alacritty, kitty and Ghostty, <a href="https://github.com/parker-brown-family/omarchy-td-palette">omarchy-td-palette</a> puts a 🎨 in the bar that gives each terminal tile its own Omarchy theme.</p>
+      </div>
+    </section>
+
+    <section class="stop" id="agents" data-spine="last-voyage">
+      <h2><span class="n">06</span>Agents</h2>
+      <div class="sheet">
+        <p class="lead">Every tab carries a badge for each agent in it, so you can tell from across the room which one is waiting.</p>
+        <div class="tabs" role="img" aria-label="A tab strip: Flight planner has one agent waiting on you and one working; Telemetry finished; Launch clock is working; Star map stopped on an error; Scratch has no agent.">
+          <span class="t on">FLIGHT PLANNER <span class="bdg"><img src="/assets/omarchy/robot-only.png" alt="" width="22" height="22"><img class="hey" src="/assets/omarchy/blinker-only.png" alt="" width="22" height="22"></span><span class="bdg working"><img src="/assets/omarchy/robot-only.png" alt="" width="22" height="22"></span></span><span class="t">TELEMETRY <span class="bdg">✅</span></span><span class="t">LAUNCH CLOCK <span class="bdg working"><img src="/assets/omarchy/robot-only.png" alt="" width="22" height="22"></span></span><span class="t">STAR MAP <span class="bdg">❌</span></span><span class="t">SCRATCH</span>
+        </div>
+        <ul class="four">
+          <li class="tile"><b><span class="bdg"><img src="/assets/omarchy/robot-only.png" alt="" width="22" height="22"><img class="hey" src="/assets/omarchy/blinker-only.png" alt="" width="22" height="22"></span>Needs you</b><span>It asked something and stopped. The yellow HEY blinks until you answer.</span></li>
+          <li class="tile"><b><span class="bdg working"><img src="/assets/omarchy/robot-only.png" alt="" width="22" height="22"></span>Working</b><span>In the middle of a turn. The robot breathes.</span></li>
+          <li class="tile"><b><span class="bdg">✅</span>Done</b><span>Finished, and you have not looked yet. Visiting the pane clears it.</span></li>
+          <li class="tile"><b><span class="bdg">❌</span>Blocked</b><span>Finished with an error on its screen.</span></li>
+        </ul>
+        <div class="duo">
           <div>
-            <div class="who">DONE</div>
-            <p>Finished clean, and nobody has looked yet. Steady rather than
-            pulsing: the past needs a glance, not a heartbeat. Clears when you
-            visit the pane.</p>
+            <h3 style="margin-top:0">A click back to it</h3>
+            <p>When an agent finishes in a pane you are not watching, Omarchy shows a notification with the agent's last message. Click it and you are in that pane, on that workspace.</p>
+            <p><a href="https://docs.terminal-delight.brownfamilysports.com/attention">Attention</a> · <a href="https://docs.terminal-delight.brownfamilysports.com/agent-wall">The agent wall</a></p>
           </div>
-        </div>
-        <div class="state">
-          <span class="bdg emoji">❌</span>
-          <div>
-            <div class="who">BLOCKED</div>
-            <p>Finished against a wall — an error banner was on screen when it
-            rang. Same steady treatment, different answer.</p>
-          </div>
+          <div class="toast"><b>✅ FLIGHT PLANNER → Retrograde burns</b>Retrograde burns are ready for review. Two things to settle before it merges: how much clock drift is too much, and whether a refused burn says when to try again.</div>
         </div>
       </div>
+    </section>
 
-      <p class="lede dim" style="margin-top:24px">
-        Exactly one glyph per agent, loudest state first: waiting on a human
-        outranks working, which outranks a finish nobody has looked at yet. Let
-        a single pane contribute two badges and the count stops meaning
-        anything.
-      </p>
-    </div>
-  </section>
-
-  <!-- ============================================================ WALL -->
-  <section id="wall" data-spine="everforest">
-    <div class="wrap">
-      <div class="eyebrow">the agent wall</div>
-      <h2>Read the whole fleet, from anywhere</h2>
-      <div class="two" style="margin-top:24px">
-        <div>
-          <p class="lede">
-            The same roster the tab bar summarises is available over MCP, so an
-            agent — or a browser on your phone — can watch the wall.
-            <code>list_panes</code> reports who is running where.
-            <code>pane_events</code> tails an agent's own transcript rather than
-            the rendered screen. <code>grep</code> searches every exposed pane's
-            scrollback at once, which is how you find <i>where</i> an error is
-            across eighteen panes.
-          </p>
-          <p class="lede dim" style="margin-top:14px">
-            <code>get_pane_config</code> and <code>set_pane_config</code> read
-            and change appearance in uniform 0–100 percents. Setting
-            <code>outer</code> re-grades every pane that inherits it — the whole
-            wall in one call.
-          </p>
-          <div class="seam" style="margin-top:18px">
-            <b>Appearance only.</b> Nothing in the control surface can write
-            bytes to a terminal or a PTY. It watches agent panes; it never
-            types into one.
-          </div>
-          <p style="margin-top:18px"><a class="btn primary" href="agents.html">Open the agent wall ↗</a></p>
-        </div>
-        <div>
-          <figure class="shot">
-            <img src="assets/agents-wall.png" alt="The agent wall: every pane as a card, grouped by project, filtered by program and state." loading="lazy" />
-            <figcaption>agents.html — grouped by project, filtered by program and state</figcaption>
-          </figure>
-        </div>
+    <section class="stop" id="mcp" data-spine="miasma">
+      <h2><span class="n">07</span>MCP</h2>
+      <div class="sheet">
+        <p class="lead">Terminal Delight is an MCP server, so an agent in one pane can ask about the others. It is off until you turn it on, and reading and writing have a switch each.</p>
+        <ul class="trio">
+          <li class="tile"><b><code>list_panes</code></b><span>Who is running where: tab, folder, model and session.</span></li>
+          <li class="tile"><b><code>grep</code></b><span>One phrase, searched for in every pane's scrollback at once.</span></li>
+          <li class="tile"><b><code>pane_events</code></b><span>What another agent is doing, read from its transcript.</span></li>
+          <li class="tile"><b><code>open_document</code></b><span>Puts the page it made in front of you.</span></li>
+          <li class="tile"><b><code>prompt_agent</code></b><span>Hands work to another agent, along a line you drew.</span></li>
+          <li class="tile"><b><code>start_team</code></b><span>Starts agents of its own, if you promoted it.</span></li>
+        </ul>
+        <p>You draw those lines on the <a href="https://docs.terminal-delight.brownfamilysports.com/threshing-floor">Threshing Floor</a>. An agent you have not connected can't be asked or prompted by another, and a pane marked off-limits is hidden from all of them.</p>
+        <p><a href="https://docs.terminal-delight.brownfamilysports.com/mcp">Every tool and its arguments</a></p>
       </div>
-    </div>
-  </section>
+    </section>
 
-  <!-- ============================================================ SEND -->
-  <section id="send" data-spine="miasma">
-    <div class="wrap">
-      <div class="eyebrow">super + alt + t</div>
-      <h2>Pull any terminal tile into the wall — agents and all</h2>
-      <p class="lede">
-        Focus any terminal tile on the workspace — foot, Alacritty, kitty,
-        Ghostty, <code>org.omarchy.*</code> — and press the bind. The session
-        <b>migrates</b> into a Terminal Delight pane: idle shells re-open at
-        their working directory, <code>claude</code> and <code>codex</code>
-        agents <b>resume by session id</b>, tmux attaches re-attach.
-      </p>
-      <p class="lede dim" style="margin-top:14px">
-        Anything else in the foreground — vim, htop — is refused, and nothing is
-        closed. With no adoptable window running, a fresh one is seeded to
-        receive the session. <code>td-send --dry-run</code> prints the plan
-        without touching anything.
-      </p>
-
-      <div class="grid">
-        <div class="card">
-          <div class="ic">⇥</div>
-          <h3>It moves, it doesn't copy</h3>
-          <p>The source window is closed only after the destination pane has the
-          session. A refusal leaves your terminal exactly as it was.</p>
-        </div>
-        <div class="card">
-          <div class="ic">↺</div>
-          <h3>Agents survive the trip</h3>
-          <p>An agent is resumed by its session id, not restarted — the
-          conversation comes with it.</p>
-        </div>
-        <div class="card">
-          <div class="ic">⌨</div>
-          <h3>Omarchy's own bind helper</h3>
-          <p>The installer writes <code>o.bind(…)</code> into
-          <code>~/.config/hypr/bindings.lua</code>. On plain Hyprland, bind it
-          yourself — one line.</p>
-        </div>
+    <section class="stop" id="send" data-spine="retro-82">
+      <h2><span class="n">08</span>Moving in</h2>
+      <div class="sheet">
+        <p class="lead">Already have an agent running in foot or Ghostty? <code>scripts/td-send</code> moves the focused terminal into a Terminal Delight pane.</p>
+        <table class="keyrows">
+          <tr><td>an idle shell</td><td>A pane opens in the same folder, then the old window closes.</td></tr>
+          <tr><td><code>claude</code>, <code>codex</code></td><td>The old window closes and a pane resumes the same conversation.</td></tr>
+          <tr><td><code>tmux attach</code></td><td>A pane attaches to the same session.</td></tr>
+          <tr><td>anything else</td><td>Refused, with a notification. Nothing is closed.</td></tr>
+        </table>
+        <p>It takes foot, Alacritty, kitty, Ghostty and Omarchy's own terminal windows. <code>--dry-run</code> prints what it would do and does nothing.</p>
       </div>
-    </div>
-  </section>
+    </section>
 
-  <!-- =========================================================== NOTIFY -->
-  <section id="notify" data-spine="last-voyage">
-    <div class="wrap">
-      <div class="eyebrow">notifications, omarchy-shaped</div>
-      <h2>A finish you weren't looking at, and one click back to it</h2>
-      <div class="two" style="margin-top:22px">
-        <div>
-          <p class="lede">
-            When an agent pane rings while you are <b>not</b> looking at it,
-            Terminal Delight posts a desktop notification through
-            <code>notify-send</code> — which Omarchy's Quickshell daemon renders,
-            actions and all. The title is <code>tab → pane</code>. The body is a
-            recap of the agent's <b>last words</b>.
-          </p>
-          <p class="lede dim" style="margin-top:14px">
-            Clicking it zips you there: the window is focused over the Hyprland
-            socket, the tab activates, the pane takes focus. Both the ≥0.56 Lua
-            dispatcher and the legacy string form are spoken.
-          </p>
-        </div>
-        <div>
-          <div class="screen">
-            <div class="bar"><span class="dot"></span>quickshell · notification</div>
-            <div style="padding:16px 18px;font-family:var(--mono);font-size:12.5px;line-height:1.6">
-              <div style="color:var(--fgb);font-weight:700">TERMINAL DELIGHT → claude</div>
-              <div style="color:var(--fg2);margin-top:6px">Landed — per-agent badges plus the blinker fix; relaunch your windows to see it. The false COMPLETE came from the deferred focus in <span style="color:var(--acc)">activate_tab</span>, not the thinking scan…</div>
-              <div style="color:var(--acc);margin-top:10px;font-size:11px;letter-spacing:0.1em">▸ CLICK TO JUMP</div>
-            </div>
-          </div>
-          <p class="dim" style="font-size:12.5px;margin-top:10px">
-            The recap is read from the agent's own transcript — the grid under a
-            status line is a poor summary of a finished turn.
-          </p>
-        </div>
+    <section class="stop" id="install" data-spine="gruvbox">
+      <h2><span class="n">09</span>Install</h2>
+      <div class="sheet">
+        <p class="lead"><a href="https://docs.terminal-delight.brownfamilysports.com/install">Install Terminal Delight</a> first. The rest runs from a checkout of <a href="https://github.com/parker-brown-family/terminal-delight">the repository</a>.</p>
+<pre><code><span class="c"># the desktop entry, then Super+Return</span>
+bash scripts/install-desktop.sh
+terminal-delight default-terminal on
+
+<span class="c"># Super+Alt+T, the key list</span>
+bash scripts/install-keys-hotkey.sh</code></pre>
+        <p>For the paint overlay, add this line to <code>~/.config/hypr/bindings.lua</code>:</p>
+<pre><code>o.bind("SUPER + ALT + P", "Paint terminals", "terminal-delight ctl paint toggle")</code></pre>
+        <h3>The rest of the family</h3>
+        <ul class="trio">
+          <li><a class="tile" href="https://github.com/parker-brown-family/omarchy-terminal-delight-theme"><b>The theme</b><span>Phosphor green on black, as an ordinary Omarchy theme.</span></a></li>
+          <li><a class="tile" href="https://github.com/parker-brown-family/omarchy-terminal-delight-tools"><b>The tools</b><span>A curve for every window, eleven palettes, and <code>td-tint</code> to paint other terminals.</span></a></li>
+          <li><a class="tile" href="https://github.com/parker-brown-family/omarchy-td-palette"><b>The bar widget</b><span>A theme for each terminal tile, from the Omarchy bar.</span></a></li>
+        </ul>
       </div>
-    </div>
-  </section>
+    </section>
 
-  <!-- ============================================================ REPOS -->
-  <section id="repos" data-spine="retro-82">
-    <div class="wrap">
-      <div class="eyebrow">three repos, one seam</div>
-      <h2>The desktop half is its own project</h2>
-      <p class="lede">
-        The terminal does not need to know about the desktop, and the desktop
-        does not need to know about the terminal. What they share is a colour
-        table and a window address.
-      </p>
+    <footer class="foot">
+      <span>terminal delight · MIT · Linux</span>
+      <a href="https://github.com/parker-brown-family/terminal-delight">GitHub</a>
+      <a href="https://docs.terminal-delight.brownfamilysports.com/omarchy">Docs</a>
+      <a href="/agents">A live agent wall</a>
+      <a href="/global">Nine languages</a>
+      <p>The wallpapers are the themes' own, resized for the web, and belong to Omarchy and the themes' authors. Praus and Last Voyage are ours, and so is the wallpaper in the photograph: <a href="https://github.com/parker-brown-family/omarchy-praus-theme">Praus</a> and <a href="https://github.com/parker-brown-family/omarchy-deep-quiet-theme">Deep Quiet</a> are free to install.</p>
+    </footer>
+  </div>
+</main>
+<div id="td-fx" aria-hidden="true"><div class="scan"></div><div class="vig"></div><div class="bloom"></div><div class="band"></div></div>
 
-      <div class="repos">
-        <div class="repo">
-          <div class="w">the terminal</div>
-          <div class="n">terminal-delight</div>
-          <p>GPU-native, Rust, tiling panes, per-pane grading. Reads Omarchy's
-          themes; never writes them.</p>
-        </div>
-        <div class="repo">
-          <div class="w">the desktop half</div>
-          <div class="n">omarchy-terminal-delight-tools</div>
-          <p>The eleven-variant set, the compositor curve and <code>td-tint</code>,
-          beside the code-free Omarchy theme they were split from.</p>
-        </div>
-        <div class="repo">
-          <div class="w">the bar widget</div>
-          <div class="n">omarchy-td-palette</div>
-          <p><i>Terminal Paint</i> — the 🎨 widget that raises the picker over
-          every terminal tile on the workspace.</p>
-        </div>
-      </div>
-
-      <div class="seam">
-        <b>td-tint is the seam.</b> It writes a variant's OSC palette down
-        another terminal's tty and puts the matching gradient on its window
-        border. That is how foot, Alacritty, kitty and Ghostty get the same
-        one-click identity a Terminal Delight pane has — and why the palette
-        widget can paint a whole workspace without any of those terminals
-        knowing this project exists.
-      </div>
-    </div>
-  </section>
-
-  <!-- ========================================================== INSTALL -->
-  <section id="install" data-spine="gruvbox">
-    <div class="wrap">
-      <div class="eyebrow">install</div>
-      <h2>The desktop half, in three commands</h2>
-      <p class="lede dim">
-        Runtime dependencies are checked by the scripts, which fail with a
-        message rather than half-installing: <b>Hyprland</b>
-        (<code>hyprctl</code>), <b>jq</b>, and optionally
-        <code>omarchy-notification-send</code> — notifications are skipped
-        without it.
-      </p>
-
-      <h3 style="margin-top:26px;font-size:15px">Bind SUPER+ALT+T to a searchable list of every key</h3>
-<pre class="code">scripts/install-keys-hotkey.sh</pre>
-
-      <h3 style="margin-top:22px;font-size:15px">Preview an adoption without touching anything</h3>
-<pre class="code">scripts/td-send --dry-run</pre>
-
-      <h3 style="margin-top:22px;font-size:15px">Raise the paint overlay over every pane</h3>
-<pre class="code">terminal-delight ctl paint on</pre>
-
-      <p class="dim" style="font-size:13.5px;margin-top:20px">
-        Reverting is symmetric — <code>scripts/install-keys-hotkey.sh
-        --uninstall</code> removes the binding, <code>td-keybindings</code>
-        and its copy of the Keys page.
-      </p>
-    </div>
-  </section>
-
-  <footer data-spine="gruvbox">
-    <div class="wrap cols">
-      <div>
-        <div class="brand">▸ terminal-delight<span class="blink">_</span></div>
-        <div style="margin-top:8px">MIT source &amp; binary · Linux only</div>
-        <div style="margin-top:10px">
-          <span class="pill">omarchy</span> <span class="pill">hyprland</span>
-          <span class="pill">rust</span> <span class="pill">gpui</span>
-        </div>
-      </div>
-      <div>
-        <div><a href="info.html">Home</a></div>
-        <div><a href="agents.html">The agent wall</a></div>
-        <div><a href="global.html">In every language</a></div>
-        <div><a href="tv.html">On a 1950s television</a></div>
-        <div><a href="start-crawl.html">The text crawl cabinet</a></div>
-      </div>
-      <div>
-        <div><a href="https://github.com/parker-brown-family/terminal-delight">terminal-delight ↗</a></div>
-        <div><a href="https://github.com/parker-brown-family/omarchy-terminal-delight-theme">omarchy-terminal-delight-theme ↗</a></div>
-        <div><a href="https://github.com/parker-brown-family/omarchy-terminal-delight-tools">omarchy-terminal-delight-tools ↗</a></div>
-        <div><a href="https://github.com/parker-brown-family/omarchy-td-palette">omarchy-td-palette ↗</a></div>
-        <div><a href="https://github.com/parker-brown-family/terminal-delight/blob/main/docs/mcp.md">MCP control surface</a></div>
-      </div>
-    </div>
-    <div class="wrap" style="margin-top:22px;font-size:12px;opacity:0.75">
-      The backdrop on each Omarchy stop is that theme's own shipped wallpaper,
-      from <code>/usr/share/omarchy/themes/&lt;theme&gt;/backgrounds/</code>,
-      resized and re-encoded for the web; that art belongs to Omarchy and its
-      theme authors, not to this project. Two are the exception, with the
-      palette and the plate both ours: <b>Praus</b>, the theme the page opens
-      in (<a href="https://github.com/parker-brown-family/omarchy-praus-theme">omarchy-praus-theme ↗</a>,
-      MIT), and <b>Last Voyage</b>.
-    </div>
-  </footer>
-
+<script src="/assets/td-shell.js"></script>
+<script src="/assets/docs.js"></script>
+<script src="/assets/td-glass.js"></script>
+<script src="/assets/td-panes.js"></script>
 <script>
-/* --------------------------------------------------------------------------
-   The palettes below were read off a stock Omarchy box at build time, from the
-   same two roots and with the same shadowing rule TD's palette.rs applies:
-   ~/.config/omarchy/themes wins over /usr/share/omarchy/themes by name.
-   Selecting one rewrites the page's role variables — which is exactly what
-   painting a pane does to its colour table, and why the texture never moves.
-   -------------------------------------------------------------------------- */
-/* The table moved to assets/kiosk-theme.js when the other kiosks needed it
-   too. One copy: a palette added there appears here, on the wall, and in
-   the family strip at the same moment. */
-const PALETTES = TD_KIOSK.PALETTES;
-
-const ROLE_SLOTS = TD_KIOSK.ROLE_SLOTS;
-
-const root  = document.documentElement;
-const rail  = document.getElementById('rail');
-const now   = document.getElementById('railNow');
-const count = document.getElementById('railCount');
-const slots = document.getElementById('slots');
-const paneTitle = document.getElementById('paneTitle');
-
-const VARS = ['bg','bg2','bg0','fg','fg2','fgb','acc','mut','sel','red','grn','yel','blu','mag','cyn'];
-
-// `persist` is true only for a pick the reader made themselves. The spine
-// calls this on every scroll-driven change, and a scroll must never
-// overwrite the theme someone deliberately chose last visit.
-function apply(p, persist) {
-  for (const v of VARS) root.style.setProperty('--' + v, p[v]);
-  root.setAttribute('data-theme', p.name);
-  document.body.setAttribute('data-mode', p.mode === 'light' ? 'light' : 'dark');
-  for (const el of document.querySelectorAll('.rail-head .now')) el.textContent = '▸ ' + p.name;
-  paneTitle.textContent = 'claude · painted ' + p.name;
-
-  for (const b of document.querySelectorAll('.rail .chip'))
-    b.setAttribute('aria-pressed', String(b.dataset.name === p.name));
-
-  slots.innerHTML = '';
-  for (const [key, slot, role] of ROLE_SLOTS) {
-    const el = document.createElement('div');
-    el.className = 'slot';
-    el.innerHTML =
-      '<div class="sw" style="background:' + p[key] + '"></div>' +
-      '<div class="nm"></div><div class="rl"></div>';
-    el.querySelector('.nm').textContent = slot;
-    el.querySelector('.rl').textContent = role;
-    slots.appendChild(el);
-  }
-
-  if (persist) {
-    TD_KIOSK.remember(p.name);   // one key for the whole family
-  }
-
-  // Switching to or from a light palette changes the scrim pair, and the
-  // backdrop carries an inline --scrim from the last frame. Re-run the drive
-  // so the wall re-weights immediately instead of on the next scroll.
-  window.dispatchEvent(new Event('scroll'));
-}
-
-/* Deterministic golden-angle scatter, the /offerings recipe. `i` is the chip's
-   index, so SSR-free rebuilds land in the same place every time and nothing
-   depends on Math.random. `home` is how far the chip starts from where it
-   belongs, and it drives the blur as well as the displacement. */
-function scatterHero(i) {
-  const a = i * 2.39996;                 // golden angle, radians
-  const r = 150 + (i % 5) * 70;          // 150–430px: off the rail, not off the page
-  return { dx: Math.cos(a) * r, dy: Math.sin(a) * r, mag: r, ds: 0.3 + (i % 3) * 0.12 };
-}
-/* The ride-along assembles FROM THE RIGHT, and stays on the glass while it
-   does. Its home is already against the right edge, so a long rightward throw
-   would put the chips outside the window — visible to nobody and clickable by
-   nobody. The travel is therefore short (26–50px) while `mag` stays large: the
-   blur and the shrink carry the drama, the displacement only carries the
-   direction. Vertical spread makes it a flock arriving rather than a queue. */
-function scatterDock(i) {
-  const a = i * 2.39996;
-  return {
-    dx: 26 + (i % 4) * 8,                // rightward, but never off the glass
-    dy: Math.sin(a) * 90,
-    mag: 150 + (i % 5) * 60,             // 150–330 → up to ~11px of blur
-    ds: 0.45,                            // arrives small, grows into place
-  };
-}
-
-function chipFor(p, scatter, i) {
-  // The slot is the grid cell and the stable hit area; the button inside it is
-  // what flies. A click on either lands on the same handler, because the
-  // button is a child of the slot and the event bubbles.
-  const cell = document.createElement('span');
-  cell.className = 'chip-slot';
-  cell.dataset.name = p.name;
-  const b = document.createElement('button');
-  b.className = 'chip';
-  b.type = 'button';
-  b.dataset.name = p.name;
-  b.setAttribute('aria-pressed', 'false');
-  b.title = p.name + ' · ' + p.mode;
-  b.innerHTML = '<span class="sw"></span><span class="nm"></span>' +
-                (p.mode === 'light' ? '<span class="lt">LIGHT</span>' : '');
-  const sw = b.querySelector('.sw');
-  sw.style.setProperty('--c1', p.acc);
-  sw.style.setProperty('--c2', p.grn);
-  sw.style.setProperty('--c3', p.mag);
-  sw.style.setProperty('--c4', p.yel);
-  b.querySelector('.nm').textContent = p.name;
-  const s = scatter(i);
-  b.style.setProperty('--dx', s.dx.toFixed(1) + 'px');
-  b.style.setProperty('--dy', s.dy.toFixed(1) + 'px');
-  b.style.setProperty('--mag', s.mag.toFixed(0));
-  b.style.setProperty('--ds', s.ds.toFixed(2));
-  cell.appendChild(b);
-  cell.addEventListener('click', () => { apply(p, true); pinTheme(p.name); });
-  return cell;
-}
-
-function build() {
-  count.textContent = PALETTES.length + ' themes';
-  const dockRail = document.getElementById('dockRail');
-  PALETTES.forEach((p, i) => {
-    rail.appendChild(chipFor(p, scatterHero, i));
-    if (dockRail) dockRail.appendChild(chipFor(p, scatterDock, i));
-  });
-
-  // ?t=<theme> and a remembered pick both arrive PINNED — see the spine
-  // below, which otherwise hands the page to the scroll.
-  apply(PALETTES[0], false);
-}
-
-if (PALETTES.length) build();
-
-/* --------------------------------------------------------------------------
-   The lightbox. Every figure on the page is a screenshot reduced to a column
-   width; clicking one opens it as large as the window allows. Delegated, so a
-   figure added later needs no wiring. Escape, the backdrop and the ✕ all
-   close it, and focus goes back to the image that opened it.
-   -------------------------------------------------------------------------- */
+/* The page wears the theme of the section you are reading, wallpaper and all,
+   until you pick one. A pick is kept, by the header's theme button or by the
+   row at the top, and "follow the page" gives the choice back to the scroll. */
 (function () {
-  const box = document.getElementById('lightbox');
-  const img = document.getElementById('lightboxImg');
-  const cap = document.getElementById('lightboxCap');
-  const shut = document.getElementById('lightboxClose');
-  if (!box || !img) return;
-  let opener = null;
+  'use strict';
+  var K = window.TD_KIOSK, D = window.__tdDocs, tube = document.getElementById('tube'), rail = document.getElementById('rail'), slots = document.getElementById('slots');
+  var stops = Array.prototype.slice.call(document.querySelectorAll('[data-spine]'));
+  var picked = K.resolve().pinned, now = null;
 
-  function open(src, alt, caption, from) {
-    img.src = src; img.alt = alt || '';
-    cap.textContent = caption || '';
-    box.setAttribute('open', '');
-    opener = from || null;
-    shut.focus();
-  }
-  function close() {
-    box.removeAttribute('open');
-    img.removeAttribute('src');
-    if (opener) opener.focus();
-    opener = null;
-  }
-
-  document.addEventListener('click', (e) => {
-    const hit = e.target.closest('figure.shot img');
-    if (!hit) return;
-    const fig = hit.closest('figure');
-    const cp = fig && fig.querySelector('figcaption');
-    open(hit.currentSrc || hit.src, hit.alt, cp ? cp.textContent : '', hit);
+  var follow = document.createElement('button');
+  follow.type = 'button'; follow.className = 'follow'; follow.innerHTML = '<i></i>follow the page';
+  rail.appendChild(follow);
+  K.PALETTES.forEach(function (p) {
+    var b = document.createElement('button');
+    b.type = 'button'; b.dataset.name = p.name;
+    b.innerHTML = '<i>' + [p.acc, p.grn, p.mag, p.yel].map(function (c) { return '<span style="background:' + c + '"></span>'; }).join('') + '</i>' + p.name;
+    b.addEventListener('click', function () { D.setTheme(p.name); });
+    rail.appendChild(b);
   });
-  box.addEventListener('click', (e) => { if (e.target === box || e.target === shut) close(); });
-  document.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape' && box.hasAttribute('open')) close();
+  follow.addEventListener('click', function () {
+    picked = !picked;
+    if (picked) D.setTheme(D.current()); else { K.forget(); now = null; look(); }
+    mark();
   });
 
-  // The figure is a button in everything but name, so give it a keyboard.
-  for (const el of document.querySelectorAll('figure.shot img')) {
-    el.tabIndex = 0;
-    el.addEventListener('keydown', (e) => {
-      if (e.key !== 'Enter' && e.key !== ' ') return;
-      e.preventDefault();
-      const fig = el.closest('figure');
-      const cp = fig && fig.querySelector('figcaption');
-      open(el.currentSrc || el.src, el.alt, cp ? cp.textContent : '', el);
-    });
+  function mark() {
+    follow.setAttribute('aria-pressed', String(!picked));
+    var name = D.current(), p = K.byName(name);
+    rail.querySelectorAll('[data-name]').forEach(function (b) { b.setAttribute('aria-pressed', String(b.dataset.name === name)); });
+    slots.innerHTML = K.ROLE_SLOTS.map(function (s) { return '<div><i style="background:' + p[s[0]] + '"></i><b>' + s[1] + '</b><span>' + s[2] + '</span></div>'; }).join('');
   }
-})();
+  document.addEventListener('td-theme', function (e) { if (e.detail.kept) picked = true; mark(); });
 
-/* --------------------------------------------------------------------------
-   The backdrop drive. Scroll writes two custom properties and nothing else —
-   no layout is read per frame and no element is restyled, so the whole effect
-   is one compositor transform on one layer.
-
-   The wall translates at a FRACTION of scroll (it falls behind the content,
-   which is what reads as depth) and scales up across the page, so descending
-   pushes it toward you. Both are clamped: past the end of the document the
-   zoom stops rather than growing without limit.
-   -------------------------------------------------------------------------- */
-(function () {
-  const bg = document.getElementById('backdrop');
-  if (!bg) return;
-  const REDUCED = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-
-  const DRIFT = 0.16;   // backdrop moves at 16% of scroll — the parallax
-  const ZOOM  = 0.30;   // +30% scale from top of page to bottom
-  let ticking = false;
-
-  /* ---- the spine ------------------------------------------------------
-     Each stop names a theme; crossing into one cross-fades the backdrop to
-     that theme's own wallpaper and applies its palette, so the page makes
-     the choice an Omarchy user actually makes — colours and wallpaper are
-     one pick, not two. Rides this same loop: one scroll listener, one frame. */
-  const BG_DIR = 'assets/omarchy/bg/';
-  const stops  = Array.from(document.querySelectorAll('[data-spine]'));
-  const byName = new Map(PALETTES.map(p => [p.name, p]));
-  const tag    = document.getElementById('spineTag');
-  const auto   = document.getElementById('railAuto');
-  const hero   = stops[0];
-  const heroInner = hero && hero.querySelector('.hero-parallax');
-
-  // The two rails and the number that runs them. Neither ever changes parent:
-  // the hero's rail stays under the headline and the ride-along is fixed to the
-  // body from the first frame, dispersed. A scrubbed value cannot get stuck
-  // half-applied the way a threshold-triggered DOM move could — which is why
-  // returning to the top used to restore the picker only sometimes.
-  const shell   = document.querySelector('.rail-shell');
-  const dock    = document.getElementById('railDock');
-  const nav     = document.querySelector('nav.top');
-  const heroRail = document.getElementById('rail');
-  const dockRailEl = document.getElementById('dockRail');
-
-  const papers = new Map();
-  for (const s of stops) {
-    const name = s.dataset.spine;
-    if (papers.has(name)) continue;
-    const el = document.createElement('div');
-    el.className = 'layer paper';
-    el.dataset.src = BG_DIR + name + '.webp';
-    bg.appendChild(el);
-    papers.set(name, el);
+  /* the section under a line a little above the middle of the screen */
+  function look() {
+    waiting = false;
+    if (picked) return;
+    var line = innerHeight * .46, s = stops[0];
+    stops.forEach(function (x) { if (x.getBoundingClientRect().top <= line) s = x; });
+    if (tube.scrollTop + tube.clientHeight >= tube.scrollHeight - 2 && tube.scrollTop > 0) s = stops[stops.length - 1];
+    if (s === now) return;
+    now = s; D.wearTheme(s.dataset.spine);
+    var i = stops.indexOf(s) + 1;                     // the next one's wallpaper, before it is needed
+    if (stops[i]) new Image().src = '/assets/omarchy/bg/' + stops[i].dataset.spine + '.webp';
   }
-  function warm(name) {
-    const el = papers.get(name);
-    if (el && !el.style.backgroundImage) el.style.backgroundImage = 'url("' + el.dataset.src + '")';
-  }
-
-  let pinned = null, shown = null;
-  window.pinTheme = function (name) {   // called by a chip click
-    pinned = name;
-    shown = name;                        // the chip already applied the palette
-    syncToggle();
-    dress(name, null);
-  };
-  try {
-    const remembered = TD_KIOSK.recall();   // migrates the old key forward
-    if (remembered && byName.has(remembered)) pinned = remembered;
-  } catch (e) { /* private window */ }
-  const asked = new URLSearchParams(location.search).get('t');
-  if (asked && byName.has(asked)) pinned = asked;
-  // The toggle is the single readout of who owns the page: lit = the scroll,
-  // dim = a pick. A chip click turns it off, clicking it back on hands the
-  // page to whatever stop you are standing in.
-  const toggles = [auto, document.getElementById('dockAuto')].filter(Boolean);
-  function syncToggle() {
-    for (const b of toggles) b.setAttribute('aria-pressed', String(!pinned));
-  }
-  for (const b of toggles) {
-    b.addEventListener('click', () => {
-      pinned = pinned ? null : (shown || stops[0].dataset.spine);
-      syncToggle();
-      frame();
-    });
-  }
-  syncToggle();
-
-  function dress(name, stop) {
-    for (const [n, el] of papers) el.classList.toggle('on', n === name);
-    bg.classList.toggle('papered', papers.has(name));
-    if (papers.has(name)) warm(name);
-    if (tag) tag.innerHTML = (papers.has(name) ? 'wearing <b>' : 'painted <b>') + name + '</b>';
-    if (name !== shown) {
-      const p = byName.get(name);
-      if (p) apply(p, false);
-      shown = name;
-    }
-  }
-
-  function spine() {
-    const vh = window.innerHeight;
-    const top = vh * 0.14, bot = vh * 0.80, band = bot - top;
-    // How much scrolling is left. Within the last half-screen of it the whole
-    // page returns to full focus — the bottom of a document is a destination,
-    // not something to read through a blur, and on a viewport tall enough that
-    // nothing scrolls this is 1 from the first frame.
-    const docMax = Math.max(0, document.documentElement.scrollHeight - vh);
-    const remain = Math.max(0, docMax - (window.scrollY || window.pageYOffset || 0));
-    const release = docMax <= 0 ? 1
-      : Math.max(0, Math.min(1, 1 - remain / (vh * 0.5)));
-    let best = stops[0], bestF = -1;
-    for (const s of stops) {
-      const r = s.getBoundingClientRect();
-      const overlap = Math.max(0, Math.min(r.bottom, bot) - Math.max(r.top, top));
-      const denom = Math.min(band, r.height || band) || 1;
-      const f = Math.max(0, Math.min(1, overlap / denom));
-      // The theme still follows the band (raw f), so the release cannot make
-      // every stop tie for "the one you are looking at" at the end of the page.
-      s.style.setProperty('--f', (f + (1 - f) * release).toFixed(3));
-      if (f > bestF) { bestF = f; best = s; }
-      if (r.top < vh * 2 && r.bottom > -vh) warm(s.dataset.spine);   // a screen ahead
-    }
-    const heroRect = hero.getBoundingClientRect();
-    if (heroInner) {
-      const p = Math.max(0, Math.min(1, -heroRect.top / (vh * 0.85)));
-      heroInner.style.setProperty('--p', p.toFixed(3));
-    }
-    // The reassembly. `t` runs 0 → 1 as the hero's foot crosses the screen:
-    // at 0 the picker is home under the headline, at 1 it has flown to the
-    // ride-along. Nothing snaps, so scrolling back up runs the same numbers
-    // backwards and always lands exactly where it started.
-    // Measured in SCROLL, not in where the hero's foot happens to sit: the
-    // hero is shorter than a tall window, so on one of those its foot is
-    // already high up the screen before a single pixel has been scrolled, and
-    // a band keyed to that would start the flight at rest.
-    const heroFoot = hero.offsetTop + hero.offsetHeight;
-    const t0 = Math.max(0, heroFoot - vh * 0.9);
-    const t1 = Math.max(t0 + 1, heroFoot - vh * 0.25);
-    const y = window.scrollY || window.pageYOffset || 0;
-    const t = Math.max(0, Math.min(1, (y - t0) / (t1 - t0)));
-    if (shell) shell.style.setProperty('--focus', (1 - t).toFixed(3));
-    if (dock) {
-      dock.style.setProperty('--focus', t.toFixed(3));
-      dock.style.setProperty('--panel', (t * t).toFixed(3));
-      // The tray hangs off the nav, whose links wrap on a narrow window, so its
-      // height is re-read rather than assumed.
-      if (nav) dock.style.setProperty('--navh', nav.offsetHeight + 'px');
-    }
-    // Clickable the whole way, in both places — two targets for one action is
-    // free, and a chip you can see is a chip you should be able to hit. Only a
-    // rail that has faded to nothing stops taking clicks, because an invisible
-    // element eating them is a bug rather than a feature.
-    if (heroRail) heroRail.style.pointerEvents = (1 - t) > 0.06 ? 'auto' : 'none';
-    if (dockRailEl) dockRailEl.style.pointerEvents = t > 0.06 ? 'auto' : 'none';
-    if (dock) dock.style.pointerEvents = t > 0.06 ? 'auto' : 'none';
-    dress(pinned || best.dataset.spine, best);
-  }
-
-  function frame() {
-    ticking = false;
-    const y = window.scrollY || window.pageYOffset || 0;
-    const doc = Math.max(1,
-      document.documentElement.scrollHeight - window.innerHeight);
-    const p = Math.min(1, Math.max(0, y / doc));
-
-    bg.style.setProperty('--bgy', (y * DRIFT).toFixed(1));
-    bg.style.setProperty('--s', (1 + p * ZOOM).toFixed(4));
-
-    // The hero opens the scrim; it closes as soon as prose starts, so the
-    // wall is a texture under the reading and a subject at the top.
-    // Read the pair off BODY, not :root — the light palettes override them on
-    // body[data-mode="light"], and a light wall needs a heavier scrim than a
-    // dark one to keep dark text on it readable. Reading :root would silently
-    // give every light theme the dark theme's numbers.
-    const cs = getComputedStyle(document.body);
-    const base = parseFloat(cs.getPropertyValue('--scrim')) || 0.88;
-    const hero = parseFloat(cs.getPropertyValue('--scrim-hero')) || 0.62;
-    const open = Math.max(0, 1 - y / (window.innerHeight * 0.9));
-    bg.style.setProperty('--scrim', (base - (base - hero) * open).toFixed(3));
-
-    spine();
-  }
-
-  function onScroll() {
-    if (ticking) return;
-    ticking = true;
-    requestAnimationFrame(frame);
-  }
-
-  // Under reduced motion the page still WEARS its stop — a theme change is
-  // a colour change, not an animation — and the ride-along is still there once
-  // the hero is behind you. So the loop runs for everybody, and the styles
-  // hold still what would drift, zoom, fly or blur: the choreography class is
-  // never added, and the backdrop and the chips have no transform to be given.
-  if (!REDUCED) document.body.classList.add('choreo-on');
-  window.addEventListener('scroll', onScroll, { passive: true });
-  window.addEventListener('resize', onScroll, { passive: true });
-  frame();
+  var waiting = false;
+  function soon() { if (!waiting) { waiting = true; requestAnimationFrame(look); } }
+  tube.addEventListener('scroll', soon, { passive: true });
+  addEventListener('resize', soon);
+  look(); mark();
 })();
 </script>
 </body>
