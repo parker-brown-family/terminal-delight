@@ -40,7 +40,7 @@
 <h3>Saving a brief</h3>
 <p>A brief's notes are saved into the brief itself. The notes bar reads, left to right: the count (<code>2 notes · 1 concur</code>), <b>⎘ copy map</b>, the send button, <b>💾 save into file</b>, and <code>N unsaved</code> while edits wait. A save changes only the notes inside the file, then reads it back: <code>saving into …</code>, <code>saved into … · reading it back…</code>, and <code>saved into … ✓</code> once the reopened file shows every note and stamp.</p>
 <ul>
-  <li>Before each save, the file as it was is copied to <code>$XDG_STATE_HOME/terminal-delight/brief-backups/</code>, readable only by you. Every copy is kept and none is ever deleted. On btrfs and XFS the copies share what is the same in them, so many copies of a page take little more space than one.</li>
+  <li>Before each save, the file as it was is copied to <code>$XDG_STATE_HOME/terminal-delight/brief-backups/</code>, readable only by you. Every copy is kept <span class="dev-tag">0.5.7</span>; 0.5.6 keeps the newest eight. On btrfs and XFS the copies share what is the same in them, so many copies of a page take little more space than one.</li>
   <li>A brief that is a symbolic link, or has a second name on disk, is never saved into. A brief that changes on disk during the save is left alone, and your notes stay to save again.</li>
   <li>Closing the square with unsaved notes warns once: <code>N unsaved · save them into the file, or close again to leave without them</code>. Closing the pane or the tab does not ask.</li>
 </ul>

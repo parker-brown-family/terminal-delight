@@ -608,3 +608,6 @@ canvas.td-tube[hidden] { display: none; }
   .td-brand .cur { animation: none; }
   #tube { scroll-behavior: auto; }
 }
+
+/* a box that opens holds the focus itself until Tab moves it */
+.td-pop:focus { outline: none; }

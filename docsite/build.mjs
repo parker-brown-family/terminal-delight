@@ -308,7 +308,7 @@ async function appKeys() {
 }
 function keySheet(cols) {
   const sec = (s) => `<h4>${esc(s.title)}</h4><dl>${s.rows.map((r) => `<dt>${esc(r[0])}</dt><dd>${esc(r[1])}</dd>`).join('')}</dl>`;
-  return '<div class="td-pop td-sheet" id="td-sheet" role="dialog" aria-label="Every key in Terminal Delight">'
+  return '<div class="td-pop td-sheet" id="td-sheet" role="dialog" aria-modal="true" aria-label="Every key in Terminal Delight">'
     + '<div class="sh"><h3>▸ TERMINAL DELIGHT · KEYS</h3><span class="k">F1 in the app · k here · Esc to close</span></div>'
     + `<div class="cols">${cols.map((c) => `<div>${c.map(sec).join('')}</div>`).join('')}</div>`
     + '<button class="td-demo-btn" type="button" data-demo>🖥️ Open an example window</button>'

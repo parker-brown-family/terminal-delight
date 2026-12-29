@@ -287,7 +287,7 @@ for (const k of KIOSKS) {
   await page.waitForTimeout(350);
   const worn = () => page.evaluate(() => ({
     theme: document.documentElement.getAttribute('data-palette'),
-    picker: (() => { const b = document.querySelector('.td-themebtn').getBoundingClientRect(); return b.width > 0 && document.elementFromPoint(b.x + b.width / 2, b.y + b.height / 2)?.closest('.td-themebtn') !== null; })(),
+    picker: (() => { const b = document.querySelector('.td-themebtn').getBoundingClientRect(); const hit = document.elementFromPoint(b.x + b.width / 2, b.y + b.height / 2); return b.width > 0 && !!hit && !!hit.closest('.td-themebtn'); })(),
     wall: JSON.stringify(document.querySelector('.backdrop').getBoundingClientRect()),
   }));
   const top = await worn();

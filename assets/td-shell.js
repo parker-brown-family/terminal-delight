@@ -134,11 +134,15 @@
 
   /* ----------------------------------------------------- spine drawer */
 
+  function drawer(open) {
+    root.classList.toggle('spine-open', open);
+    document.querySelectorAll('[data-td-menu]').forEach(function (b) { b.setAttribute('aria-expanded', String(open)); });
+  }
   document.addEventListener('click', function (e) {
     var menu = e.target.closest('[data-td-menu]');
-    if (menu) { menu.setAttribute('aria-expanded', String(root.classList.toggle('spine-open'))); return; }
+    if (menu) { drawer(!root.classList.contains('spine-open')); return; }
     if (root.classList.contains('spine-open') && (e.target.closest('.td-spine a') || !e.target.closest('.td-spine'))) {
-      root.classList.remove('spine-open');
+      drawer(false);
     }
   });
 
@@ -534,7 +538,7 @@
       if (searchBox || away) e.preventDefault();
       if (searchBox) openPalette(); else if (away) away.click();
     }
-    else if (e.key === 'Escape') { closePalette(); root.classList.remove('spine-open'); }
+    else if (e.key === 'Escape') { closePalette(); drawer(false); }
   });
 
   syncControls();

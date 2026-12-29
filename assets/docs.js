@@ -133,7 +133,7 @@
       '<button class="td-wallbtn" id="td-wallbtn" type="button" aria-pressed="true" title="Wallpaper (w)"><span class="dot"></span>wallpaper</button>' +
       '<div class="td-traylist" id="td-traylist"></div>' +
     '</div>' +
-    '<div class="td-pop td-keys" id="td-keys" role="dialog" aria-label="Keys"><h3>▸ TERMINAL DELIGHT · KEYS</h3><div class="cols">' +
+    '<div class="td-pop td-keys" id="td-keys" role="dialog" aria-modal="true" aria-label="Keys"><h3>▸ TERMINAL DELIGHT · KEYS</h3><div class="cols">' +
       '<div><h4>These pages</h4><dl>' +
         '<dt>Ctrl K · /</dt><dd>Search every page</dd><dt>n · p</dt><dd>Next · previous part of the page</dd>' +
         (document.querySelector('.td-pager') ? '<dt>[ · ]</dt><dd>Previous · next page</dd>' : '') + '' +
@@ -147,20 +147,30 @@
     '</div><div class="kf">Every key in the app: <a href="' + (document.querySelector('.td-search') && document.querySelector('.td-search').href ? 'https://docs.terminal-delight.brownfamilysports.com' : '') + '/keys" data-sheet>the full sheet →</a> · Esc to close</div></div>';
   while (shelf.firstChild) document.body.appendChild(shelf.firstChild);
 
-  var open = null, hl = 0;
+  var open = null, hl = 0, opener = null;
+  /* What opens takes the keyboard and Tab stays inside it (the keydown handler
+     below); what closes gives the focus back to where it was. */
   function show(id) {
-    hide(); open = id; $(id).classList.add('on'); $('td-scrim').classList.add('on');
+    hide(); opener = document.activeElement;
+    open = id; $(id).classList.add('on'); $('td-scrim').classList.add('on');
+    $(id).tabIndex = -1; $(id).focus({ preventScroll: true });
     if (id === 'td-keys' && keysBtn) keysBtn.setAttribute('aria-expanded', 'true');
     if (id === 'td-tray') { if (btn) btn.setAttribute('aria-expanded', 'true'); hl = K.PALETTES.indexOf(current); drawTray(); }
   }
   function hide() {
     if (!open) return;
+    /* a press on something else has already moved the focus there: leave it */
+    var inside = $(open).contains(document.activeElement);
     $(open).classList.remove('on'); $('td-scrim').classList.remove('on');
+    if (inside) { if (opener && opener !== document.body && opener.isConnected) opener.focus({ preventScroll: true }); else document.activeElement.blur(); }
+    opener = null;
     if (btn) btn.setAttribute('aria-expanded', 'false');
     if (keysBtn) keysBtn.setAttribute('aria-expanded', 'false');
     open = null;
   }
   function drawTray() {
+    /* the chips are written again, so the focus of one of them would be lost */
+    if (open === 'td-tray' && $('td-traylist').contains(document.activeElement)) $('td-tray').focus({ preventScroll: true });
     $('td-traylist').innerHTML = K.PALETTES.map(function (p, i) {
       return '<button class="td-chip' + (i === hl ? ' hl' : '') + '" type="button" role="menuitemradio" aria-checked="' + (p.name === current.name) + '" data-i="' + i + '">' +
         '<span class="pie" style="background:conic-gradient(' + p.acc + ' 0 25%,' + p.grn + ' 0 50%,' + p.mag + ' 0 75%,' + p.yel + ' 0)"></span>' +
@@ -239,10 +249,18 @@
   function press(sel) { var el = document.querySelector(sel); if (el) el.click(); }
   document.addEventListener('keydown', function (e) {
     if (e.key === 'Escape') { hide(); return; }
+    if (open && e.key === 'Tab') {
+      var box = $(open), can = [].filter.call(box.querySelectorAll('a[href],button:not([disabled]),input,select,textarea,[tabindex="0"]'), function (x) { return x.getClientRects().length; });
+      var on = can.indexOf(document.activeElement), last = can.length - 1;
+      if (!can.length) { e.preventDefault(); box.focus({ preventScroll: true }); }
+      else if (e.shiftKey ? on <= 0 : on < 0 || on === last) { e.preventDefault(); can[e.shiftKey ? last : 0].focus(); }
+      return;
+    }
     if (open === 'td-tray') {
       var n = K.PALETTES.length;
       if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); hl = (hl + (e.key === 'ArrowDown' ? 1 : -1) + n) % n; drawTray(); return; }
-      if (e.key === 'Enter') { e.preventDefault(); pick(hl); return; }
+      var chip = document.activeElement.closest('.td-chip[data-i]');
+      if (e.key === 'Enter' && (chip || document.activeElement === $('td-tray') || !$('td-tray').contains(document.activeElement))) { e.preventDefault(); pick(chip ? +chip.dataset.i : hl); return; }
     }
     var a = document.activeElement;
     if (e.ctrlKey || e.metaKey || e.altKey || (a && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName) && a.type !== 'radio') || (a && a.isContentEditable)) return;

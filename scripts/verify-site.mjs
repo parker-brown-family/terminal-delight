@@ -193,7 +193,9 @@ section('the true curve', async (browser, open) => {
   ok('engine: hovering a link where it is drawn marks it clickable', await page.evaluate(() => document.documentElement.classList.contains('tube-pointer')));
   await page.evaluate(() => { const t = document.getElementById('tube'); t.scrollTop = document.getElementById('kiosks').offsetTop - 20; });
   const f0 = await page.evaluate(() => document.querySelector('canvas.babel').__tdFrame || 0);
-  await page.waitForTimeout(2200);
+  /* it draws when the machine lets it: wait for the frames, and give up if none
+     come. The picture must then be of a frame drawn since the scroll. */
+  await page.waitForFunction(f => { const c = document.querySelector('canvas.babel'); return (c.__tdFrame || 0) > f + 1 && +(c.__tdUploaded || ':0').split(':')[1] > f; }, f0, { timeout: 12000 }).catch(() => {});
   const isl = await page.evaluate(() => { const c = document.querySelector('canvas.babel'); return { frame: c.__tdFrame || 0, uploaded: c.__tdUploaded || '' }; });
   ok('engine: the Global title keeps drawing', isl.frame > f0, `${f0} -> ${isl.frame}`);
   ok('engine: its frames reach the curved picture', /:\d+$/.test(isl.uploaded) && +isl.uploaded.split(':')[1] > f0, isl.uploaded);
@@ -367,13 +369,24 @@ section("the docs' furniture", async (browser, open) => {
   await page.keyboard.press('k');
   ok('docs: k opens the sheet', await page.evaluate(() => document.getElementById('td-sheet').classList.contains('on')));
   await page.keyboard.press('Escape');
-  ok('docs: Esc closes it', await page.evaluate(() => !document.getElementById('td-keys').classList.contains('on')));
+  ok('docs: Esc closes it', await page.evaluate(() => !document.getElementById('td-sheet').classList.contains('on')));
+  /* what opens takes the keyboard, keeps Tab, and gives the focus back */
+  for (const [name, id, from] of [['the key sheet', 'td-sheet', '.td-tab[data-sheet]'], ['the theme tray', 'td-tray', '.td-themebtn']]) {
+    await page.focus(from); await page.keyboard.press('Enter');
+    const inside = () => page.evaluate(i => document.getElementById(i).classList.contains('on') && document.getElementById(i).contains(document.activeElement), id);
+    const kept = [await inside()];
+    for (const key of ['Shift+Tab', 'Tab', 'Tab', 'Shift+Tab', 'Shift+Tab']) { await page.keyboard.press(key); kept.push(await inside()); }
+    ok(`docs: ${name} takes the focus, and Tab stays in it`, kept.every(Boolean), JSON.stringify(kept));
+    await page.keyboard.press('Escape');
+    ok(`docs: closing ${name} gives the focus back`, await page.evaluate(s => document.activeElement === document.querySelector(s), from), await page.evaluate(() => document.activeElement.outerHTML.slice(0, 90)));
+  }
   /* the scroll choreography, from the wellness-with-kate build by way of the Omarchy kiosk */
   const s0 = await page.evaluate(() => parseFloat(document.querySelector('.backdrop').style.getPropertyValue('--s')) || 1);
   /* where the wall sits before the scroll, measured before it */
   const b0 = await page.evaluate(() => document.querySelector('.backdrop').getBoundingClientRect().top);
   await page.evaluate(() => { const t = document.getElementById('tube'); t.style.scrollBehavior = 'auto'; t.scrollTop = (t.scrollHeight - t.clientHeight) * 0.5; });
-  await page.waitForTimeout(400);
+  /* the wall eases to its place frame by frame: wait until it has left where it was and stopped */
+  await page.waitForFunction(b => { const el = document.querySelector('.backdrop'), t = el.getBoundingClientRect().top, was = window.__wallWas; window.__wallWas = t; return (parseFloat(el.style.getPropertyValue('--s')) || 1) > 1 && t !== b && t === was; }, b0, { timeout: 8000, polling: 150 }).catch(() => {});
   const ch = await page.evaluate(() => ({ s: parseFloat(document.querySelector('.backdrop').style.getPropertyValue('--s')), soft: [...document.querySelectorAll('.td-doc > *, .reg-panel > *')].filter(e => { const c = getComputedStyle(e); return c.filter !== 'none' || c.opacity !== '1' || c.transform !== 'none'; }).length,
     top: document.querySelector('.backdrop').getBoundingClientRect().top, bottom: document.querySelector('.backdrop').getBoundingClientRect().bottom, vh: innerHeight, }));
   ok('docs: the wall grows as you scroll down', ch.s > s0 + 0.05, JSON.stringify({ s0, ...ch }));
@@ -565,6 +578,10 @@ for (const w of [1440, 968, 390]) section(`omarchy@${w}`, async (browser, open) 
 // a thumb: everything pressed on a phone is 44px each way, but for links inside a sentence
 for (const path of ['/info', '/omarchy', DOCS + '/', DOCS + '/side-panel', DOCS + '/install']) section(`thumbs ${path}`, async (browser, open) => {
   const { ctx, page } = await open(path, { w: 390, h: 844, touch: true, prefs: { theme: 'glass', crt: 'off' } });
+  const said = () => page.evaluate(() => document.querySelector('[data-td-menu]').getAttribute('aria-expanded') + ' ' + document.documentElement.classList.contains('spine-open'));
+  await page.click('[data-td-menu]'); const opened = await said();
+  await page.keyboard.press('Escape'); const shut = await said();
+  ok(`thumbs ${path}: the menu button says whether the menu is open`, opened === 'true true' && shut === 'false false', `${opened}, then ${shut}`);
   await page.click('[data-td-menu]');
   await page.waitForTimeout(250);
   const r = await page.evaluate(() => {
