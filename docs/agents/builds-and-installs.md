@@ -210,10 +210,11 @@ launcher by hand under the deploy lock.
   two builds. A `{closure#N}` frame inside `paint` is a panic while drawing, and a clamp in a
   paint closure whose bound comes from layout can panic on a zero-size frame.
 - **Quitting every window does not restart the host.** The session host outlives its windows
-  (with none attached it exits only after about twelve hours with no output) and has no stop
-  verb. A host restart is: quit every window, then
-  `pkill -f '[t]erminal-delight.* serve --session 1$'` (Parker's session only; other agents
-  run hosts beside it), then start again. Before it, collect each Codex pane's
+  (with none attached it exits only after about twelve hours with no output). A host restart
+  is `terminal-delight update restart-host --session 1`: without `--yes` it only says what
+  ends, and with it the session is saved first. It asks that one host by its own socket, so
+  the hosts other agents run beside it are untouched. When the wire format changed, use
+  ⚙ CONFIG › UPDATES, "Restart everything now". Before either, collect each Codex pane's
   `codex resume <id>`. After a person follows a restart step, check the host's
   `ps -o etime,args`. Never end Parker's host yourself.
 
