@@ -59,10 +59,12 @@
   document.body.insertBefore(back, document.body.firstChild);
   var layers = back.querySelectorAll('.layer'), wallOn = 0, wallImg = null;
   function wallpaper(name) {
-    var cur = layers[wallOn], next = layers[1 - wallOn], url = WALLS + name + '.webp';
-    if (cur.dataset.name === name) return;
+    var url = WALLS + name + '.webp';
+    if (layers[wallOn].dataset.name === name) return;
     var img = new Image();
     img.onload = function () {
+      if (current.name !== name) return;      // another theme was picked while this one loaded
+      var cur = layers[wallOn], next = layers[1 - wallOn];
       next.style.backgroundImage = 'url("' + url + '")'; next.dataset.name = name;
       next.classList.add('on'); cur.classList.remove('on'); wallOn = 1 - wallOn;
       wallImg = img; markWall();
@@ -395,8 +397,9 @@ function tdPaintToggle(ctx, live, btn) {
      seek before the fade. */
   function switchTo(name) {
     name = take(name);
-    if (shown.getAttribute('data-name') === name) return;
-    var mine = ++token, lead = paused ? 0 : 0.15, asked = 0;
+    var mine = ++token;                       // whatever was still loading is no longer wanted
+    if (shown.getAttribute('data-name') === name) { if (!fading) spare.pause(); return; }
+    var lead = paused ? 0 : 0.15, asked = 0;
     var incoming = spare;
     function stale() { return mine !== token; }
     function seek() {

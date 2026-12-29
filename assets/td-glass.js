@@ -175,6 +175,9 @@
     cv.setAttribute('aria-hidden', 'true');
     cv.hidden = true;
     document.body.appendChild(cv);
+    /* A laptop waking or a driver restarting can take the context away, and the
+       canvas over the page goes blank with it: show the page itself again. */
+    cv.addEventListener('webglcontextlost', function () { fallBack('the graphics card was reset'); });
     gl = cv.getContext('webgl2', { antialias: false, alpha: false, preserveDrawingBuffer: false });
     if (!gl) return false;
     function sh(type, src) {
