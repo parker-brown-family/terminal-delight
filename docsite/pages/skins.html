@@ -2,8 +2,8 @@
 {
   "title": "Skins",
   "description": "A skin sets the shape and material of Terminal Delight's chrome: corners, edges, how the selection is marked, the interface fonts, paper or plain. Five are built in (default, deco, console, chalk and ops), and your own skin.toml appears as custom and reloads as you save it. Any skin works with any theme.",
-  "updated": "2026-11-04",
-  "trueOf": "release v0.5.1",
+  "updated": "2026-12-29",
+  "trueOf": "release v0.5.1; corrected against dev/0.5.7 at 6053edfd",
   "summary": "The shape of the chrome around the panes"
 }
 </script>
@@ -142,7 +142,7 @@ ink_on_mark = { from = "bg" }</code></pre>
     <tr><td><code>--list</code></td><td>The skins this build carries, and every way one gets chosen</td></tr>
     <tr><td><code>--template &lt;id&gt;</code></td><td>A bundled skin file, to start your own from</td></tr>
     <tr><td><code>--check</code></td><td>Refuses unknown tokens and invalid values</td></tr>
-    <tr><td><code>--catalogue</code></td><td>The inventory of the 65 chrome surfaces a skin reaches, as JSON, each with its owner and which of material, boundary, emphasis, type and colour the skin decides there; 66 surfaces</td></tr>
+    <tr><td><code>--catalogue</code></td><td>The inventory of the 66 chrome surfaces a skin reaches, as JSON, each with its owner and which of material, boundary, emphasis, type and colour the skin decides there</td></tr>
     <tr><td><code>--catalogue-md</code></td><td>The same inventory as a table</td></tr>
     <tr><td><code>--atlas-script</code></td><td>This build's runner for previewing a skin in a private window</td></tr>
   </tbody>
@@ -151,7 +151,7 @@ ink_on_mark = { from = "bg" }</code></pre>
 
 <div>
 <h3>In 0.5.0</h3>
-<p><b>TERMINIMALIST</b> is square, flat furniture that follows the selected Omarchy palette, in JetBrainsMono Nerd Font. The chrome's actions are words, compact states are unboxed symbols, and nested pane frames, button outlines and settings boxes are gone; hairline sides, structural dividers and a single rule on a selected choice or a warning remain. It asks for the Clean <a href="/ui-config">UI set</a>: tabs across the top, the corner's actions in <code>CONFIG</code>, the Git notice hidden, and pane actions behind a right-click on the title. Any switch you flip yourself still wins. Sticky notes become a flat square with an open hairline edge, and a right-click raises one in the theme's complementary colour. Its terminal field matches the chrome, where other skins keep their own background until the field-colour gauge in <a href="/crt">GAUGES</a> is moved.<sup><a href="#s3">3</a></sup></p>
+<p><b>TERMINIMALIST</b> is square, flat furniture that follows the selected Omarchy palette, in JetBrainsMono Nerd Font. The chrome's actions are words, compact states are unboxed symbols, and nested pane frames, button outlines and settings boxes are gone; hairline sides, structural dividers and a single rule on a selected choice or a warning remain. It asks for the Clean <a href="/ui-config">UI set</a>: tabs across the top, the corner's actions in <a href="/settings">Settings</a>, the Git notice hidden, and pane actions behind a right-click on the title. Any switch you flip yourself still wins. Sticky notes become a flat square with an open hairline edge, and a right-click raises one in the theme's complementary colour. Its terminal field matches the chrome, where other skins keep their own background until the field-colour gauge in <a href="/crt">GAUGES</a> is moved.<sup><a href="#s3">3</a></sup></p>
 <p>Where the field matches the chrome like that, an agent's own shades of the background become lines in Claude Code and Codex panes: a full-width band, such as your turn or Codex's composer, is ruled above and below, and a short one, such as <code>Jump to bottom</code>, sits in a hairline box. A diff's red and green keep their fills.</p>
 <p><b>OPS</b> uses two layers of glass. The backing of an overlay softens its own grid, the way the left spine does, and foreground groupings and cards show the desktop through the compositor's blur. Fullscreen, 100% window opacity, or an opacity the compositor won't report keeps those faces solid.</p>
 </div>

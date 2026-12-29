@@ -2,8 +2,8 @@
 {
   "title": "Sticky notes",
   "description": "A sticky note is a handwritten sheet on one pane's glass saying why the pane exists or what you want done. Alt+S writes one, right-click pins it, a pinned note shows 📌 on its tab, and Alt+L finds a note by its words. The paper takes one of the theme's own colours. Agents can leave notes too, over MCP.",
-  "updated": "2026-11-01",
-  "trueOf": "main at dad844fa (0.4.0); 0.5.0 parts from dev/0.5.0 at d9aa472d",
+  "updated": "2026-12-29",
+  "trueOf": "main at dad844fa (0.4.0); 0.5.0 parts from dev/0.5.0 at d9aa472d; corrected against dev/0.5.7 at 6053edfd",
   "summary": "A note on a pane's glass, read first"
 }
 </script>
@@ -32,7 +32,7 @@
     <tr><td><kbd>Alt</kbd>+<kbd>L</kbd></td><td>Find a note, or a project, group, tab or pane, by name.</td></tr>
   </tbody>
 </table>
-<p>While you're writing, the note takes every key the window and the pane don't keep for themselves: <kbd>Ctrl</kbd>+<kbd>W</kbd> still asks to close the tab, <kbd>Ctrl</kbd>+<kbd>F</kbd> still opens find, and <kbd>Ctrl</kbd>+<kbd>X</kbd> with nothing selected in the terminal still sends <code>^X</code> to the program underneath (issue 1247). Once it's posted it takes none, and <kbd>Esc</kbd> reaches the program in the pane as usual. A peeled note's words are kept: the next <kbd>Alt</kbd>+<kbd>S</kbd> opens them selected, so typing replaces them. The note holds 160 characters. A note half-written when the window closes is saved as far as you got. <kbd>Alt</kbd>+<kbd>S</kbd> is taken by the pane, so the shell underneath never receives it.<sup><a href="#s1">1</a></sup></p>
+<p>While you're writing, the note takes every key the window and the pane don't keep for themselves: <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>W</kbd> still asks to close the tab, and <kbd>Ctrl</kbd>+<kbd>F</kbd> still opens find. <kbd>Ctrl</kbd>+<kbd>X</kbd> stops at the note. Once it's posted it takes none, and <kbd>Esc</kbd> reaches the program in the pane as usual. A peeled note's words are kept: the next <kbd>Alt</kbd>+<kbd>S</kbd> opens them selected, so typing replaces them. The note holds 160 characters. A note half-written when the window closes is saved as far as you got. <kbd>Alt</kbd>+<kbd>S</kbd> is taken by the pane, so the shell underneath never receives it.<sup><a href="#s1">1</a></sup></p>
 
 <h3>Finding a note</h3>
 <p><kbd>Alt</kbd>+<kbd>L</kbd> opens <code>LOOKUP</code>, one list of every name in the window: projects, groups and tabs from the left bar, panes by their header title, and sticky notes by their words, headline first, each marked <code>NOTE</code> with where it sits written underneath. Type to narrow it, <kbd>↑</kbd> <kbd>↓</kbd> or <kbd>Tab</kbd> to move, and <kbd>Enter</kbd> to go to the pane the note is on. <kbd>Esc</kbd> or a second <kbd>Alt</kbd>+<kbd>L</kbd> closes it. When two rows match equally well, the wider thing comes first, so a project's name lands on the project.<sup><a href="#s2">2</a></sup></p>
@@ -65,8 +65,7 @@
 </div>
 
 <h3>Notes from agents</h3>
-<p>An agent posts with the MCP tool <code>leave_note</code>. The server must be on with writes allowed: the <code>writes on · agents can restyle</code> switch in the <code>MCP SERVER</code> group at the top of the <a href="/agent-wall">agent wall</a> (<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>A</kbd>, or the agent counter), or <code>TD_MCP_WRITE</code> at launch alongside <code>TD_MCP</code>. See <a href="/mcp#technical-the-switches">MCP server</a>.<sup><a href="#s1">1</a></sup></p>
-<p>The agent counter opens the <a href="/threshing-floor">Threshing Floor</a> instead, and its switches include the same one, labelled <code>writes</code>. The agent wall, now on <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>A</kbd> only, keeps its <code>MCP SERVER</code> group.<sup><a href="#s5">5</a></sup></p>
+<p>An agent posts with the MCP tool <code>leave_note</code>. The server must be on with writes allowed: <b>Agents can change the window</b>, in <a href="/settings">Settings</a> › Sharing &amp; access, or <code>TD_MCP_WRITE</code> at launch alongside <code>TD_MCP</code>. See <a href="/mcp#technical-the-switches">MCP server</a>.<sup><a href="#s1">1</a></sup></p>
 <table>
   <thead><tr><th>Argument</th><th>Meaning</th></tr></thead>
   <tbody>

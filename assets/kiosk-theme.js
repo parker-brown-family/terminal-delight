@@ -87,6 +87,10 @@
     try { global.localStorage.setItem(KEY, name); } catch (e) { /* as above */ }
   }
 
+  function forget() {
+    try { global.localStorage.removeItem(KEY); global.localStorage.removeItem(LEGACY_KEY); } catch (e) { /* as above */ }
+  }
+
   function fromQuery() {
     try {
       return new URLSearchParams(global.location.search).get('t');
@@ -171,6 +175,19 @@
       chips[i].setAttribute('aria-pressed', String(chips[i].dataset.name === name));
   }
 
+  /* The fade between two pages (docs.css) waits for a page the tube is about to
+     redraw, so the flat page never shows for a moment under the curve. It waits
+     at most 0.7 s: a tube that never comes up still shows its page. */
+  global.addEventListener('pagereveal', function (e) {
+    var root = document.documentElement;
+    if (!e.viewTransition || root.dataset.crt !== 'on' || root.dataset.theme === 'paper') return;
+    root.setAttribute('data-arriving', '');
+    var until = Date.now() + 700;
+    (function look() {
+      if (root.dataset.tube === 'gl' || Date.now() > until) root.removeAttribute('data-arriving'); else setTimeout(look, 30);
+    })();
+  });
+
   global.TD_KIOSK = {
     PALETTES: PALETTES,
     ROLE_SLOTS: ROLE_SLOTS,
@@ -180,6 +197,7 @@
     resolve: resolve,
     recall: recall,
     remember: remember,
+    forget: forget,
     fromQuery: fromQuery,
     mountRail: mountRail,
     mark: mark,

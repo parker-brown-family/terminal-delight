@@ -2,15 +2,15 @@
 {
   "title": "CRT",
   "description": "Terminal Delight can draw every pane as a small CRT tube: curved glass, scanlines, glow, a rolling band. It is a switch at the foot of the GAUGES tray (Ctrl+Shift+G), on in a new window. The design sets the texture, warp sets the curve, and GAUGES grades each pane like a monitor.",
-  "updated": "2026-11-01",
-  "trueOf": "main at dad844fa (0.4.0); 0.5.0 parts from dev/0.5.0 at d9aa472d",
+  "updated": "2026-12-28",
+  "trueOf": "main at dad844fa (0.4.0); 0.5.0 parts from dev/0.5.0 at d9aa472d; corrected against dev/0.5.7 at 8fca5357",
   "summary": "Curved glass, scanlines and the GAUGES tray"
 }
 </script>
 
 <section data-register="brief">
 <p class="lede">Terminal Delight can draw every pane as a small CRT tube. Its glass curves, its edges fall into shadow, scanlines run across it, and now and then a faint band rolls down it the way it did on an old monitor. Only the panes bend. The tabs, bars and menus around them stay flat, and a click lands on whatever is drawn under the pointer.</p>
-<p>A new window opens on the tube. Press <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>G</kbd> on a pane to open its <b>GAUGES</b> tray, and open the <code>▸ CRT</code> row at the foot to switch it. The <a href="/themes">design</a> decides the texture: scanlines, glow, the rolling band, flicker. The <code>warp</code> slider beside the switch sets the curve, from 0 for flat glass to 1.5.</p>
+<p>A new window opens on the tube. Press <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>G</kbd> on a pane to open its <b>GAUGES</b> tray, and open the <code>▸ CRT GLASS</code> row at the foot to switch it. The <a href="/themes">design</a> decides the texture: scanlines, glow, the rolling band, flicker. The <code>warp</code> slider beside the switch sets the curve, from 0 for flat glass to 1.5.</p>
 <p>Above it, the same tray grades the pane like a monitor: brightness, contrast, colour, gamma, text size, and how brightly lit borders glow.</p>
 <p>Letter glow and the inactive panes' dimming work with the tube off too, erased text fades where it was drawn, and the Clean design holds the tube and every light off.</p>
 <p class="invite">Technical has the warp's formula, every effect and every gauge.</p>
@@ -93,8 +93,8 @@
 </ul>
 
 <h3>The CRT switch</h3>
-<p>The switch is the last row of GAUGES: <code>▸ CRT</code>, folded shut each time the tray opens. Opened, it shows <code>▢ crt off</code> or <code>▣ crt on</code>, and while the tube is on, the dials it switches: <code>warp</code>, <code>glare</code>, <code>roll</code>, <code>roll spd</code>, <code>roll size</code> and <code>↺ roll → per-theme</code>.<sup><a href="#s3">3</a></sup></p>
-<p>Off is a flat screen. The warp, the rolling band, scanlines, vignette, bloom, flicker, jiggle, glare, the bezel and letter glow are all dropped, and the coloured haze under each pane header goes with them. The dials keep their values, so switching back on restores exactly the tube you had. The switch is per pane, like every gauge, and a pane follows the window's until you flip it on the pane. A fresh install starts with it off; an install upgraded from an earlier version keeps its tube.</p>
+<p>The switch is in the <code>▸ CRT GLASS</code> row at the foot of GAUGES, folded shut each time the tray opens. Opened, it shows <code>▢ crt off</code> or <code>▣ crt on</code>, and while the tube is on, the dials it switches: <code>warp</code>, <code>glare</code>, <code>roll</code>, <code>roll spd</code>, <code>roll size</code> and <code>↺ roll → per-theme</code>.<sup><a href="#s3">3</a></sup></p>
+<p>Off is a flat screen. The warp, the rolling band, scanlines, vignette, bloom, flicker, jiggle, glare, the bezel and letter glow are all dropped, and the coloured haze under each pane header goes with them. The dials keep their values, so switching back on restores exactly the tube you had. The switch is per pane, like every gauge, and a pane follows the window's until you flip it on the pane. A new window starts with it on.</p>
 
 <h3>Effects</h3>
 <p>Set in the design's <code>[effects]</code> table. Every key but <code>glow</code> is drawn only while the CRT is on. Every key is optional and clamped to its range; one left out is off.<sup><a href="#s3">3</a></sup></p>
@@ -116,41 +116,44 @@
     <tr><td><code>letter_glow</code></td><td>0–1</td><td>0</td><td>Phosphor bleeding off every letter: each line of text is drawn again underneath, a pixel out in four directions.</td></tr>
   </tbody>
 </table>
-<p>A <code>curvature</code> key in older theme files is ignored: the curve is the per-pane warp. Your <code>theme.toml</code> starts as a copy of <code>hacker</code>, which turns most of these on, so switching the CRT on in a fresh window gives that tube under the Terminal Delight palette.</p>
+<p>A <code>curvature</code> key in older theme files is ignored: the curve is the per-pane warp. A new window wears the Deco design. Your own <code>theme.toml</code> starts as a copy of <code>hacker</code>, which turns most of these on.</p>
 <p><code>intrusive</code> is the design that turns the tube all the way up: scanlines laid over the text at 0.31 every 3 pixels, full glow and bloom, flicker and jiggle, and <code>letter_glow</code> at 1, the only built-in design that glows its letters. It asks for no skin, so it goes with any.<sup><a href="#s3">3</a></sup></p>
 
 <h3>GAUGES</h3>
 <p><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>G</kbd> on a pane opens <code>GAUGES — THIS PANE</code>; the slider icon beside <code>🎨</code> at the bottom right of the window opens <code>GAUGES — OUTER</code> for the whole window. A pane follows the window on every gauge until you move that gauge on the pane; <code>◉ follow outer</code> hands it back.<sup><a href="#s3">3</a></sup></p>
-<p>Ten sliders, then <code>reset</code>, then two folded rows: <code>▸ TEXT CRAWL</code> (see <a href="/text-crawl">Text crawl</a>) and <code>▸ CRT</code>.</p>
+<p>The sliders sit in five groups, each folded to its heading until you click it, then <code>reset</code>, then three quieter rows: <code>▸ TEXT CRAWL</code> (see <a href="/text-crawl">Text crawl</a>), <code>▸ CRT GLASS</code> and <code>▸ CURSOR TRAIL</code>.</p>
 <table>
-  <thead><tr><th>Gauge</th><th>Range</th><th>Fresh window</th><th>After <code>reset</code></th></tr></thead>
+  <thead><tr><th>Gauge</th><th>Range</th><th>New window</th><th>After <code>reset</code></th></tr></thead>
   <tbody>
-    <tr><td><code>text size</code></td><td>60–200%</td><td>74%</td><td>100%</td></tr>
-    <tr><td><code>bench size</code></td><td>60–200%, or follow text size</td><td>follows text size</td><td>follows text size</td></tr>
-    <tr><td><code>brightness</code></td><td>−50 to +50</td><td>−24</td><td>+0</td></tr>
-    <tr><td><code>contrast</code></td><td>−50 to +50</td><td>+25</td><td>+0</td></tr>
-    <tr><td><code>colour</code></td><td>−50 to +50</td><td>+50</td><td>+0</td></tr>
-    <tr><td><code>text</code>, <code>background</code>, <code>gamma</code></td><td>−50 to +50</td><td>+0</td><td>+0</td></tr>
-    <tr><td><code>menu bar</code></td><td>70–160%</td><td>85%</td><td>100%</td></tr>
-    <tr><td><code>phosphor</code></td><td>0–400%</td><td>100%</td><td>100%</td></tr>
-    <tr><td><code>warp</code>, under <code>▸ CRT</code></td><td>+0 to +150</td><td>+150</td><td>unchanged</td></tr>
-    <tr><td><code>glare</code>, under <code>▸ CRT</code></td><td>0–100%, or follow the design</td><td>follows the design</td><td>unchanged</td></tr>
+    <tr><td><code>text size</code></td><td>60–200%</td><td>107%</td><td>100%</td></tr>
+    <tr><td><code>bench size</code></td><td>60–200%, or follow text size</td><td>76%</td><td>follows text size</td></tr>
+    <tr><td><code>menu bar</code></td><td>70–160%</td><td>100%</td><td>100%</td></tr>
+    <tr><td><code>brightness</code></td><td>−50 to +50</td><td>−20</td><td>+0</td></tr>
+    <tr><td><code>contrast</code></td><td>−50 to +50</td><td>+2</td><td>+0</td></tr>
+    <tr><td><code>colour</code></td><td>−50 to +50</td><td>+25</td><td>+0</td></tr>
+    <tr><td><code>background</code></td><td>−50 to +50</td><td>+30</td><td>+0</td></tr>
+    <tr><td><code>gamma</code></td><td>−50 to +50</td><td>−24</td><td>+0</td></tr>
+    <tr><td><code>text</code></td><td>−50 to +50</td><td>+34</td><td>+0</td></tr>
+    <tr><td><code>phosphor</code></td><td>0–400%</td><td>198%</td><td>100%</td></tr>
+    <tr><td><code>warp</code>, under <code>▸ CRT GLASS</code></td><td>+0 to +150</td><td>+150</td><td>unchanged</td></tr>
+    <tr><td><code>glare</code>, under <code>▸ CRT GLASS</code></td><td>0–100%, or follow the design</td><td>follows the design</td><td>unchanged</td></tr>
   </tbody>
 </table>
-<p>The colour gauges read as a signed offset from neutral, <code>+19</code> or <code>-34</code>. Text and background are graded separately, and brightness can only dim text, never push it past white. <code>phosphor</code> scales the glow of every lit border at once, from none to four times the house glow; at 0 a border is still drawn, without its halo. <code>reset</code> puts the ten sliders back and leaves the crawl and the whole CRT section alone.</p>
-<p><code>glare</code> opens where the design's own <code>screen_glare</code> has it and follows the design until you move it; it shows only where <code>warp</code> is above 0. <code>roll</code>, <code>roll spd</code> and <code>roll size</code> override the pane's rolling band, and <code>↺ roll → per-theme</code> gives it back to the design. A fresh window keeps a roll of its own ready for when the tube is switched on.</p>
+<p>The colour gauges read as a signed offset from neutral, <code>+19</code> or <code>-34</code>. Text and background are graded separately, and brightness can only dim text, never push it past white. <code>phosphor</code> scales the glow of every lit border at once, from none to four times the house glow; at 0 a border is still drawn, without its halo. <code>reset</code> puts every slider in the five groups back, and leaves the crawl, the cursor trail and the whole CRT section alone.</p>
+<p><code>glare</code> opens where the design's own <code>screen_glare</code> has it and follows the design until you move it; it shows only where <code>warp</code> is above 0. <code>roll</code>, <code>roll spd</code> and <code>roll size</code> override the pane's rolling band, and <code>↺ roll → per-theme</code> gives it back to the design. A new window has a roll of its own.</p>
 <p><kbd>Ctrl</kbd> and the mouse wheel size whatever is under the pointer: the terminal's text, the workbench, or, over a header or the chrome, the menu bar. One notch is 5%.</p>
 <p>An agent can set the same gauges through the <a href="/mcp">MCP server</a>'s <code>set_pane_config</code>, each as a percentage of its range, with writes on.</p>
 
 <div>
-<h3>GAUGES since 0.5.0</h3>
-<p>The sliders sit in four groups, each folded to its heading until you click it: <code>TYPE</code>, <code>PICTURE</code>, <code>ACTIVE TERMINALS</code> and <code>INACTIVE TERMINALS</code>. The CRT row is called <code>CRT GLASS</code>.<sup><a href="#s4">4</a></sup></p>
+<h3>The five groups</h3>
+<p>In Settings, under Gauges, each group is a page with a picture of what it changes.<sup><a href="#s4">4</a></sup></p>
 <table>
   <thead><tr><th>Group</th><th>Gauges</th></tr></thead>
   <tbody>
     <tr><td><code>TYPE</code></td><td><code>text size</code>, <code>bench size</code>, <code>menu bar</code></td></tr>
     <tr><td><code>PICTURE</code></td><td><code>brightness</code>, <code>contrast</code>, <code>colour</code>, <code>background</code>, <code>field colour</code>, <code>gamma</code>, <code>phosphor</code></td></tr>
-    <tr><td><code>ACTIVE TERMINALS</code></td><td><code>text</code>, <code>letter glow</code>, <code>opacity</code>, <code>cursor linger</code>, <code>off-cursor linger</code></td></tr>
+    <tr><td><code>FLOATING DOCUMENT</code></td><td>the full reader or the glow pane; <code>brightness</code>, <code>contrast</code>, <code>see-through</code>, <code>glow</code></td></tr>
+    <tr><td><code>ACTIVE TERMINALS</code></td><td><code>brightness</code>, <code>opacity</code>, <code>text</code>, <code>letter glow</code>, <code>cursor linger</code>, <code>off-cursor linger</code></td></tr>
     <tr><td><code>INACTIVE TERMINALS</code></td><td><code>brightness</code>, <code>opacity</code>, <code>blur</code>, <code>text level</code> (<code>of active text intensity</code>), <code>letter glow</code>, <code>cursor linger</code>, <code>off-cursor linger</code></td></tr>
   </tbody>
 </table>

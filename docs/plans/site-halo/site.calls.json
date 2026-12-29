@@ -1,0 +1,118 @@
+{
+  "format": 1,
+  "kind": "briefing-calls",
+  "calls": [
+    {
+      "id": "call-one-shell-for-all-three-surfaces",
+      "at": "2026-12-29T20:51Z",
+      "title": "One shell for all three surfaces",
+      "context": null,
+      "chose": "The overview and the Omarchy page wear the docs' header, contents rail, search and themes",
+      "because": "Three separate designs were why each page drifted from the others",
+      "passed_over": [
+        "A fourth stylesheet laid over all three"
+      ],
+      "undo": "Revert one commit",
+      "door": "two-way",
+      "evidence": [],
+      "conflicts": [],
+      "under": null,
+      "judgement": {
+        "slot": "{System 1 JUDGEMENT Surface Placeholder}",
+        "filled_by": "agent",
+        "uncertainty": "low",
+        "taste": "medium",
+        "posture": "standard",
+        "posture_declared": true,
+        "outcome": "carry-on",
+        "reasons": []
+      },
+      "status": "open",
+      "verdict": null
+    },
+    {
+      "id": "call-halo-s-glass-terminal-delight-s-own-typefaces",
+      "at": "2026-12-29T20:51Z",
+      "title": "Halo's glass, Terminal Delight's own typefaces",
+      "context": null,
+      "chose": "Halo's materials and behaviour with this product's fonts and wordmark",
+      "because": "Halo's typefaces belong to Head Waters",
+      "passed_over": [
+        "Halo's typefaces too"
+      ],
+      "undo": "Change two font variables in docs.css",
+      "door": "two-way",
+      "evidence": [],
+      "conflicts": [],
+      "under": null,
+      "judgement": {
+        "slot": "{System 1 JUDGEMENT Surface Placeholder}",
+        "filled_by": "agent",
+        "uncertainty": "low",
+        "taste": "medium",
+        "posture": "standard",
+        "posture_declared": true,
+        "outcome": "carry-on",
+        "reasons": []
+      },
+      "status": "open",
+      "verdict": null
+    },
+    {
+      "id": "call-the-omarchy-page-s-floating-theme-dock-goes",
+      "at": "2026-12-29T20:51Z",
+      "title": "The Omarchy page's floating theme dock goes",
+      "context": null,
+      "chose": "The header's theme button does that job, as on every other page",
+      "because": "Two theme pickers, and the dock covered the text on a phone",
+      "passed_over": [
+        "Keep both"
+      ],
+      "undo": "Revert one commit",
+      "door": "two-way",
+      "evidence": [],
+      "conflicts": [],
+      "under": null,
+      "judgement": {
+        "slot": "{System 1 JUDGEMENT Surface Placeholder}",
+        "filled_by": "agent",
+        "uncertainty": "low",
+        "taste": "medium",
+        "posture": "standard",
+        "posture_declared": true,
+        "outcome": "carry-on",
+        "reasons": []
+      },
+      "status": "open",
+      "verdict": null
+    },
+    {
+      "id": "call-a-photograph-of-the-app-leads",
+      "at": "2026-12-29T20:51Z",
+      "title": "A photograph of the app leads",
+      "context": null,
+      "chose": "The staged pull-request photograph leads all three surfaces and the README",
+      "because": "It shows how the app looks now, which you asked for",
+      "passed_over": [
+        "The drawn window first"
+      ],
+      "undo": "Swap two blocks",
+      "door": "two-way",
+      "evidence": [],
+      "conflicts": [],
+      "under": null,
+      "judgement": {
+        "slot": "{System 1 JUDGEMENT Surface Placeholder}",
+        "filled_by": "agent",
+        "uncertainty": "low",
+        "taste": "medium",
+        "posture": "standard",
+        "posture_declared": true,
+        "outcome": "carry-on",
+        "reasons": []
+      },
+      "status": "open",
+      "verdict": null
+    }
+  ]
+}

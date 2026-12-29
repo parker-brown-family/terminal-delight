@@ -2,8 +2,8 @@
 {
   "title": "Environment flags",
   "description": "Every TD_ variable Terminal Delight reads: the ones you set to change how a window starts, the ones it sets inside each pane, the debugging and capture switches, and the two documented elsewhere that nothing reads.",
-  "updated": "2026-11-01",
-  "trueOf": "main at dad844fa (0.4.0); 0.5.0 parts from dev/0.5.0 at d9aa472d",
+  "updated": "2026-12-28",
+  "trueOf": "main at dad844fa (0.4.0); 0.5.0 parts from dev/0.5.0 at d9aa472d; corrected against dev/0.5.7 at 8fca5357",
   "summary": "Every TD_ variable it reads"
 }
 </script>
@@ -43,6 +43,12 @@
     <tr><td><code>TD_MCP_WRITE</code></td><td>Turns writes on for that window. Read only when <code>TD_MCP</code> is set.</td><td>off; set means on</td></tr>
     <tr><td><code>TD_MCP_SCRIPTED</code></td><td>Marks the window as one a script launched for itself. Without it, the window's control socket refuses the MCP switches (<code>ctl mcp on|off</code>, <code>mcp writes on|off</code>, <code>mcp expose agents|all</code>) and the verbs that act as a person (<code>adopt</code>, <code>tabs</code>, <code>bench</code>, and <code>doc here</code>, <code>beside</code>, <code>close</code>, <code>scroll</code>, <code>notes</code>, <code>note</code>), answering <code>err … nothing changed</code>. See <a href="/ctl">ctl</a>.<sup><a href="#s5">5</a></sup></td><td>off; only <code>1</code> counts</td></tr>
     <tr><td><code>TD_AGENT_REST</code></td><td><code>0</code> turns <a href="/rest">resting agents</a> off entirely, groups included.<sup><a href="#s5">5</a></sup></td><td>on</td></tr>
+    <tr><td><code>TD_REDUCED_MOTION</code></td><td><code>1</code> draws the cursor without its trail, and <code>0</code> keeps the trail. Unset, the desktop's own <code>enable-animations</code> setting decides.</td><td>the desktop's setting</td></tr>
+    <tr><td><code>TD_READING_RECORDING</code></td><td><code>0</code> stops <a href="/documents">documents</a> from recording which parts of a page you have read.</td><td>on</td></tr>
+    <tr><td><code>TD_MACHINE_NAME</code></td><td>What this machine calls itself to another one, for two machines that share a hostname.</td><td>the hostname</td></tr>
+    <tr><td><code>TD_SSH</code></td><td>The program that reaches another machine.</td><td><code>ssh</code></td></tr>
+    <tr><td><code>TD_GH</code></td><td>The GitHub command-line program the side panel reads pull requests with.</td><td><code>gh</code></td></tr>
+    <tr><td><code>TD_UPDATE_API</code></td><td>Where the updater asks for releases.</td><td><code>https://api.github.com</code></td></tr>
   </tbody>
 </table>
 
@@ -58,7 +64,8 @@
   </tbody>
 </table>
 <p>The first three come from the session host, so a window started with <code>TD_NO_SESSIOND</code> doesn't set them. <code>TERM</code> and <code>COLORTERM</code> are set either way.<sup><a href="#s2">2</a></sup></p>
-<p>When the <a href="/launching">launcher</a> starts an agent, it puts <code>TD_BRIEFED=1</code> in front of the line it types. The <code>terminal-delight briefing</code> hook sees it and stays quiet, because that agent was already briefed.<sup><a href="#s2">2</a></sup></p>
+<p>When the <a href="/launching">launcher</a> starts an agent, it puts <code>TD_BRIEFED=1</code> in front of the line it types. The <code>terminal-delight briefing</code> hook sees it and stays quiet, because that agent was already briefed. The script that wakes a sleeping agent sets <code>TD_WOKE</code> the same way, so the hook tells the agent that its pane number and process are new.<sup><a href="#s2">2</a></sup></p>
+<p>A window opened with <code>terminal-delight remote</code> carries <code>TD_FAR_NAME</code>, <code>TD_FAR_DEST</code> and <code>TD_FAR_SESSION</code>: the other machine's name, its address for <code>ssh</code>, and the session there. <code>TD_FAR_PRESSED</code> says a button started it, so a failure is shown on the desktop as well. An agent started with <a href="/cli">skills</a> on gets <code>TD_SKILLS_CONFIG</code>, <code>TD_SKILLS_SESSION</code> and <code>TD_SKILLS_PANE_ID</code>, which name the list of skills and the pane it runs in.</p>
 <p>A command started with <a href="/restricted"><code>terminal-delight restricted run</code></a> gets a different environment: <code>TD_RESTRICTED=offline-v1</code>, <code>TD_GATEWAY_FD</code> naming its one channel back to Terminal Delight, <code>TERM=dumb</code>, <code>LANG=C.UTF-8</code> and <code>TMPDIR=/tmp</code>.<sup><a href="#s5">5</a></sup></p>
 
 <h3>Debugging</h3>
@@ -74,11 +81,13 @@
   <li><code>TD_BAY_DEMO</code> (how far the bay door is open, 0 to 1), <code>TD_IGNITION_FREEZE</code> (holds the power-on flash at a point between 0 and 1).</li>
   <li><code>TD_SKIN_ATLAS_HOME</code> and <code>TD_SKIN_SCENE</code> drive the skin preview runner: the first gives it a private folder and switches off the usage collectors, the second opens one panel by name (<code>find</code>, <code>lookup</code>, <code>plugins</code>, <code>notifications</code>, <code>bug</code>, <code>language</code>, <code>help</code> and others).</li>
   <li><code>TD_THRESHING_FLOOR_DEMO</code> opens the <a href="/threshing-floor">Threshing Floor</a>; a number selects that seat, and <code>map</code> opens the System Map. <code>TD_CONFIG_DEMO</code> opens the CONFIG menu. <code>TD_TRAY_DEMO</code> also takes <code>pane</code>, <code>panes</code> or <code>design:X,Y</code>. <code>TD_SKIN_SPINE_FIXTURE</code> fills the tab badges with fictional states inside the preview runner.</li>
+  <li><code>TD_INBOX_DEMO</code> fills the inbox. <code>TD_FLYOUT_DEMO</code> opens the side panel on what it names, such as <code>file:&lt;path&gt;</code>, <code>changes:&lt;repo&gt;</code> or <code>pull:&lt;owner&gt;/&lt;repo&gt;#&lt;n&gt;</code>. <code>TD_RELATE_DEMO</code> opens the dialog that draws a line between two agents. <code>TD_SKILLS_DEMO</code> opens the agents menu at its skills. With the <code>settings</code> scene, <code>TD_SETTINGS_PAGE</code>, <code>TD_SETTINGS_HOST</code> (<code>palette</code>, <code>gauges</code> or <code>keys</code>) and <code>TD_SETTINGS_QUERY</code> choose the page, the panel shown in it and the words in its search box.</li>
 </ul>
 <p><code>TD_USAGE_LIVE</code> opens the usage face on your real records. It is for checking the read path, and its picture is never for sharing.</p>
 
 <h3>Test rigs</h3>
-<p>Two change how a running window behaves, for a person testing a repair path: <code>TD_GUARD_FORCE_MISMATCH=1</code> makes every check against the session host report a disagreement, and <code>TD_SAVE_FORCE_SKIP=1</code> stops the window from ever saving. The rest are read only inside the test suite and its measuring rigs: <code>TD_LAB_IN</code>, <code>TD_LAB_OUT</code>, <code>TD_LAB_CHUNKS</code>, <code>TD_LAB_MUTATE</code>, <code>TD_LAB_TIMEOUT_MS</code>, <code>TD_ECHO_MODE</code>, <code>TD_ECHO_FLOOD</code>, <code>TD_ECHO_FLOOD_KIND</code>, <code>TD_ECHO_SAMPLES</code>, <code>TD_ECHO_WATCH_FLOOD</code>, <code>TD_BIN</code>, <code>TD_PROBE_FLOOD</code>, <code>TD_PROBE_SAMPLES</code>, <code>TD_PROBE_REALISTIC</code>, <code>TD_BOUNDARY_STREAM</code>, <code>TD_SNAPSHOT</code>, <code>TD_SNAPSHOT_UNMASKED</code> and <code>TD_DIAG_PANIC_CHILD</code>.<sup><a href="#s3">3</a></sup> On 0.5.0 the suite adds <code>TD_POLICY_ENV_TEST_CHILD</code> and <code>TD_XDG_ANYTHING</code>.</p>
+<p>Two change how a running window behaves, for a person testing a repair path: <code>TD_GUARD_FORCE_MISMATCH=1</code> makes every check against the session host report a disagreement, and <code>TD_SAVE_FORCE_SKIP=1</code> stops the window from ever saving. The rest are read only inside the test suite and its measuring rigs: <code>TD_LAB_IN</code>, <code>TD_LAB_OUT</code>, <code>TD_LAB_CHUNKS</code>, <code>TD_LAB_MUTATE</code>, <code>TD_LAB_TIMEOUT_MS</code>, <code>TD_ECHO_MODE</code>, <code>TD_ECHO_FLOOD</code>, <code>TD_ECHO_FLOOD_KIND</code>, <code>TD_ECHO_SAMPLES</code>, <code>TD_ECHO_WATCH_FLOOD</code>, <code>TD_BIN</code>, <code>TD_PROBE_FLOOD</code>, <code>TD_PROBE_SAMPLES</code>, <code>TD_PROBE_REALISTIC</code>, <code>TD_BOUNDARY_STREAM</code>, <code>TD_SNAPSHOT</code>, <code>TD_SNAPSHOT_UNMASKED</code> and <code>TD_DIAG_PANIC_CHILD</code>.<sup><a href="#s3">3</a></sup> On 0.5.0 the suite adds <code>TD_POLICY_ENV_TEST_CHILD</code>, <code>TD_XDG_ANYTHING</code>, <code>TD_WAKE_FIXTURE</code>, <code>TD_SKILLS_REAL_CLAUDE</code>, <code>TD_FUZZ_SECS</code> and <code>TD_FUZZ_SEED</code> (how long the random-input tests run, and from which seed), and <code>TD_PDF_LOOK_SAMPLE</code>, <code>TD_PDF_LOOK_PAGE</code> and <code>TD_PDF_LOOK_OUT</code> (which PDF page a picture test draws, and where it puts the picture). <code>TD_MCP_AUDIT</code> prints how long each part of an MCP call took, and <code>TD_FAR_DOOR_LOCAL=1</code> lets a rig play both machines on one.</p>
+<p>A build reads or records <code>TD_BUILD_SHA</code>, <code>TD_BUILD_DATE</code>, <code>TD_BUILD_DIRTY</code>, <code>TD_BUILD_WIRE</code>, <code>TD_BUILD_WIRE_PROTO</code>, <code>TD_BUILD_OPT_LEVEL</code> and <code>TD_BUILD_PROFILE</code>. They are fixed when the program is compiled, and <code>terminal-delight --build-info</code> prints them.</p>
 
 <h3>Read by scripts, not the binary</h3>
 <table>
@@ -98,7 +107,7 @@
 <p><code>HOME</code>, <code>PATH</code>, <code>XDG_CONFIG_HOME</code>, <code>XDG_STATE_HOME</code>, <code>XDG_CACHE_HOME</code>, <code>XDG_DATA_HOME</code>, <code>XDG_DATA_DIRS</code> and <code>XDG_RUNTIME_DIR</code> place its files (see <a href="/config-files">Config files</a>). <code>WAYLAND_DISPLAY</code>, <code>HYPRLAND_INSTANCE_SIGNATURE</code> and <code>OMARCHY_PATH</code> tell it about the desktop. <code>XDG_CURRENT_DESKTOP</code> and <code>XDG_SESSION_TYPE</code> go into a bug report's System section. <code>CLAUDE_CONFIG_DIR</code> and <code>CODEX_HOME</code> say where Claude Code and Codex keep their settings. <code>TERMINFO</code> and <code>TERMINFO_DIRS</code> decide whether the <code>alacritty</code> terminfo entry counts as installed.</p>
 
 <h3>What would prove this wrong</h3>
-<p>A <code>TD_</code> name read in <code>app/src</code> that is missing from this page, or a name listed here that no code reads. Both are one search away on either branch:</p>
+<p>A <code>TD_</code> name read in <code>app/src</code> that is missing from this page, or a name listed here that no code reads. The site's own build does this search and refuses a page that lacks a name:</p>
 <pre class="cmd"><code>grep -rhoE '"TD_[A-Z0-9_]+"' app/src | sort -u</code></pre>
 </section>
 

@@ -1,0 +1,76 @@
+<script type="application/json" data-page>
+{
+  "title": "Composer and inbox",
+  "description": "Ctrl+Shift+E opens the composer: write what you want done, press Enter, and an agent starts on it in a new tab. The INBOX, the left bar's second face, sorts every agent by whether it needs you.",
+  "updated": "2026-12-29",
+  "trueOf": "dev/0.5.7 at 6053edfd",
+  "summary": "Start an agent from a sentence, and see which ones need you"
+}
+</script>
+
+<section data-register="brief">
+<p class="lede">Press <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>E</kbd>, write what you want done, and press <kbd>Enter</kbd>. An agent starts on it in a new tab. <kbd>Ctrl</kbd>+<kbd>Enter</kbd> starts it in the background and leaves you where you are.</p>
+<p>Under the sentence are chips for the project, the program, the model, the effort and how far the agent may go without asking. <kbd>Tab</kbd> walks them. A pasted picture goes along with the sentence.</p>
+<p>The left bar has two faces, <b>PROJECTS</b> and <b>INBOX</b>, and <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>I</kbd> switches between them. INBOX puts the agents that need you at the top, under <b>LOOK AT ME</b>. Snooze one until later, or mark it done, and it moves down until something new happens.</p>
+<p class="invite">Technical has the keys, the shelves and what brings a row back.</p>
+</section>
+
+<section data-register="technical" data-headline="The composer and the INBOX">
+<h3>The composer</h3>
+<table class="keys">
+  <thead><tr><th>Key</th><th>Does</th></tr></thead>
+  <tbody>
+    <tr><td><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>E</kbd></td><td>Open the composer, or close it.</td></tr>
+    <tr><td><kbd>Enter</kbd></td><td>Start the agent and go to it.</td></tr>
+    <tr><td><kbd>Ctrl</kbd>+<kbd>Enter</kbd></td><td>Start it in the background.</td></tr>
+    <tr><td><kbd>Shift</kbd>+<kbd>Enter</kbd></td><td>New line.</td></tr>
+    <tr><td><kbd>Tab</kbd></td><td>Next chip. On a chip, the arrows choose and typing narrows the list.</td></tr>
+    <tr><td><kbd>Backspace</kbd> on PROJECT</td><td>No project. The agent gets a new folder of its own under <code>~/.scratch</code>.</td></tr>
+    <tr><td><kbd>Ctrl</kbd>+<kbd>O</kbd></td><td>Add a project: a folder, or a repository cloned or started there.</td></tr>
+    <tr><td><kbd>Esc</kbd></td><td>Back to the sentence from a chip, then close.</td></tr>
+  </tbody>
+</table>
+<p>A long paste stands in the sentence as one token, such as <code>[pasted text #1 · 80 lines]</code>, and is sent whole. <kbd>Backspace</kbd> right after the token takes the paste out.<sup><a href="#s1">1</a></sup></p>
+<p>The composer and the <a href="/launching">LAUNCH AGENT</a> panel start an agent with the same command. The panel asks for the project first; the composer asks for the job first.</p>
+
+<h3>Another machine</h3>
+<p>A <b>MACHINE</b> chip appears once <code>~/.config/terminal-delight/machines.toml</code> lists one:</p>
+<pre><code>[[machine]]
+name = "workshop"
+ssh = "me@workshop"</code></pre>
+<p>The agent then runs there over ssh. This window can't read that machine's state, so the agent's row says unknown.<sup><a href="#s1">1</a></sup></p>
+
+<h3>The shelves</h3>
+<table>
+  <thead><tr><th>Shelf</th><th>Who is on it</th></tr></thead>
+  <tbody>
+    <tr><td><code>LOOK AT ME</code></td><td>Agents with something for you, in the <a href="/attention">attention rail</a>'s order, and any whose snooze has run out. It never folds.</td></tr>
+    <tr><td><code>WORKING</code></td><td>Agents in the middle of a turn.</td></tr>
+    <tr><td><code>SNOOZED</code></td><td>Agents you put off: an hour, three hours, this evening, tomorrow morning or next Monday.</td></tr>
+    <tr><td><code>SLEEP &amp; QUIET</code></td><td>Agents with nothing to say, <a href="/rest">resting or asleep</a>.</td></tr>
+    <tr><td><code>DONE</code></td><td>Agents you marked done.</td></tr>
+  </tbody>
+</table>
+<p>Every agent is on one shelf. A pane whose screen can't be read is on <code>LOOK AT ME</code>, marked unknown. A new question, a new finish or a new turn undoes a snooze or a done.<sup><a href="#s2">2</a></sup></p>
+
+<h3>Moving in the INBOX</h3>
+<table class="keys">
+  <thead><tr><th>Key</th><th>Does</th></tr></thead>
+  <tbody>
+    <tr><td><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>I</kbd></td><td>Switch the left bar between PROJECTS and INBOX. It opens the bar if it was shut.</td></tr>
+    <tr><td><kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>↑</kbd> <kbd>↓</kbd></td><td>Move the highlight.</td></tr>
+    <tr><td><kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>→</kbd></td><td>Go to the highlighted agent.</td></tr>
+    <tr><td><kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>1</kbd>…<kbd>9</kbd></td><td>Go straight to that row.</td></tr>
+  </tbody>
+</table>
+<p>Drop one agent's row on another's and Terminal Delight asks how the two should work together. The answer is a line on the <a href="/threshing-floor">Threshing Floor</a>.</p>
+<p>Which face is showing, the snoozes and the dones are kept in <code>~/.config/terminal-delight/inbox/&lt;session&gt;.json</code>.<sup><a href="#s2">2</a></sup></p>
+
+<h3>What would prove this wrong</h3>
+<p>Mark a finished agent done, then give it another job. If its row is still under <code>DONE</code> while it works, this page is wrong.</p>
+</section>
+
+<ol data-sources>
+  <li id="s1">The composer, its machines and the scratch folder: <a href="https://github.com/parker-brown-family/terminal-delight/blob/main/app/src/entry.rs">entry.rs</a>; its keys: <a href="https://github.com/parker-brown-family/terminal-delight/blob/main/app/src/entry_view.rs">entry_view.rs</a>.</li>
+  <li id="s2">The shelves, their rules and the saved file: <a href="https://github.com/parker-brown-family/terminal-delight/blob/main/app/src/inbox.rs">inbox.rs</a>; the drawing and the drag: <a href="https://github.com/parker-brown-family/terminal-delight/blob/main/app/src/inbox_view.rs">inbox_view.rs</a>.</li>
+</ol>

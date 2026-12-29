@@ -78,6 +78,29 @@
     });
   }
 
+  /* An SVG image fetches nothing, so a picture on the page travels inside it.
+     Drawn once at the size it is shown (doubled for a sharp bend) rather than
+     carried whole: a photograph is a quarter of a megabyte and is shown at a
+     third of its width. */
+  var shots = {};
+  function pictures(live, clone) {
+    var a = live.querySelectorAll('img'), b = clone.querySelectorAll('img');
+    return Promise.all(Array.prototype.map.call(a, function (img, i) {
+      if (!b[i] || /^data:/.test(img.src)) return null;
+      b[i].removeAttribute('loading'); b[i].removeAttribute('srcset');
+      var w = Math.round(img.clientWidth * 2), key = img.src + ' ' + w;
+      if (shots[key]) { b[i].setAttribute('src', shots[key]); return null; }
+      return img.decode().then(function () {
+        w = Math.min(w || img.naturalWidth, img.naturalWidth);
+        var c = document.createElement('canvas');
+        c.width = w; c.height = Math.round(img.naturalHeight * w / img.naturalWidth);
+        c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+        shots[key] = c.toDataURL('image/webp', 0.9);
+        b[i].setAttribute('src', shots[key]);
+      }).catch(function () { /* a picture that did not load is not in the page either */ });
+    }));
+  }
+
   /* One element, at its own laid-out size, as an image. Its outer margin is
      dropped, so the image starts at its border box. */
   function element(el) {
@@ -100,7 +123,7 @@
     });
   }
 
-  window.TD_SNAP = { css: css, element: element };
+  window.TD_SNAP = { css: css, element: element, pictures: pictures };
 })();
 
 (function () {
@@ -175,6 +198,9 @@
     cv.setAttribute('aria-hidden', 'true');
     cv.hidden = true;
     document.body.appendChild(cv);
+    /* A laptop waking or a driver restarting can take the context away, and the
+       canvas over the page goes blank with it: show the page itself again. */
+    cv.addEventListener('webglcontextlost', function () { fallBack('the graphics card was reset'); });
     gl = cv.getContext('webgl2', { antialias: false, alpha: false, preserveDrawingBuffer: false });
     if (!gl) return false;
     function sh(type, src) {
@@ -328,6 +354,9 @@
         for (; h && h !== clone.parentNode; h = h.parentNode) if (h.classList) h.classList.add('snap-hover');
       }
       clone.style.width = W + 'px';
+      return window.TD_SNAP.pictures(tube, clone).then(function () { return { css: css, clone: clone }; });
+    }).then(function (ready) {
+      var css = ready.css, clone = ready.clone;
       var html = new XMLSerializer().serializeToString(clone).replace(/<!--[\s\S]*?-->/g, '');
       /* The SVG is as wide as the window so the page's media queries answer
          the same way they do on the live page; the tube sits at its left. */

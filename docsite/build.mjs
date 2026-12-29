@@ -308,7 +308,7 @@ async function appKeys() {
 }
 function keySheet(cols) {
   const sec = (s) => `<h4>${esc(s.title)}</h4><dl>${s.rows.map((r) => `<dt>${esc(r[0])}</dt><dd>${esc(r[1])}</dd>`).join('')}</dl>`;
-  return '<div class="td-pop td-sheet" id="td-sheet" role="dialog" aria-label="Every key in Terminal Delight">'
+  return '<div class="td-pop td-sheet" id="td-sheet" role="dialog" aria-modal="true" aria-label="Every key in Terminal Delight">'
     + '<div class="sh"><h3>▸ TERMINAL DELIGHT · KEYS</h3><span class="k">F1 in the app · k here · Esc to close</span></div>'
     + `<div class="cols">${cols.map((c) => `<div>${c.map(sec).join('')}</div>`).join('')}</div>`
     + '<button class="td-demo-btn" type="button" data-demo>🖥️ Open an example window</button>'
@@ -495,8 +495,9 @@ const WALLS = (await readdir(join(ROOT, 'assets', 'omarchy', 'bg'))).filter((f) 
 /* single recordings a page plays (docs.js "clips"), and example briefs a reader
    can open and annotate in the browser; both are copied whole */
 const CLIPS = (await readdir(join(ROOT, 'assets', 'clips')).catch(() => [])).filter((f) => /\.(mp4|jpg)$/.test(f));
+const SHOTS = (await readdir(join(ROOT, 'assets', 'shots')).catch(() => [])).filter((f) => /\.(webp|png)$/.test(f));
 const BRIEFS = (await readdir(join(ROOT, 'assets', 'briefs')).catch(() => [])).filter((f) => f.endsWith('.html'));
-const assets = new Set([...SHIPPED.map((f) => '/assets/' + f), ...CLIPS.map((f) => '/assets/clips/' + f), ...BRIEFS.map((f) => '/assets/briefs/' + f),
+const assets = new Set([...SHIPPED.map((f) => '/assets/' + f), ...CLIPS.map((f) => '/assets/clips/' + f), ...BRIEFS.map((f) => '/assets/briefs/' + f), ...SHOTS.map((f) => '/assets/shots/' + f),
   '/assets/td-window.css', '/assets/td-window.html', '/assets/fonts/fonts.css', '/favicon.ico', '/favicon.svg', '/search.json', '/sitemap.xml']);
 const liveUrls = new Set(live.map((p) => url(p.slug)));
 for (const [slug, html] of Object.entries(pagesOut)) {
@@ -526,6 +527,52 @@ for (const [, name] of (await readFile(join(ROOT, 'assets', 'kiosk-theme.js'), '
   if (!REEL.includes(name + '.mp4') || !REEL.includes(name + '.jpg')) fail('assets/reel', `no reel take and poster for the ${name} theme`);
 }
 
+/* A reference page that promises every one of something is held to the code: a
+   command, a variable, a tool or a ctl word the app has and the page does not
+   name refuses the build. It asks only that the name is there, so what the page
+   says about it is still a person's to keep true. */
+{
+  const APP = join(ROOT, 'app', 'src');
+  const read = (f) => readFile(join(APP, f), 'utf8');
+  const page = async (slug) => (await readFile(join(PAGES, slug + '.html'), 'utf8'))
+    .replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&');
+  const named = async (slug, what, names, least, before = '(?<![\\w-])') => {
+    const where = `pages/${slug}.html`;
+    if (names.length < least) { fail(where, `read only ${names.length} ${what} from the code, so its shape changed; update the check`); return; }
+    const has = await page(slug);
+    const word = (n) => new RegExp(`${before}${n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\w-]|\\.\\w)`);
+    for (const n of new Set(names)) if (!word(n).test(has)) fail(where, `does not name the ${what.replace(/s$/, '')} ${n}`);
+  };
+  const all = (text, re) => [...text.matchAll(re)].map((m) => m[1]);
+  const main = await read('main.rs');
+
+  const roster = main.match(/const VERBS: &\[VerbSpec\] = &\[([\s\S]*?)\n\];/);
+  await named('cli', 'commands', roster ? all(roster[1], /\bword: "([^"]+)"/g) : [], 20, '<code>(?:terminal-delight )?');
+
+  const vars = [];
+  for (const f of await readdir(APP, { recursive: true })) if (f.endsWith('.rs')) vars.push(...all(await read(f), /"(TD_[A-Z0-9_]+)"/g));
+  await named('environment', 'variables', vars, 100);
+
+  const tools = (await read('mcp.rs')).match(/\nfn tool_defs\(\) -> Value \{([\s\S]*?)\nfn tools_call</);
+  await named('mcp', 'tools', tools ? all(tools[1], /"name":\s*"([a-z_]+)"/g) : [], 25);
+
+  /* "doc press|hover <x> <y>" is two commands; what follows a word in <> or [] is its argument */
+  const usage = (await read('ctl.rs')).match(/const USAGE: &str = "([\s\S]*?)";\n/);
+  const words = [];
+  for (const cmd of (usage ? usage[1].replace(/\\\n\s*/g, '').split(/ \| |, /) : [])) {
+    const w = cmd.replace(/\(.*\)/, '').trim().split(/ (?=[<[{\\])/)[0].split(' ');
+    if (/^[a-z-]+$/.test(w[0])) words.push(...(w[1] || '').split('|').filter((x) => /^[a-z-]+$/.test(x)).map((x) => [w[0], x]), [w[0]]);
+  }
+  const ctl = await page('ctl');
+  if (words.length < 40) fail('pages/ctl.html', `read only ${words.length} commands from ctl.rs, so its usage line changed shape; update the check`);
+  for (const [verb, sub] of words) {
+    const code = [...ctl.matchAll(/<code>([^\n]*?)<\/code>/g)].map((m) => m[1]);
+    if (!code.some((c) => c.split(' ')[0] === verb && (!sub || (c.split(' ')[1] || '').split('|').includes(sub)))) {
+      fail('pages/ctl.html', `does not name the command ${[verb, sub].filter(Boolean).join(' ')}`);
+    }
+  }
+}
+
 if (warnings.length) console.warn('warnings:\n  ' + warnings.join('\n  '));
 if (problems.length) {
   console.error('build refused:\n  ' + problems.join('\n  '));
@@ -549,7 +596,7 @@ for (const f of WALLS) await copyFile(join(ROOT, 'assets', 'omarchy', 'bg', f), 
 for (const f of await readdir(join(ROOT, 'assets', 'fonts'))) await copyFile(join(ROOT, 'assets', 'fonts', f), join(OUT, 'assets', 'fonts', f));
 await mkdir(join(OUT, 'assets', 'reel'), { recursive: true });
 for (const f of REEL) await copyFile(join(ROOT, 'assets', 'reel', f), join(OUT, 'assets', 'reel', f));
-for (const [dir, files] of [['clips', CLIPS], ['briefs', BRIEFS]]) {
+for (const [dir, files] of [['clips', CLIPS], ['briefs', BRIEFS], ['shots', SHOTS]]) {
   await mkdir(join(OUT, 'assets', dir), { recursive: true });
   for (const f of files) await copyFile(join(ROOT, 'assets', dir, f), join(OUT, 'assets', dir, f));
 }

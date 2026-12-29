@@ -2,8 +2,8 @@
 {
   "title": "ctl",
   "description": "terminal-delight ctl sends one-line commands to a running window over its control socket: name and group tabs, flip panes to their workbench, open and annotate documents, read and set the MCP server's switches, choose a skin, open a pane running a command. In 0.5.0 a live window refuses the commands that act as a person, and the MCP switch changes, unless it was launched with TD_MCP_SCRIPTED=1.",
-  "updated": "2026-11-01",
-  "trueOf": "main at dad844fa (0.4.0); 0.5.0 parts from dev/0.5.0 at d9aa472d",
+  "updated": "2026-12-28",
+  "trueOf": "main at dad844fa (0.4.0); 0.5.0 parts from dev/0.5.0 at d9aa472d; corrected against dev/0.5.7 at 8fca5357",
   "summary": "Script a running window"
 }
 </script>
@@ -33,7 +33,7 @@ terminal-delight ctl doc beside /home/you/notes/plan.md</code></pre>
 </table>
 <p><code>tab …</code> always means your own tab and refuses a scope flag. <code>adopt</code>, <code>request-tab</code> and <code>tabs</code> go to the first target only; everything else goes to every target, and a <code>paint toggle</code> sent to several windows settles them all on one state. Each reply prints as <code>&lt;pid&gt;&#9;&lt;reply&gt;</code>. A window with no socket prints <code>err no control socket (older build — reopen this terminal)</code>.</p>
 <p>Exit codes: <code>0</code> when at least one window answered with something other than <code>err</code>; <code>2</code> when nothing matched or every reply was <code>err</code>; <code>1</code> for a usage error.</p>
-<p>The client waits 800 ms for a reply. If a window takes longer, the client prints <code>err unreachable … — swept stale socket</code> and deletes that window's socket, although the window is alive. Until the window restarts, neither <code>ctl</code> nor <code>terminal-delight mcp</code> can reach it. The <code>bench</code> and <code>doc</code> commands and <code>mcp rpc</code> can take longer than that on a busy window. It's tracked in <a href="https://github.com/parker-brown-family/terminal-delight/issues/796">issue 796</a>.</p>
+<p>The client waits 800 ms for a reply. A window that takes longer keeps its socket, and the client prints <code>err busy (…) — the window did not answer, and its socket is kept</code>, so the next command can reach it. Only a socket that refuses the connection, which is what a window that is gone leaves behind, is deleted: <code>err unreachable (…) — swept stale socket</code>. The <code>bench</code> and <code>doc</code> commands and <code>mcp rpc</code> can take longer than 800 ms on a busy window.</p>
 
 <h3>Commands</h3>
 <table>
@@ -57,6 +57,8 @@ terminal-delight ctl doc beside /home/you/notes/plan.md</code></pre>
     <tr><td><code>doc beside &lt;path&gt;</code></td><td></td><td>Open it in a pane beside the focused one.</td></tr>
     <tr><td><code>doc close</code></td><td></td><td>Close a floating document. One holding unsaved notes is kept once, and the reply says so.</td></tr>
     <tr><td><code>doc scroll &lt;pixels&gt;</code></td><td></td><td>Scroll a floating document; negative scrolls up.</td></tr>
+    <tr><td><code>doc page</code></td><td>the pane's answer and one line of JSON</td><td>A floating page's controls and hover marks in the page's own pixels, where the view is, and how long the last press and hover took.</td></tr>
+    <tr><td><code>doc press|hover &lt;x&gt; &lt;y&gt;</code></td><td></td><td>Press, or rest the pointer, at a point on a floating page, in the page's own pixels. The point has to be in view.</td></tr>
     <tr><td><code>doc notes</code></td><td>the pane's answer and one line of JSON</td><td>What an open brief shows of its notes: its state, the bar's counts and the map <code>copy map</code> gives.</td></tr>
     <tr><td><code>doc note add &lt;nid&gt; &lt;text&gt;</code>, <code>doc note delete &lt;nid&gt; &lt;text&gt;</code></td><td>like <code>doc notes</code></td><td>Add or delete a note on a brief's element. Text that starts with <code>"</code> is read as a JSON string, so it can hold a newline.</td></tr>
     <tr><td><code>doc concur &lt;nid&gt;</code>, <code>doc save</code></td><td>like <code>doc notes</code></td><td>Put a stamp down or peel it off; save the notes into the file.</td></tr>

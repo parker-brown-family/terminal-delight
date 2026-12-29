@@ -1,9 +1,9 @@
 <script type="application/json" data-page>
 {
   "title": "Omarchy",
-  "description": "On Omarchy, Terminal Delight can be the terminal Super+Return opens: scripts/install-desktop.sh, then terminal-delight default-terminal on, and off puts the old one back. Every Omarchy theme is in its pickers and INHERIT follows the desktop's. Super+Alt+T lists every key, Super+Alt+P paints, and one hyprland.lua line makes Super+C and Super+V copy and paste.",
-  "updated": "2026-11-04",
-  "trueOf": "release v0.5.1",
+  "description": "On Omarchy, Terminal Delight can be the terminal Super+Return opens: scripts/install-desktop.sh, then terminal-delight default-terminal on, and off puts the old one back. Every Omarchy theme is in its pickers and INHERIT follows the desktop's. Super+Alt+T lists every key, Super+Alt+P paints, and Super+C and Super+V copy and paste with nothing to set up.",
+  "updated": "2026-12-29",
+  "trueOf": "release v0.5.1; corrected against dev/0.5.7 at 6053edfd",
   "summary": "Default terminal, themes, and the desktop keys"
 }
 </script>
@@ -11,7 +11,7 @@
 <section data-register="brief">
 <p class="lede">On Omarchy, Terminal Delight can be the terminal the desktop opens. From a checkout of the repository, run <code>scripts/install-desktop.sh</code>, then <code>terminal-delight default-terminal on</code>. <kbd>Super</kbd>+<kbd>Return</kbd> and Omarchy's TUI launchers then open in Terminal Delight, and <code>terminal-delight default-terminal off</code> puts back the terminal you had.</p>
 <p>It already wears your desktop. Every Omarchy theme on the machine is in its theme pickers, drawn in its own colours, and the INHERIT switch keeps the window in step when you change the desktop theme.</p>
-<p>Three desktop keys take one step each. <code>scripts/install-keys-hotkey.sh</code> binds <kbd>Super</kbd>+<kbd>Alt</kbd>+<kbd>T</kbd> to a searchable list of every Terminal Delight key. A line in <code>bindings.lua</code> binds <kbd>Super</kbd>+<kbd>Alt</kbd>+<kbd>P</kbd> to the paint overlay. A line in <code>hyprland.lua</code> makes <kbd>Super</kbd>+<kbd>C</kbd> and <kbd>Super</kbd>+<kbd>V</kbd> copy and paste in a pane instead of interrupting it.</p>
+<p>Two desktop keys take one step each. <code>scripts/install-keys-hotkey.sh</code> binds <kbd>Super</kbd>+<kbd>Alt</kbd>+<kbd>T</kbd> to a searchable list of every Terminal Delight key. A line in <code>bindings.lua</code> binds <kbd>Super</kbd>+<kbd>Alt</kbd>+<kbd>P</kbd> to the paint overlay. <kbd>Super</kbd>+<kbd>C</kbd> and <kbd>Super</kbd>+<kbd>V</kbd> copy and paste in a pane with nothing to set up.</p>
 <p class="invite">Technical has the commands, what each one writes, how to undo it, moving an open terminal across with <code>td-send</code>, and the two sibling repos.</p>
 </section>
 
@@ -54,8 +54,7 @@ terminal-delight default-terminal on</code></pre>
     <tr><td><code>scripts/install-keys-hotkey.sh --uninstall</code></td><td>Takes the binding out of <code>bindings.lua</code>, removes the script and the page copy, and reloads Hyprland.</td></tr>
   </tbody>
 </table>
-<p>That chord used to belong to <code>td-send</code>. If <code>bindings.lua</code> still has a block between <code>-- &gt;&gt;&gt; td-send hotkey &gt;&gt;&gt;</code> and <code>-- &lt;&lt;&lt; td-send hotkey &lt;&lt;&lt;</code>, the installer removes it and prints <code>took SUPER+ALT+T back from the retired td-send hotkey</code>.</p>
-<p>The 0.5.0 installer leaves a legacy <code>td-send</code> block where it is, installs nothing, prints <code>Legacy td-send block retained. No files installed.</code> with the steps to remove it by hand, and asks you to run it again.</p>
+<p>That chord used to belong to <code>td-send</code>. If <code>bindings.lua</code> still has a block between <code>-- &gt;&gt;&gt; td-send hotkey &gt;&gt;&gt;</code> and <code>-- &lt;&lt;&lt; td-send hotkey &lt;&lt;&lt;</code>, the installer leaves it where it is, installs nothing, prints <code>Legacy td-send block retained. No files installed.</code> with the steps to remove it by hand, and asks you to run it again.</p>
 
 <h3>The paint overlay: Super+Alt+P</h3>
 <p><code>terminal-delight ctl paint toggle</code> raises the paint overlay in every Terminal Delight window on the active workspace, and folds them all on the next run. It finds those windows through Hyprland's own socket, so it needs no plugin and no <code>hyprctl</code>. Terminal Delight doesn't bind it for you; add a line like this to <code>~/.config/hypr/bindings.lua</code>:<sup><a href="#s6">6</a></sup></p>

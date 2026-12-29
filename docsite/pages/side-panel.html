@@ -1,0 +1,77 @@
+<script type="application/json" data-page>
+{
+  "title": "Side panel",
+  "description": "Read a pull request, a repository's changes or a code file in a panel to the right of your terminals. Alt+click a pull request link and it opens there with its checks, files and conversation, beside the agent that wrote it.",
+  "updated": "2026-12-29",
+  "trueOf": "dev/0.5.7 at 6053edfd",
+  "summary": "Pull requests, changes and code beside the terminal"
+}
+</script>
+
+<section data-register="brief">
+<p class="lede">Alt+click a pull request link in a pane and the pull request opens to the right of your terminals: its checks, reviewers, description, files and conversation. The panes make room and stay usable, so you can read the change and answer the agent that wrote it.</p>
+<figure class="photo">
+  <a href="/assets/shots/desk-pull-request.webp" data-photo><img src="/assets/shots/desk-pull-request.webp" width="2464" height="1488" alt="A Terminal Delight window. On the left, a list of projects and tabs. In the middle, an agent's reply about a change it finished, with a table of links. On the right, the side panel shows pull request 42: open, three passing checks, a reviewer, two labels and its description."></a>
+  <figcaption>The TERMINIMALIST skin in the Deep Quiet theme, with a pull request open in the side panel. The project, the agent and the pull request are staged.</figcaption>
+</figure>
+<p>The panel holds three more things: everything your branch has changed, re-read every three seconds while you look at it, any code file with its changed lines marked, and a GitHub issue. Each one is a tab, and the tabs belong to the left-bar tab you opened them from, so they change when you switch work.</p>
+<p><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>R</kbd> opens and closes it. While the panel has the keyboard, nothing you type reaches a terminal; <kbd>Esc</kbd> gives the keyboard back.</p>
+<p class="invite">Technical has every way in, the keys, editing a file, and what the panel needs from <code>git</code> and <code>gh</code>.</p>
+</section>
+
+<section data-register="technical" data-headline="The side panel">
+
+<h3>Opening it</h3>
+<table class="keys">
+  <thead><tr><th>Press</th><th>What opens</th></tr></thead>
+  <tbody>
+    <tr><td><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>R</kbd></td><td>The panel, on the tab you last had. The same keys close it.</td></tr>
+    <tr><td><kbd>Alt</kbd>+click a GitHub pull request or issue link</td><td>That pull request or issue.</td></tr>
+    <tr><td><kbd>Alt</kbd>+click a code file</td><td>The file. <code>src/main.rs:120</code> opens it at line 120. A relative path is tried from the pane's folder, then from the top of its repository.</td></tr>
+    <tr><td>right-click, <code>Open in the side panel</code></td><td>The same, from the menu.</td></tr>
+    <tr><td>the chip under the attention count, at the right edge</td><td>The panel. The number on it is how many tabs this task has.</td></tr>
+  </tbody>
+</table>
+<p>Pictures, PDFs, video, web pages and Markdown open over the pane instead; <a href="/documents">Documents</a> has those.<sup><a href="#s1">1</a></sup></p>
+
+<h3>The + page</h3>
+<p><kbd>+</kbd> lists what you are likely to want next: what this task's agents handed over, this repository's changes, the pull request of the branch you are on, the other open pull requests, and every file. Type to filter, <kbd>↑</kbd> <kbd>↓</kbd> to choose, <kbd>Enter</kbd> to open.<sup><a href="#s2">2</a></sup></p>
+
+<h3>A pull request</h3>
+<p><kbd>Tab</kbd> turns between three faces. <b>Overview</b> has the checks, reviewers, labels and description. <b>Files</b> has the changes, file by file. <b>Conversation</b> has the comments and reviews. It is re-read once a minute while it is on screen. <code>Open on GitHub</code> and <code>Copy checkout command</code> are the only two buttons that leave the panel: it can't merge, approve or comment.<sup><a href="#s2">2</a></sup></p>
+
+<h3>Changes</h3>
+<p>The Changes tab compares your files with the point where the branch left the default one, committed or not. <kbd>B</kbd> switches to only what is uncommitted. <kbd>E</kbd> expands every file, and a file git calls binary says <code>binary</code> where its line counts would be.<sup><a href="#s3">3</a></sup></p>
+
+<h3>A file</h3>
+<p>A file opens with line numbers, colour, and a mark on every line changed since the last commit. It is read again every two seconds. <kbd>/</kbd> finds in it. <kbd>E</kbd> edits it: <kbd>Ctrl</kbd>+<kbd>S</kbd> saves, and <kbd>Esc</kbd> saves and stops. If the file changed on disk after you began, the first save says so and writes nothing; a second <kbd>Ctrl</kbd>+<kbd>S</kbd> writes yours over it.<sup><a href="#s2">2</a></sup></p>
+
+<h3>Keys</h3>
+<table class="keys">
+  <thead><tr><th>Key</th><th>What it does</th></tr></thead>
+  <tbody>
+    <tr><td><kbd>[</kbd> <kbd>]</kbd>, <kbd>1</kbd> to <kbd>9</kbd></td><td>previous and next tab, or a tab by its place</td></tr>
+    <tr><td><kbd>+</kbd>, <kbd>N</kbd> or <kbd>T</kbd></td><td>the + page</td></tr>
+    <tr><td><kbd>↑</kbd> <kbd>↓</kbd>, <kbd>PgUp</kbd> <kbd>PgDn</kbd>, <kbd>Space</kbd></td><td>move, or scroll</td></tr>
+    <tr><td><kbd>/</kbd></td><td>filter a list of files, or find in a file</td></tr>
+    <tr><td><kbd>Tab</kbd></td><td>the next face of a pull request</td></tr>
+    <tr><td><kbd>S</kbd></td><td>a drawn file as its page or its source</td></tr>
+    <tr><td><kbd>O</kbd></td><td>open the pull request on GitHub</td></tr>
+    <tr><td><kbd>R</kbd></td><td>read it again now</td></tr>
+    <tr><td><kbd>W</kbd></td><td>close the tab</td></tr>
+    <tr><td><kbd>Esc</kbd></td><td>clear a filter, leave the + page, then give the keyboard back to the terminal</td></tr>
+  </tbody>
+</table>
+
+<h3>What it needs</h3>
+<p>Changes come from <code>git</code>. Pull requests and issues come from <code>gh</code>, GitHub's own command-line program, signed in as you; the panel holds no token. Without it the panel says <code>The GitHub CLI (gh) is not installed, so pull requests cannot be read here.</code>, and signed out it says to run <code>gh auth login</code>. <code>TD_GH</code> names another program to use. Only the tab on screen is read; nothing else runs.<sup><a href="#s2">2</a></sup></p>
+
+<h3>What would prove this wrong</h3>
+<p>Click in the panel and type a word. If one letter of it lands in a terminal, the panel's keyboard rule is broken and that is a bug.</p>
+</section>
+
+<ol data-sources>
+  <li id="s1">What an Alt+click opens here: <a href="https://github.com/parker-brown-family/terminal-delight/blob/main/app/src/flyout_view.rs">flyout_view.rs</a> (<code>side_of</code>) and <a href="https://github.com/parker-brown-family/terminal-delight/blob/main/app/src/pane.rs">pane.rs</a>.</li>
+  <li id="s2">The panel, its keys, its timings and its words: <a href="https://github.com/parker-brown-family/terminal-delight/blob/main/app/src/flyout_view.rs">flyout_view.rs</a> (<code>flyout_key</code>, <code>PULL_EVERY</code>, <code>FILE_EVERY</code>) and <a href="https://github.com/parker-brown-family/terminal-delight/blob/main/app/src/lang/flyout.rs">lang/flyout.rs</a>.</li>
+  <li id="s3">What a tab holds and how git's answers are read: <a href="https://github.com/parker-brown-family/terminal-delight/blob/main/app/src/flyout.rs">flyout.rs</a>.</li>
+</ol>

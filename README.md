@@ -11,9 +11,13 @@ runs on any Linux desktop.
 per feature, each checked against the code and stamped with the commit it is
 true of.
 
-![Thirteen colour-banded tab groups over twenty panes; three CRT-warped agent panes, each wearing a hand-written sticky note](assets/hero-agent-desk.png)
+![A Terminal Delight window: a list of projects and tabs on the left, an agent's finished reply in the middle, and the pull request it wrote open on the right with its checks, reviewer, labels and description](assets/shots/desk-pull-request.webp)
 
-<p align="center"><em>One window, twenty real shells — each pane its own tube, theme, and curvature, and every agent on the wall visible from the tab strip.</em></p>
+<p align="center"><em>An agent's reply, and its pull request in the <a href="https://docs.terminal-delight.brownfamilysports.com/side-panel">side panel</a>. The TERMINIMALIST skin, in the Deep Quiet theme.</em></p>
+
+It also goes the other way. The same window with the tube on:
+
+![Thirteen colour-banded tab groups over twenty panes; three CRT-warped agent panes, each wearing a hand-written sticky note](assets/hero-agent-desk.png)
 
 > Screenshots use staged demo content (a throwaway home + fake prompt), never a real shell.
 
@@ -22,8 +26,9 @@ true of.
 ## What it does
 
 Terminal Delight watches the Claude Code and Codex agents in its panes, from
-their transcripts and their screens, and shows you which ones need you. It does
-not orchestrate them. Each item below links to its page in the docs.
+their transcripts and their screens, and shows you which ones need you. It starts
+no work of its own, and an agent can start or prompt others only where you allow
+it on the Threshing Floor. Each item below links to its page in the docs.
 
 **Agents**
 
@@ -54,6 +59,9 @@ not orchestrate them. Each item below links to its page in the docs.
   open inside the terminal. Alt+click a path to a picture, Markdown file, HTML
   page, PDF, video or sound and it opens in a floating square beside the line
   that printed it; Ctrl+Alt+click opens it in a new pane.
+- **[The side panel](https://docs.terminal-delight.brownfamilysports.com/side-panel)**
+  (Ctrl+Shift+R) shows a pull request, your branch's changes or a code file to the
+  right of your terminals. Alt+click a pull request link to open it there.
 - **[Decision briefs](https://docs.terminal-delight.brownfamilysports.com/briefs)**
   and Markdown files take notes, pasted pictures included, and **↪ send to agent**
   puts them in that agent's prompt.
@@ -104,8 +112,9 @@ not orchestrate them. Each item below links to its page in the docs.
 - **[An MCP server](https://docs.terminal-delight.brownfamilysports.com/mcp)** for
   the window itself. Agents can list the panes, grep every pane's scrollback at
   once, tail another agent's tool calls, leave a sticky note, put work on the
-  workbench and open a document beside you. Nothing in it writes to a terminal,
-  and a pane marked **Off-limits to agents** is hidden from every other agent.
+  workbench and open a document beside you. One agent can start or prompt another
+  only where you allow it on the Threshing Floor, and a pane marked
+  **Off-limits to agents** is hidden from every other agent.
 - **[`terminal-delight ctl`](https://docs.terminal-delight.brownfamilysports.com/ctl)**
   drives a running window from a script.
 

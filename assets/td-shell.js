@@ -1,5 +1,5 @@
 /* ==========================================================================
-   The vanilla Terminal Delight shell — behaviour. See td-shell.css for the
+   The vanilla Terminal Delight shell — behaviour. See docs.css for the
    look. Nothing here is needed to read a page: with scripting off the page is
    glass or paper by the reader's OS setting, the registers still swap (they
    are radios), and every link still goes where it says.
@@ -134,31 +134,87 @@
 
   /* ----------------------------------------------------- spine drawer */
 
+  function drawer(open) {
+    root.classList.toggle('spine-open', open);
+    document.querySelectorAll('[data-td-menu]').forEach(function (b) { b.setAttribute('aria-expanded', String(open)); });
+  }
   document.addEventListener('click', function (e) {
-    if (e.target.closest('[data-td-menu]')) { root.classList.toggle('spine-open'); return; }
+    var menu = e.target.closest('[data-td-menu]');
+    if (menu) { drawer(!root.classList.contains('spine-open')); return; }
     if (root.classList.contains('spine-open') && (e.target.closest('.td-spine a') || !e.target.closest('.td-spine'))) {
-      root.classList.remove('spine-open');
+      drawer(false);
     }
   });
 
   /* --------------------------------------------- where-am-I on the spine
-     Spine links that point at a section of this page light up as the section
-     crosses the upper third of the tube. */
+     The docs' rail lists pages, so the page being read opens in it: its own
+     headings go under its name, those of the version on screen. The overview's
+     and the Omarchy page's rails list their sections already. Either way the
+     part you are reading is marked, and the rail stands where that mark shows. */
 
-  var spy = Array.prototype.filter.call(document.querySelectorAll('.td-spine a[href^="#"]'), function (a) {
-    return a.getAttribute('href').length > 1 && document.getElementById(a.getAttribute('href').slice(1));
-  });
-  if (spy.length && tube && 'IntersectionObserver' in window) {
-    var byId = {};
-    spy.forEach(function (a) { byId[a.getAttribute('href').slice(1)] = a; });
-    var io = new IntersectionObserver(function (entries) {
-      entries.forEach(function (en) {
-        if (!en.isIntersecting) return;
-        spy.forEach(function (a) { a.classList.remove('is-here'); });
-        var a = byId[en.target.id]; if (a) a.classList.add('is-here');
-      });
-    }, { root: tube, rootMargin: '-30% 0px -62% 0px' });
-    Object.keys(byId).forEach(function (id) { io.observe(document.getElementById(id)); });
+  var rail = document.querySelector('.td-spine'), spyOff = null;
+  var scroller = tube || document.scrollingElement;
+  function partsOfPage() {
+    var here = rail && rail.querySelector('a[aria-current="page"]');
+    if (!here) return;
+    var old = rail.querySelector('.sub'); if (old) old.remove();
+    var group = here.closest('.td-group'); if (group) group.classList.add('here');
+    var panel = visiblePanel() || document.querySelector('.td-doc > .plain');
+    if (!panel) return;
+    var heads = panel.querySelectorAll('h2[id]'); if (heads.length < 2) heads = panel.querySelectorAll('h2[id], h3[id]');
+    if (heads.length < 2) return;
+    var ul = document.createElement('ul'); ul.className = 'sub'; ul.setAttribute('aria-label', 'On this page');
+    heads.forEach(function (h) {
+      var li = document.createElement('li'), a = document.createElement('a'), mark = h.querySelector('.hash');
+      a.href = '#' + h.id; a.textContent = (mark ? h.textContent.replace(mark.textContent, '') : h.textContent).trim();
+      li.appendChild(a); ul.appendChild(li);
+    });
+    here.parentNode.appendChild(ul);
+  }
+  function parts() {
+    return !rail ? [] : Array.prototype.filter.call(rail.querySelectorAll('a[href^="#"]'), function (a) {
+      return a.getAttribute('href').length > 1 && document.getElementById(a.getAttribute('href').slice(1));
+    });
+  }
+  function spy() {
+    if (spyOff) spyOff();
+    var links = parts(); if (!links.length) return;
+    var on = null, waiting = false, from = tube || window;
+    function look() {
+      waiting = false;
+      var top = tube ? tube.getBoundingClientRect().top : 0, line = top + (innerHeight - top) * .34, now = links[0];
+      links.forEach(function (a) { if (document.getElementById(a.getAttribute('href').slice(1)).getBoundingClientRect().top <= line) now = a; });
+      if (scroller.scrollTop + scroller.clientHeight >= scroller.scrollHeight - 2 && scroller.scrollTop > 0) now = links[links.length - 1];
+      /* a short part jumped to shares the top of the screen with the next one:
+         the one asked for is the one you are at, while it is up there */
+      var asked = links.filter(function (a) { return a.getAttribute('href') === location.hash; })[0];
+      if (asked) { var at = document.getElementById(location.hash.slice(1)).getBoundingClientRect().top; if (at >= top - 4 && at <= line) now = asked; }
+      if (now === on) return;
+      if (on) { on.classList.remove('is-here'); on.removeAttribute('aria-current'); }
+      on = now; on.classList.add('is-here'); on.setAttribute('aria-current', 'location'); keepInRail(on);
+    }
+    function soon() { if (!waiting) { waiting = true; requestAnimationFrame(look); } }
+    from.addEventListener('scroll', soon, { passive: true }); addEventListener('resize', soon);
+    spyOff = function () { from.removeEventListener('scroll', soon); removeEventListener('resize', soon); };
+    look();
+  }
+  /* the rail scrolls on its own, so what it marks may be past its edge */
+  function keepInRail(a) {
+    if (!rail || rail.scrollHeight <= rail.clientHeight) return;
+    var r = rail.getBoundingClientRect(), b = a.getBoundingClientRect();
+    if (b.top < r.top + 8) rail.scrollTop += b.top - r.top - 60;
+    else if (b.bottom > r.bottom - 8) rail.scrollTop += b.bottom - r.bottom + 60;
+  }
+  /* n and p: the next and the previous part of the page */
+  var steppedAt = 0;
+  function step(by) {
+    var links = parts(); if (!links.length) return;
+    /* pressed again before the page has got there, it counts from where it was going */
+    var going = Date.now() - steppedAt < 900 ? location.hash : '';
+    var at = links.findIndex(function (a) { return going ? a.getAttribute('href') === going : a.classList.contains('is-here'); });
+    steppedAt = Date.now();
+    var to = links[Math.min(links.length - 1, Math.max(0, at + by))];
+    history.replaceState(null, '', to.getAttribute('href')); openFromHash();
   }
 
   /* -------------------------------------------------------- registers */
@@ -166,26 +222,71 @@
   /* A hash names a register (#technical), or anything inside one
      (#technical-keys): open the register that holds it, then go there. */
   var REGS = { brief: 'r-brief', story: 'r-story', technical: 'r-technical' };
-  function openFromHash() {
-    var h = decodeURIComponent((location.hash || '').slice(1));
-    if (!h) return;
-    if (REGS[h]) {
-      var r = document.getElementById(REGS[h]);
-      if (r) { r.checked = true; if (tube) tube.scrollTop = 0; }
-      return;
+  /* Whatever a jump lands on is lit for three seconds, then settles to a mark
+     that stays until the next jump, by every route: a link, the rail, a key, a
+     search hit, a page opened at a place. With words, the block that holds them
+     is what is lit, and the words are lit inside it. */
+  var lit = null, litTimer = 0;
+  function land(el, words) {
+    var target = el;
+    if (words && words.length) {
+      var has = function (n) { var t = n.textContent.toLowerCase(); return words.every(function (w) { return t.indexOf(w) >= 0; }); };
+      var some = function (n) { return n.textContent.toLowerCase().indexOf(words[0]) >= 0; };
+      var blocks = [], head = /^H[1-6]$/.test(el.tagName), root_ = head ? el.closest('.reg-panel, .plain, .td-doc') || document : el;
+      root_.querySelectorAll('p, li, tr, pre, h2, h3, figcaption, dd').forEach(function (n) { blocks.push(n); });
+      if (head) {
+        var i = blocks.indexOf(el), j = i + 1;
+        while (j < blocks.length && !/^H[23]$/.test(blocks[j].tagName)) j++;
+        blocks = blocks.slice(Math.max(0, i), j);
+      }
+      target = blocks.find(has) || blocks.find(some) || el;
     }
-    var el = document.getElementById(h);
+    if (lit) lit.classList.remove('landed', 'settled');
+    clearTimeout(litTimer);
+    lit = target; lit.classList.remove('settled'); lit.classList.add('landed');
+    litTimer = setTimeout(function () { if (lit) lit.classList.add('settled'); }, 3000);
+    if (window.CSS && CSS.highlights) {
+      CSS.highlights.delete('searched');
+      if (words && words.length) {
+        var ranges = [], walk = document.createTreeWalker(target, NodeFilter.SHOW_TEXT), node;
+        while ((node = walk.nextNode())) words.forEach(function (w) {
+          var t = node.nodeValue.toLowerCase(), at = -1;
+          while ((at = t.indexOf(w, at + 1)) >= 0) { var r = new Range(); r.setStart(node, at); r.setEnd(node, at + w.length); ranges.push(r); }
+        });
+        if (ranges.length) CSS.highlights.set('searched', new (Function.prototype.bind.apply(Highlight, [null].concat(ranges)))());
+      }
+    }
+    return target;
+  }
+  /* A page opened at a place is already there; only a jump within a page glides. */
+  var arrived = false;
+  function openFromHash() {
+    var h = (location.hash || '').slice(1), words = null;
+    try { h = decodeURIComponent(h); } catch (e) { /* a stray %: keep it as written */ }
+    try { words = JSON.parse(sessionStorage.getItem('td-searched')); sessionStorage.removeItem('td-searched'); } catch (e) { /* no storage */ }
+    if (!h) return;
+    if (h === 'search') { history.replaceState(null, '', location.pathname); openPalette(); return; }
+    var reg = REGS[h] && document.getElementById(REGS[h]), el = document.getElementById(h);
+    if (reg) { reg.checked = true; if (scroller) scroller.scrollTop = 0; railParts(); if (!words || !el) return; }
     if (!el) return;
     var panel = el.closest('.reg-panel'), radio = panel && REGS[panel.id] && document.getElementById(REGS[panel.id]);
-    if (radio) radio.checked = true;
-    requestAnimationFrame(function () { el.scrollIntoView({ block: 'start' }); });
+    if (radio && !radio.checked) { radio.checked = true; railParts(); }
+    var target = land(el, words);
+    requestAnimationFrame(function () { (target === el ? el : target).scrollIntoView({ block: target === el ? 'start' : 'center', behavior: arrived ? 'auto' : 'instant' }); arrived = true; });
   }
-  openFromHash();
+  function railParts() { partsOfPage(); spy(); }
+  railParts();
+  /* the same link pressed again changes no hash, so it is landed by hand */
+  document.addEventListener('click', function (e) {
+    var a = e.target.closest('a[href^="#"]');
+    if (a && a.getAttribute('href') === location.hash && !e.ctrlKey && !e.metaKey && !e.shiftKey) { e.preventDefault(); openFromHash(); }
+  });
   addEventListener('hashchange', openFromHash);
   document.querySelectorAll('.reg > input[name="register"]').forEach(function (r) {
     r.addEventListener('change', function () {
       var name = Object.keys(REGS).filter(function (k) { return REGS[k] === r.id; })[0];
       if (name) history.replaceState(null, '', '#' + name);
+      railParts();
     });
   });
 
@@ -193,6 +294,25 @@
      that alone; it never walks up to the article and back down, which is the
      defect that made a copy on the BFS articles return every register at
      once. */
+
+  /* Puts text on the clipboard and says whether it got there: a browser may
+     refuse (no permission, a page not served over https). */
+  function copy(text, then) {
+    window.__tdLastCopy = text;
+    if (!navigator.clipboard || !navigator.clipboard.writeText) { then(false); return; }
+    navigator.clipboard.writeText(text).then(function () { then(true); }, function () { then(false); });
+  }
+  /* Says it on the button for a moment. A second press while it is still said
+     starts the moment again, and the button always goes back to its own words. */
+  function sayOn(btn, words, ok, after) {
+    if (btn.__tdWas === undefined) btn.__tdWas = btn.lastChild.nodeValue;
+    clearTimeout(btn.__tdSaid);
+    btn.classList.toggle('done', ok); btn.lastChild.nodeValue = words;
+    btn.__tdSaid = setTimeout(function () {
+      btn.classList.remove('done'); btn.lastChild.nodeValue = btn.__tdWas;
+      if (after) after();
+    }, 1400);
+  }
 
   function toText(node) {
     var out = [];
@@ -228,14 +348,7 @@
       '', ''
     ].join('\n');
     var text = head + toText(panel);
-    var done = function () {
-      if (!btn) return;
-      var was = btn.lastChild.nodeValue;
-      btn.classList.add('done'); btn.lastChild.nodeValue = ' Copied';
-      setTimeout(function () { btn.classList.remove('done'); btn.lastChild.nodeValue = was; }, 1400);
-    };
-    if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(text).then(done, done);
-    window.__tdLastCopy = text;
+    copy(text, function (ok) { if (btn) sayOn(btn, ok ? ' Copied' : ' Not copied', ok); });
   }
 
   /* A command block carries one copy button, which takes the commands and
@@ -257,13 +370,11 @@
     /* comment lines are dropped: joined into one line, a # would silence every command after it */
     var text = (code || pre).textContent.split('\n').map(function (l) { return l.trim(); })
       .filter(function (l) { return l && l.charAt(0) !== '#'; }).join(' && ');
-    window.__tdLastCopy = text;
-    var done = function () {
-      pre.classList.remove('throb'); void pre.offsetWidth; pre.classList.add('throb');
-      b.classList.add('done'); b.lastChild.nodeValue = '✓ copied';
-      setTimeout(function () { pre.classList.remove('throb'); b.classList.remove('done'); b.lastChild.nodeValue = '⎘ copy'; }, 1400);
-    };
-    if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(text).then(done, done); else done();
+    copy(text, function (ok) {
+      pre.classList.remove('throb');
+      if (ok) { void pre.offsetWidth; pre.classList.add('throb'); }
+      sayOn(b, ok ? '✓ copied' : 'not copied', ok, function () { pre.classList.remove('throb'); });
+    });
   });
 
   document.addEventListener('click', function (e) {
@@ -286,12 +397,15 @@
      opened from disk, a failed fetch) the palette searches the spine's page
      titles instead, and says so. */
 
-  var pal = null, index = null, indexTried = false;
+  var pal = null, index = null, indexState = '', renderPal = null;
+  /* Asked for again each time the palette opens without it: a connection that
+     was down a minute ago may be back. */
   function loadIndex(then) {
-    if (index || indexTried) { then(); return; }
-    indexTried = true;
+    if (index || indexState === 'loading') { then(); return; }
+    indexState = 'loading';
+    then();
     fetch('/search.json').then(function (r) { if (!r.ok) throw 0; return r.json(); })
-      .then(function (d) { index = d; then(); }, function () { then(); });
+      .then(function (d) { index = d; then(); }, function () { indexState = 'failed'; then(); });
   }
   function titlesOnly() {
     return Array.prototype.map.call(document.querySelectorAll('.td-spine a'), function (a) {
@@ -311,77 +425,143 @@
     if (phrase && (t + ' ' + s + ' ' + x).indexOf(phrase) >= 0) n += 4;
     return n;
   }
+  function find(all, words, phrase) {
+    return all.map(function (e) { return { e: e, n: score(e, words, phrase) }; }).filter(function (h) { return h.n > 0; }).sort(function (a, b) { return b.n - a.n; });
+  }
+  /* All the words in one pass over the text itself: a pass per word would go on
+     to find "mark" or "amp" in what the pass before had written. The longest
+     first, so a word inside another does not cut it short. */
+  function marked(text, words) {
+    var safe = function (s) { return s.replace(/&/g, '&amp;').replace(/</g, '&lt;'); };
+    var said = words.filter(function (w) { return w.length > 1; }).sort(function (a, b) { return b.length - a.length; })
+      .map(function (w) { return w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'); });
+    if (!said.length) return safe(text);
+    return text.split(new RegExp('(' + said.join('|') + ')', 'i')).map(function (s, i) { return i % 2 ? '<mark>' + safe(s) + '</mark>' : safe(s); }).join('');
+  }
+  /* The stretch of text holding the most of the words, cut at a space. */
   function snippet(x, words) {
     if (!x) return '';
-    var lx = x.toLowerCase(), at = -1;
-    for (var i = 0; i < words.length && at < 0; i++) at = lx.indexOf(words[i]);
-    var start = Math.max(0, at - 40), piece = (start ? '…' : '') + x.slice(start, start + 160);
-    var safe = piece.replace(/&/g, '&amp;').replace(/</g, '&lt;');
+    var lx = x.toLowerCase(), best = 0, most = -1;
     words.forEach(function (w) {
-      if (w.length < 2) return;
-      safe = safe.replace(new RegExp('(' + w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + ')', 'ig'), '<mark>$1</mark>');
+      for (var at = lx.indexOf(w), tries = 0; at >= 0 && tries < 12; at = lx.indexOf(w, at + 1), tries++) {
+        var a = Math.max(0, at - 60), near = lx.slice(a, a + 220), n = words.filter(function (v) { return near.indexOf(v) >= 0; }).length;
+        if (n > most) { most = n; best = a; }
+      }
     });
-    return safe;
+    if (best) best = x.indexOf(' ', best) + 1;
+    var end = best + 220 < x.length ? x.lastIndexOf(' ', best + 220) : x.length;
+    return (best ? '…' : '') + marked(x.slice(best, end), words) + (end < x.length ? '…' : '');
   }
+  var from = null, searchBox = document.querySelector('button.td-search');
   function openPalette() {
-    if (!document.querySelector('.td-search')) return;
+    if (!searchBox) return;
+    from = document.activeElement;
     if (!pal) {
       pal = document.createElement('div');
       pal.className = 'td-pal';
-      pal.innerHTML = '<div class="td-pal-box" role="dialog" aria-label="Search the docs">' +
-        '<input type="search" placeholder="Search the docs" aria-label="Search the docs">' +
-        '<ul role="listbox"></ul><p class="td-pal-foot"></p></div>';
+      pal.innerHTML = '<div class="td-pal-box glass" role="dialog" aria-modal="true" aria-label="Search the docs">' +
+        '<input type="search" role="combobox" aria-expanded="true" aria-controls="td-hits" autocomplete="off" spellcheck="false" placeholder="Search the docs" aria-label="Search the docs">' +
+        '<p class="td-pal-foot"><span class="n" role="status"></span><span class="keys">↑ ↓ move · Enter open · Alt 1–9 jump · Esc close</span></p>' +
+        '<ul id="td-hits" role="listbox" aria-label="Results"></ul></div>';
       document.body.appendChild(pal);
-      var input = pal.querySelector('input'), list = pal.querySelector('ul'), foot = pal.querySelector('.td-pal-foot');
-      var render = function () {
-        var raw = input.value.trim().toLowerCase(), words = raw.split(/\s+/).filter(Boolean);
-        var all = index || titlesOnly();
-        foot.textContent = index ? 'Every page, full text. ↑ ↓ to move, Enter to open.' : 'Page titles only: the search index did not load.';
-        var hits;
-        if (!words.length) hits = all.filter(function (e) { return !e.s; }).slice(0, 12).map(function (e) { return { e: e, n: 1 }; });
-        else hits = all.map(function (e) { return { e: e, n: score(e, words, raw) }; }).filter(function (h) { return h.n > 0; })
-          .sort(function (a, b) { return b.n - a.n; }).slice(0, 12);
-        list.innerHTML = '';
-        hits.forEach(function (h, i) {
-          var e = h.e, li = document.createElement('li');
-          li.setAttribute('role', 'option'); if (i === 0) li.setAttribute('aria-selected', 'true');
-          li.innerHTML = '<span></span><small></small>' + (words.length && e.x ? '<span class="snip"></span>' : '');
-          li.firstChild.textContent = e.t + (e.s ? ' › ' + e.s : '');
-          li.children[1].textContent = e.r ? e.g + ' · ' + e.r : e.g;
-          if (li.children[2]) li.children[2].innerHTML = snippet(e.x, words);
-          li.addEventListener('click', function () {
-            var dest = e.u + (e.a ? '#' + e.a : '');
-            closePalette();
-            if (dest.split('#')[0] === location.pathname && e.a) { location.hash = e.a; openFromHash(); }
-            else location.href = dest;
+      var input = pal.querySelector('input'), list = pal.querySelector('ul'), said = pal.querySelector('.n');
+      var cards = function () { return Array.prototype.slice.call(list.querySelectorAll('.hit')); };
+      var choose = function (li, quiet) {
+        var cur = list.querySelector('[aria-selected="true"]'); if (cur === li || !li) return;
+        if (cur) cur.setAttribute('aria-selected', 'false');
+        li.setAttribute('aria-selected', 'true'); input.setAttribute('aria-activedescendant', li.id);
+        if (!quiet) li.scrollIntoView({ block: 'nearest' });
+      };
+      var render = renderPal = function () {
+        var raw = input.value.trim().toLowerCase(), words = raw.split(/\s+/).filter(Boolean), all = index || titlesOnly(), most = false;
+        var hits = !words.length ? all.filter(function (e) { return !e.s && (!e.r || e.r === 'Brief'); }).map(function (e) { return { e: e, n: 1 }; }) : find(all, words, raw);
+        /* no place has every word: the places that have the most of them */
+        for (var drop = 1; words.length > 1 && !hits.length && drop < words.length; drop++) {
+          most = true;
+          words.forEach(function (_, i) { hits = hits.concat(find(all, words.filter(function (w, j) { return j < i || j >= i + drop; }), '')); });
+          hits = hits.filter(function (h, i) { return hits.findIndex(function (g) { return g.e === h.e; }) === i; }).sort(function (a, b) { return b.n - a.n; });
+        }
+        /* the pages in the order of their best hit, and each page's hits together */
+        var pages = [], by = {};
+        hits.forEach(function (h) { if (!by[h.e.u]) { by[h.e.u] = []; pages.push(h.e.u); } by[h.e.u].push(h); });
+        said.textContent = !words.length ? (index ? pages.length + ' pages, full text' : indexState === 'failed' ? 'Page titles only: the search index did not load' : 'Page titles, until the search index has loaded')
+          : !hits.length ? 'Nothing matches' + (index ? '' : ' in the page titles')
+          : (most ? 'Nothing has every word. ' : '') + hits.length + (hits.length === 1 ? ' place on ' : ' places on ') + pages.length + (pages.length === 1 ? ' page' : ' pages');
+        list.innerHTML = ''; var n = 0;
+        pages.forEach(function (u) {
+          if (n >= 40) return;
+          if (words.length) { var g = document.createElement('li'); g.className = 'hg'; g.setAttribute('role', 'presentation'); g.textContent = by[u][0].e.t; list.appendChild(g); }
+          by[u].slice(0, 4).forEach(function (h) {
+            var e = h.e, li = document.createElement('li'), i = n++;
+            li.className = 'hit'; li.id = 'td-hit-' + i; li.setAttribute('role', 'option'); li.setAttribute('aria-selected', String(i === 0));
+            li.innerHTML = '<b></b><small></small>' + (words.length && e.x ? '<span class="snip"></span>' : '') + (i < 9 ? '<span class="hk">Alt ' + (i + 1) + '</span>' : '');
+            li.firstChild.innerHTML = marked(e.s || e.t, words);
+            li.children[1].textContent = [e.g, e.r].filter(Boolean).join(' · ');
+            var sn = li.querySelector('.snip'); if (sn) sn.innerHTML = snippet(e.x, words);
+            li.addEventListener('click', function () { go(e, words); });
+            li.addEventListener('pointermove', function () { choose(li, true); });
+            list.appendChild(li);
           });
-          list.appendChild(li);
         });
-        if (!hits.length) list.innerHTML = '<li aria-disabled="true"><span>Nothing matches every word.</span></li>';
+        if (words.length && !hits.length) list.innerHTML = '<li class="none" role="presentation">No page mentions that. Try one word, or the name on the button.</li>';
+        list.scrollTop = 0; input.setAttribute('aria-activedescendant', n ? 'td-hit-0' : '');
+      };
+      var go = function (e, words) {
+        closePalette(true);
+        try { if (words.length) sessionStorage.setItem('td-searched', JSON.stringify(words)); } catch (x) { /* no storage: it lands on the heading */ }
+        if (e.u === location.pathname && e.a) { history.replaceState(null, '', '#' + e.a); openFromHash(); }
+        else location.href = e.u + (e.a ? '#' + e.a : '');
       };
       input.addEventListener('input', render);
-      loadIndex(render);
-      input.addEventListener('keydown', function (e) {
-        var cur = list.querySelector('[aria-selected="true"]');
-        if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
-          e.preventDefault();
-          var nx = cur && (e.key === 'ArrowDown' ? cur.nextElementSibling : cur.previousElementSibling);
-          if (nx) { cur.removeAttribute('aria-selected'); nx.setAttribute('aria-selected', 'true'); }
-        } else if (e.key === 'Enter' && cur) { cur.click(); }
+      pal.addEventListener('keydown', function (e) {
+        var c = cards(), at = c.findIndex(function (x) { return x.getAttribute('aria-selected') === 'true'; });
+        if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); choose(c[Math.max(0, Math.min(c.length - 1, at + (e.key === 'ArrowDown' ? 1 : -1)))]); }
+        else if (e.key === 'Enter' && c[at]) { e.preventDefault(); c[at].click(); }
+        else if (e.altKey && /^[1-9]$/.test(e.key)) { e.preventDefault(); if (c[+e.key - 1]) c[+e.key - 1].click(); }
+        else if (e.key === 'Tab') e.preventDefault();       // the box is the one thing here to type in
       });
       pal.addEventListener('click', function (e) { if (e.target === pal) closePalette(); });
     }
     pal.classList.add('open');
-    pal.querySelector('input').focus();
+    loadIndex(renderPal);
+    var box = pal.querySelector('input'); box.focus(); box.select();
   }
-  function closePalette() { if (pal) pal.classList.remove('open'); }
-  document.addEventListener('click', function (e) { if (e.target.closest('.td-search')) openPalette(); });
+  function closePalette(gone) {
+    if (!pal || !pal.classList.contains('open')) return;
+    pal.classList.remove('open');
+    if (!gone && from && from.focus) from.focus({ preventScroll: true });
+  }
+  document.addEventListener('click', function (e) { if (e.target.closest('button.td-search')) openPalette(); });
   document.addEventListener('keydown', function (e) {
-    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); openPalette(); }
-    else if (e.key === 'Escape') { closePalette(); root.classList.remove('spine-open'); }
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+      var away = document.querySelector('a.td-search');
+      if (searchBox || away) e.preventDefault();
+      if (searchBox) openPalette(); else if (away) away.click();
+    }
+    else if (e.key === 'Escape') { closePalette(); drawer(false); }
   });
 
   syncControls();
   glass();
-  window.__tdShell = { glass: glass, copyRegister: copyRegister };
+  openFromHash();
+  /* A photograph opens whole, over the page, and Escape or a press puts it
+     back. Without this script the link still opens the picture itself. */
+  document.addEventListener('click', function (e) {
+    var a = e.target.closest && e.target.closest('a[data-photo]');
+    if (!a || e.ctrlKey || e.metaKey || e.shiftKey || !window.HTMLDialogElement) return;
+    e.preventDefault();
+    var d = document.createElement('dialog'), small = a.querySelector('img');
+    d.className = 'td-photo';
+    d.setAttribute('aria-label', 'Picture');
+    d.innerHTML = '<img alt=""><button type="button" aria-label="Close the picture">Close</button>';
+    d.firstChild.src = a.href; d.firstChild.alt = small ? small.alt : '';
+    d.addEventListener('click', function () { d.close(); });
+    d.addEventListener('keydown', function (k) { k.stopPropagation(); });
+    d.addEventListener('close', function () { d.remove(); a.focus({ preventScroll: true }); });
+    document.body.appendChild(d);
+    d.showModal();
+    d.lastChild.focus();
+  });
+
+  window.__tdShell = { step: step, land: land, glass: glass, copyRegister: copyRegister };
 })();

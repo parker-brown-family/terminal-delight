@@ -2,8 +2,8 @@
 {
   "title": "Threshing Floor",
   "description": "The Threshing Floor is an org chart of the agents in one window. You seat agents in orgs and draw lines between them, and each line's rung (see, read, ask or prompt) decides how far one agent may reach another. Open it from the agent counter, top right.",
-  "updated": "2026-11-01",
-  "trueOf": "dev/0.5.0 at d9aa472d",
+  "updated": "2026-12-29",
+  "trueOf": "dev/0.5.0 at d9aa472d; corrected against dev/0.5.7 at 6053edfd",
   "summary": "Who may reach whom, drawn as an org chart"
 }
 </script>
@@ -30,9 +30,9 @@
 <h3>Opening it</h3>
 <ul>
   <li>Click the agent counter at the top right of the window.<sup><a href="#s4">4</a></sup></li>
-  <li>Or choose <code>THRESHING FLOOR</code>, the first entry of the bottom-right menu. That menu opens from <code>CONFIG ▾</code> when the corner's glyphs are folded into it, as Clean does, and from <code>…</code> on a narrow window.</li>
+  <li>Or open it from <a href="/settings">Settings</a> › Sharing &amp; access.</li>
 </ul>
-<p>In 0.4.0 the counter opened the <a href="/agent-wall">agent wall</a>. <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>A</kbd> still opens the wall, and opening it closes the Floor. The Floor is drawn flat over the panes. Click outside it to close it. While it is open, everything you type goes to the pool's search or to an org name you are editing, never to a terminal.<sup><a href="#s2">2</a></sup></p>
+<p><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>A</kbd> opens the <a href="/agent-wall">agent wall</a>, and opening it closes the Floor. The Floor is drawn flat over the panes. Click outside it to close it. While it is open, everything you type goes to the pool's search or to an org name you are editing, never to a terminal.<sup><a href="#s2">2</a></sup></p>
 <table class="keys">
   <thead><tr><th>Key</th><th>Does</th></tr></thead>
   <tbody>
@@ -237,7 +237,7 @@
   <li id="s1">Seats, orgs, lines, rungs, positions, reach, refusals and copy pricing: <a href="https://github.com/parker-brown-family/terminal-delight/blob/main/app/src/threshing_floor.rs">threshing_floor.rs</a>.</li>
   <li id="s2">The panel, pool, builder, chart, cards and System Map: <a href="https://github.com/parker-brown-family/terminal-delight/blob/main/app/src/threshing_floor_view.rs">threshing_floor_view.rs</a>.</li>
   <li id="s3">Labels as printed: <a href="https://github.com/parker-brown-family/terminal-delight/blob/main/app/src/lang/chrome.rs">lang/chrome.rs</a> (the <code>floor_*</code> strings) and <a href="https://github.com/parker-brown-family/terminal-delight/blob/main/app/src/lang/parts.rs">lang/parts.rs</a> (the pane menu and rail cards); the pane's right-click menu: <a href="https://github.com/parker-brown-family/terminal-delight/blob/main/app/src/pane.rs">pane.rs</a>.</li>
-  <li id="s4">The counter, the <code>…</code> entry, the switches, the saved window and <code>TD_THRESHING_FLOOR_DEMO</code>: <a href="https://github.com/parker-brown-family/terminal-delight/blob/main/app/src/main.rs">main.rs</a>.</li>
+  <li id="s4">The counter, the switches, the saved window and <code>TD_THRESHING_FLOOR_DEMO</code>: <a href="https://github.com/parker-brown-family/terminal-delight/blob/main/app/src/main.rs">main.rs</a>.</li>
   <li id="s5"><code>ask_agent</code>, <code>ask_answer</code>, <code>prompt_agent</code>, <code>prompt_status</code>, <code>floor_position</code>, <code>list_panes</code> and the read gates: <a href="https://github.com/parker-brown-family/terminal-delight/blob/main/app/src/mcp.rs">mcp.rs</a>.</li>
   <li id="s6">Read-only copies: <a href="https://github.com/parker-brown-family/terminal-delight/blob/main/app/src/askcopy.rs">askcopy.rs</a>.</li>
   <li id="s7">Prompt timing, header, stages and key receipts: <a href="https://github.com/parker-brown-family/terminal-delight/blob/main/app/src/prompt.rs">prompt.rs</a>.</li>
