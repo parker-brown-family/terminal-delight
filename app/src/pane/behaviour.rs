@@ -3755,6 +3755,41 @@ fn a_picture_pasted_into_a_note_on_a_brief_leaves_the_brief_untouched(cx: &mut T
     );
 }
 
+/// A picture whose data is in shared memory or a file is drawn whether or not
+/// its command says more chunks follow. mpv says so on every frame, and kitty
+/// takes no notice of it (#833).
+#[cfg(not(feature = "core-alacritty"))]
+#[gpui::test]
+fn a_picture_sent_by_name_is_drawn_whatever_it_says_of_chunks(cx: &mut TestAppContext) {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    let name = format!("td-named-picture-{}", std::process::id());
+    let path = std::path::Path::new("/dev/shm").join(&name);
+    for sent in ["t=s", "t=s,m=1", "t=f", "t=f,m=1"] {
+        // Two pixels of three bytes. The core removes shared memory it has read.
+        std::fs::write(&path, [9; 6]).unwrap();
+        let place = match &sent[..3] {
+            "t=s" => format!("/{name}"),
+            _ => path.display().to_string(),
+        };
+        let place = STANDARD.encode(place);
+        let mut pane = Pane::running(
+            cx,
+            &format!(
+                "printf '\\033_Gi=5,s=2,v=1,a=T,f=24,c=4,r=2,{sent};{place}\\033\\\\'; \
+                 echo; echo ready; exec cat"
+            ),
+        );
+        pane.wait_for("ready");
+        pane.redraw();
+        assert_eq!(
+            pane.read(|v| v.session.term.lock().pictures().len()),
+            1,
+            "{sent}"
+        );
+    }
+    let _ = std::fs::remove_file(&path);
+}
+
 /// A program draws a picture with the Kitty graphics protocol — here two
 /// pixels, red and green, over four cells by two — and the pane builds one
 /// texture for it and lays it over the grid. Then the pane's tab is hidden,

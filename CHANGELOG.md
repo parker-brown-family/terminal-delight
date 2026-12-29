@@ -27,6 +27,9 @@ reaches 1.0. Until then, `0.x` minor bumps may include breaking changes.
   clicked.
 - **Italic, struck-through and curly-underlined text is drawn that way**, and text a
   program hides is not shown.
+- **Video from `mpv` in shared memory is drawn.** So is any picture sent as a file or as
+  shared memory that also says more of it follows. The session host has to be started by
+  this version.
 - **Reset and the glow, blur, linger and see-through sliders work on a plain theme.**
   With no colour of its own, code colours off and everything else at rest, a pane kept
   the house's dimmer look whatever those said.
