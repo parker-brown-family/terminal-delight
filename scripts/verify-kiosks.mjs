@@ -258,6 +258,44 @@ for (const k of KIOSKS) {
   await calm.close();
 }
 
+/* ---- 4c. a press on the wall outlives its redraw, once a second -------- */
+{
+  const page = await ctx.newPage();
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto(BASE + '/agents.html', { waitUntil: 'domcontentloaded' });
+  const at = await page.evaluate(() => { const r = document.querySelector('.card').getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + 20 }; });
+  await page.mouse.move(at.x, at.y);
+  await page.mouse.down();
+  await page.waitForTimeout(1300);   // longer than a redraw is ever away
+  await page.mouse.up();
+  check('a press held across a redraw still opens the card',
+    await page.evaluate(() => document.getElementById('modal').classList.contains('open')));
+  await page.waitForTimeout(1300);
+  check('and the wall goes on moving afterwards', await page.evaluate(() => typeof pressing !== 'undefined' && !pressing && !owed));
+  await page.close();
+}
+
+/* ---- 4d. reduced motion keeps the theme and the picker, drops the flight - */
+{
+  const calm = await browser.newContext({ reducedMotion: 'reduce', viewport: { width: 1440, height: 900 } });
+  const page = await calm.newPage();
+  await page.goto(BASE + '/omarchy.html', { waitUntil: 'domcontentloaded' });
+  await page.waitForTimeout(350);
+  const worn = () => page.evaluate(() => ({
+    theme: document.documentElement.getAttribute('data-theme'),
+    dock: getComputedStyle(document.getElementById('railDock')).pointerEvents !== 'none',
+    still: getComputedStyle(document.getElementById('backdrop')).transform === 'none' && !document.body.classList.contains('choreo-on'),
+  }));
+  const top = await worn();
+  await page.evaluate(() => scrollTo({ top: document.documentElement.scrollHeight / 2, behavior: 'instant' }));
+  await page.waitForTimeout(350);
+  const half = await worn();
+  check('reduced motion: the theme still follows the scroll', half.theme !== top.theme, `${top.theme} -> ${half.theme}`);
+  check('reduced motion: the picker is there past the headline', half.dock && !top.dock, `top=${top.dock} half=${half.dock}`);
+  check('reduced motion: nothing drifts', top.still && half.still);
+  await calm.close();
+}
+
 /* ---- 5. no page scrolls sideways, at any width Parker uses ------------- */
 for (const k of KIOSKS) {
   const page = await ctx.newPage();
