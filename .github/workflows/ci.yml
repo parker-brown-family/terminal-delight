@@ -421,6 +421,8 @@ jobs:
         run: shellcheck scripts/release-meta.sh scripts/test-release-meta.sh install.sh scripts/test-install.sh
       - name: Prove the release policy against fixtures
         run: bash scripts/test-release-meta.sh
+      - name: No step hides a failure behind a pipe
+        run: python3 scripts/test_workflow_pipes.py
       - name: Prove the installer against a fake release
         run: bash scripts/test-install.sh
 
@@ -584,7 +586,12 @@ jobs:
 
       - name: Classify the tag and assemble its notes
         id: meta
-        run: bash scripts/release-meta.sh "$GITHUB_REF_NAME" | tee -a "$GITHUB_OUTPUT"
+        # Without pipefail the step's answer is tee's, and a tag the policy
+        # refused would go on to be published, as the latest release, with every
+        # setting below blank. scripts/test-release-meta.sh runs this very step.
+        run: |
+          set -o pipefail
+          bash scripts/release-meta.sh "$GITHUB_REF_NAME" | tee -a "$GITHUB_OUTPUT"
 
       - uses: actions/download-artifact@v8
         with:

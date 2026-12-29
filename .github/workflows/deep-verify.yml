@@ -78,8 +78,11 @@ jobs:
           TD_FUZZ_SECS: ${{ env.SHORT == 'true' && '60' || inputs.fuzz_seconds || '1200' }}
           TD_FUZZ_SEED: ${{ inputs.fuzz_seed }}
         run: |
-          cargo test --locked --bin terminal-delight fuzz::deep -- --ignored --nocapture 2>&1 | tee fuzz.log
-          grep -h '^fuzz:' fuzz.log >> "$GITHUB_STEP_SUMMARY"
+          set -o pipefail
+          cargo test --locked --bin terminal-delight fuzz::deep -- --ignored --nocapture 2>&1 | tee fuzz.log || failed=$?
+          # A failure is a panic that names its seed and input, mid-line.
+          grep -h 'fuzz: ' fuzz.log >> "$GITHUB_STEP_SUMMARY" || true
+          exit "${failed:-0}"
 
   # cargo-mutants on the functions that decide who reaches whom: the
   # Threshing Floor's rules, the far door and the sharing ceilings, caller
@@ -206,6 +209,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          set -o pipefail
           prev=$(gh run list --workflow deep-verify.yml --branch main --event schedule --status success -L 1 --json databaseId --jq '.[0].databaseId // empty')
           if [ -z "$prev" ] || ! gh run download "$prev" -n echo-bench -D prev 2>/dev/null; then
             echo "No earlier scheduled run to compare with: this run is the first number." >> "$GITHUB_STEP_SUMMARY"
@@ -264,5 +268,6 @@ jobs:
           ASAN_OPTIONS: detect_leaks=0
           TD_FUZZ_SECS: ${{ env.SHORT == 'true' && '30' || '300' }}
         run: |
+          set -o pipefail
           cargo +nightly test -Zbuild-std --target x86_64-unknown-linux-gnu --bin terminal-delight \
             -- fuzz farfloor far_ prompt --include-ignored 2>&1 | tail -40

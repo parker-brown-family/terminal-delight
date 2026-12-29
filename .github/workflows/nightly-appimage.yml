@@ -100,13 +100,15 @@ jobs:
         env:
           REF: ${{ steps.what.outputs.ref }}
         run: |
-          bash scripts/appimage-smoke.sh dist/terminal-delight-x86_64.AppImage "$RUNNER_TEMP/smoke" | tee smoke.txt
+          set -o pipefail
+          bash scripts/appimage-smoke.sh dist/terminal-delight-x86_64.AppImage "$RUNNER_TEMP/smoke" | tee smoke.txt || failed=$?
           {
             echo "### AppImage smoke, $REF at $(git rev-parse --short HEAD)"
             echo '```'
             cat smoke.txt
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
+          exit "${failed:-0}"
 
       - uses: actions/upload-artifact@v7
         if: always()
