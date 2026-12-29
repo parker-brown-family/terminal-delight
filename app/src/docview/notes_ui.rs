@@ -1747,6 +1747,16 @@ impl NotesLayer {
         self.delete_note(nid, text, ts);
     }
 
+    /// Whether `nid` has a note with these words, or what to say when not: a
+    /// delete that finds nothing is no delete.
+    pub fn holds_note(&self, nid: &str, text: &str) -> Result<(), String> {
+        let held = self
+            .notes()
+            .is_some_and(|n| n.on(nid).iter().any(|note| note.text == text));
+        held.then_some(())
+            .ok_or_else(|| format!("There is no note with those words on [{nid}]."))
+    }
+
     /// Delete a note by its words: the control socket's way in.
     pub fn delete_note(&mut self, nid: String, text: String, ts: Option<String>) {
         let unsaved = self

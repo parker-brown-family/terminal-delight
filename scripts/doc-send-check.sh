@@ -14,8 +14,7 @@
 #   1. a brief floating over a shell, in a tab with no agent  -> no button
 #   2. the same brief floating over an agent pane             -> "↪ send to agent"
 #   3. the same brief in a pane opened beside the agent        -> "↪ send to agent"
-#   3b. a note added there and not saved                       -> "↪ save & send to agent",
-#       and once saved                                         -> "↪ send to agent"
+#   3b. a note added there, which saves itself                 -> "↪ send to agent"
 #   4. the agent's stdin afterwards                            -> empty: nothing
 #                                                                 was typed at it
 #
@@ -25,12 +24,12 @@
 #
 #   scripts/doc-send-check.sh [--bin PATH] [--out DIR]
 #
-# THE WINDOW IS HIDDEN (scripts/lib/hidden-window.sh): a special workspace,
-# `render_unfocused` and `no_initial_focus`, killed at once, exit 4, if it lands
-# anywhere else. Its session is its own, and the window, its host, the stand-in
-# and the session's files go when the script exits.
+# THE WINDOW IS ON A DISPLAY OF ITS OWN (scripts/lib/hidden-window.sh), with its
+# own settings and session. The window, its host, the stand-in and the
+# session's files go when the script exits.
 #
-# Exit 0: every step held. 1: one did not. 2: bad arguments. 4: not hidden.
+# Exit 0: every step held. 1: one did not. 2: bad arguments, or no Xvfb or
+# software Vulkan driver.
 set -uo pipefail
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
@@ -58,27 +57,13 @@ for opener in xdg-open uwsm-app; do
   chmod +x "$OUT/bin/$opener"
 done
 
-# The stand-in agent. Its path ends in /claude, which is what the pane's
-# classifier reads, and it records whatever arrives on its stdin.
-cat > "$OUT/bin/claude" <<EOF
-#!/usr/bin/env python3
-import os, sys, tty
-sys.stdout.write("\x1b[?2004hstand-in agent, bracketed paste on\r\n> ")
-sys.stdout.flush()
-tty.setraw(0)
-with open("$OUT/typed.bin", "ab", buffering=0) as f:
-    while True:
-        b = os.read(0, 4096)
-        if not b:
-            break
-        f.write(b)
-EOF
-chmod +x "$OUT/bin/claude"
+stand_in_agent "$OUT"
 
 trap 'pkill -f "$OUT/bin/claude" 2>/dev/null; hidden_cleanup' EXIT
+hidden_private "$OUT/home"
 
 SESSION="docsend$$"
-WS="special:tdsend$$"
+WS=private
 LOG="$OUT/window.log"
 {
   echo "export TD_SESSION=$SESSION TD_MCP_SCRIPTED=1 PATH=$OUT/bin:\$PATH XDG_CACHE_HOME=$OUT/cache XDG_STATE_HOME=$OUT/state"
@@ -122,14 +107,14 @@ agent_pane() {
     jq -r '.result.structuredContent.panes[]? | select(.mode=="CLAUDE") | .pane_id' | head -1
 }
 
-echo "== launching a hidden window on $WS (session $SESSION)"
+echo "== launching a window on a display of its own (session $SESSION)"
 hidden_launch "$SESSION" "$WS" "$LOG" "sh $OUT/launch.sh"
-echo "   window $WIN, hidden on $WS"
+echo "   window $WIN"
 ctl mcp on > /dev/null
 ctl mcp expose all > /dev/null
 
 echo "== 1. a brief over a shell, with no agent in the tab"
-r=$(ctl doc here "$OUT/brief.html")
+r=$(ctl_again doc here "$OUT/brief.html")
 check "doc here opened it ($r)" test "${r%% *}" = ok
 check "no ↪ is drawn" send_to_is null
 ctl doc close > /dev/null
@@ -139,10 +124,10 @@ echo "== 2. the same brief over an agent pane"
 AGENT=""
 for _ in $(seq 1 60); do AGENT=$(agent_pane); [ -n "$AGENT" ] && break; sleep 0.25; done
 check "the stand-in is running as an agent (pane ${AGENT:-none})" test -n "$AGENT"
-r=$(ctl doc here "$OUT/brief.html")
+r=$(ctl_again doc here "$OUT/brief.html")
 check "doc here opened it over the agent ($r)" test "${r%% *}" = ok
 check "↪ says it sends to the agent" send_to_is "↪ send to agent"
-found=$(ctl mcp from "$SESSION" "${AGENT:--}" rpc "$(rpc document_notes)" | jq -r .result.structuredContent.found)
+found=$(as_agent mcp from "$SESSION" "${AGENT:--}" rpc "$(rpc document_notes)" | jq -r .result.structuredContent.found)
 check "and the agent, asking, finds the square over its own pane ($found)" test "$found" = float-over-you
 ctl doc close > /dev/null
 
@@ -150,15 +135,13 @@ echo "== 3. the same brief in a pane opened beside the agent"
 r=$(ctl doc beside "$OUT/brief.html")
 check "doc beside split it off the agent ($r)" test "${r#ok beside pane }" != "$r"
 check "↪ on the split says it sends to the agent" send_to_is "↪ send to agent"
-found=$(ctl mcp from "$SESSION" "${AGENT:--}" rpc "$(rpc document_notes)" | jq -r .result.structuredContent.found)
+found=$(as_agent mcp from "$SESSION" "${AGENT:--}" rpc "$(rpc document_notes)" | jq -r .result.structuredContent.found)
 check "and the agent, asking, finds the split it opened ($found)" test "$found" = your-split
 
-echo "== 3b. with a note waiting, ↪ says it saves as it sends"
-r=$(ctl doc note add finding-the-island-is-the "Waiting to be saved.")
-check "a note was added and not saved ($(printf %.40s "$r"))" test "${r%% *}" = ok
-check "↪ says it saves and sends" send_to_is "↪ save & send to agent"
-ctl doc save > /dev/null
-check "saved, ↪ goes back to only sending" send_to_is "↪ send to agent"
+echo "== 3b. a note there saves itself, and ↪ still says it sends"
+r=$(ctl doc note add finding-the-island-is-the "It saves itself.")
+check "a note was added ($(printf %.40s "$r"))" test "${r%% *}" = ok
+check "↪ still says it sends: a note saves itself" send_to_is "↪ send to agent"
 
 echo "== 4. nothing reached the agent unasked"
 sleep 1

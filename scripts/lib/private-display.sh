@@ -3,6 +3,7 @@
 # nothing from the compositor: workbench-smoke.sh, td-left-bar-usecases.sh,
 # td-survival-test.sh, shift-select-manual.sh, program-mouse-check.sh and
 # bench-doc-check.sh.
+# hidden-window.sh starts one too, for the scripts that call hidden_private.
 # Sourced, never run. A script that has to run under Hyprland itself uses
 # lib/hidden-window.sh instead.
 #

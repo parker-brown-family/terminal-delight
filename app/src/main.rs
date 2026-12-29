@@ -412,8 +412,9 @@ const OVERLAYS_OVER_PANES: [(&str, Warped); 9] = [
     (
         "render_rail",
         Warped::FlatByDesign {
-            flag: "rail_open",
-            why: "a menu, not a decal. Flat is BOUGHT by `rail_open` in the \
+            flag: "rail_floats",
+            why: "a menu, not a decal. Flat is BOUGHT by `rail_floats` (while it \
+                  floats: docked, it covers no pane) in the \
                   suppression list, exactly as the menu-bar scale popup buys it — \
                   the border, opaque fill and shadow only make a flat surface \
                   read as floating rather than stuck on, and on their own they \
@@ -5316,6 +5317,9 @@ struct Workspace {
     /// a window context: queued by the window-less ctl ticker, drained by
     /// render() via defer_in.
     pending_adopts: Vec<ctl::AdoptReq>,
+    /// `ctl bench` asked for while an adopted tab was still to be opened. It is
+    /// done, and answered, once that tab is there to be turned too.
+    pending_faces: Vec<(ctl::BenchFace, std::sync::mpsc::Sender<String>)>,
     /// Tabs a person asked for with a press in the desktop shell, waiting for
     /// the same window context.
     pending_tab_presses: Vec<ctl::TabRequestReq>,
@@ -7503,6 +7507,7 @@ impl Workspace {
             dead_look: None,
             dead_says: None,
             pending_adopts: Vec::new(),
+            pending_faces: Vec::new(),
             pending_tab_presses: Vec::new(),
             tab_request: None,
             tab_request_quiet_until: None,
@@ -11307,6 +11312,25 @@ impl Workspace {
             // seats its tab in the branch the person is standing in.
             self.adopt_pane(a.cwd, a.run, Seat::Loose, window, cx);
         }
+        for (face, reply) in std::mem::take(&mut self.pending_faces) {
+            self.turn_all_faces(face, reply, cx);
+        }
+    }
+
+    /// `ctl bench`: every pane, the ones of tabs just handed over among them,
+    /// and then the answer.
+    pub(crate) fn turn_all_faces(
+        &mut self,
+        face: ctl::BenchFace,
+        reply: std::sync::mpsc::Sender<String>,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.pending_adopts.is_empty() {
+            self.pending_faces.push((face, reply));
+            return;
+        }
+        self.set_all_faces(face, cx);
+        let _ = reply.send("ok".into());
     }
 
     /// Harvest one agent session (live pane or 🪦 tombstone) into a portable
@@ -31102,6 +31126,11 @@ impl Workspace {
         self.rail_pinned && rail_pin_fits(self.last_win.map(|(_, _, w, _)| w))
     }
 
+    /// The queue is up and lies over the panes, so the glass under it is flat.
+    fn rail_floats(&self) -> bool {
+        self.rail_open && !self.rail_docked()
+    }
+
     /// The queue, docked beside the panes: a flex sibling that costs the
     /// terminals its width, the way the spine already does.
     ///
@@ -35107,7 +35136,11 @@ impl Render for Workspace {
                 // inside a registered rect no matter which element drew it, and the
                 // queue is drawn over panes that are registered. Chrome without
                 // this line is a flat-looking panel that still bows.
-                || self.rail_open
+                //
+                // Only while it floats. Docked, it is a sibling of the screen
+                // and covers no pane, so no tube can bend it: the terminals
+                // keep their curve for as long as it is up.
+                || self.rail_floats()
                 || self.theme_menu.is_some()
                 || self.osd_menu.is_some()
                 || self.mcp_menu
@@ -53057,6 +53090,77 @@ mod tests {
 
     /// The queue docked beside a terminal: what is typed at the terminal is the
     /// terminal's, though every letter of it is one of the queue's keys.
+    /// Docked, the queue is beside the panes and covers none, so they keep
+    /// their curve. Floating, it lies over them and the glass is flat.
+    #[gpui::test]
+    fn a_docked_queue_leaves_the_glass_its_curve(cx: &mut gpui::TestAppContext) {
+        let (ws, cx) = window_of_tabs(1, cx);
+        cx.simulate_resize(size(px(1600.), px(900.)));
+        let mut at = |pinned: bool, open: bool| {
+            ws.update(cx, |ws, cx| {
+                ws.rail_pinned = pinned;
+                ws.rail_open = open;
+                cx.notify();
+            });
+            cx.run_until_parked();
+            ws.read_with(cx, |ws, _| (ws.rail_docked(), ws.rail_floats()))
+        };
+        assert_eq!(at(true, false), (true, false), "nothing is open");
+        assert_eq!(at(true, true), (true, false), "docked");
+        assert_eq!(at(false, true), (false, true), "floating");
+    }
+
+    /// `ctl adopt` and then `ctl bench on`, as a script sends them: the tab that
+    /// has only just opened is on its bench too, and what is typed is its draft.
+    #[gpui::test]
+    fn a_tab_adopted_a_moment_ago_goes_to_its_bench_with_the_keys(cx: &mut gpui::TestAppContext) {
+        for opened_first in [true, false] {
+            let (ws, cx) = window_of_tabs(1, cx);
+            let settle = |cx: &mut gpui::VisualTestContext| {
+                for _ in 0..3 {
+                    cx.update(|w, _| w.refresh());
+                    cx.run_until_parked();
+                }
+            };
+            settle(cx);
+            let _fork = crate::testsync::forks_and_locks();
+            let (tx, answer) = std::sync::mpsc::channel();
+            ws.update(cx, |ws, cx| {
+                let adopt = ctl::AdoptReq {
+                    cwd: Some("/".into()),
+                    run: None,
+                };
+                ws.queue_adopt(adopt, cx);
+                if !opened_first {
+                    ws.turn_all_faces(ctl::BenchFace::Workbench, tx.clone(), cx);
+                }
+            });
+            settle(cx);
+            if opened_first {
+                ws.update(cx, |ws, cx| {
+                    ws.turn_all_faces(ctl::BenchFace::Workbench, tx.clone(), cx)
+                });
+                settle(cx);
+            }
+            assert_eq!(answer.try_recv().as_deref(), Ok("ok"));
+            let views = ws.read_with(cx, |ws, _| ws.every_view());
+            assert_eq!(views.len(), 2, "opened first: {opened_first}");
+            let stop = views[1].read_with(cx, |v, _| v.fixture_shutdown());
+            cx.on_quit(stop);
+            views[1].update(cx, |v, _| v.mode = pane::PaneMode::Claude);
+            settle(cx);
+            let held = cx.update(|w, cx| views[1].read(cx).focus_handle(cx).is_focused(w));
+            assert!(held, "the new tab has the keyboard");
+            cx.simulate_keystrokes("h i");
+            let new = views[1].read_with(cx, |v, _| (v.bench.face(), v.fixture_draft()));
+            assert_eq!(
+                new,
+                (workbench::Face::Workbench, Some("hi".into())),
+                "opened first: {opened_first}"
+            );
+        }
+    }
+
     #[gpui::test]
     fn a_docked_queue_leaves_typing_to_the_terminal_beside_it(cx: &mut gpui::TestAppContext) {
         let (ws, cx) = window_of_tabs(2, cx);

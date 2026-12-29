@@ -6737,6 +6737,12 @@ impl TerminalView {
         self.tokens_banked.saturating_add(self.turn_peak_tokens)
     }
 
+    /// What is being written on the bench, for a test.
+    #[cfg(test)]
+    pub(crate) fn fixture_draft(&self) -> Option<String> {
+        self.wb_compose.as_ref().map(|l| l.text().to_string())
+    }
+
     /// The visible screen as text, one line per row, for a window-level test
     /// that has to know what reached the program.
     #[cfg(test)]

@@ -68,6 +68,16 @@ impl Queue {
             .unwrap_or(LOOK)
             .max(Duration::from_millis(1))
     }
+
+    /// How long the worker sleeps when it has nothing to do. A page someone is
+    /// opening ends with a wake, and so does an offer.
+    fn nap(&self, busy: bool) -> Duration {
+        if busy {
+            LOOK
+        } else {
+            self.until_due()
+        }
+    }
 }
 struct Shared {
     queue: Mutex<Queue>,
@@ -186,9 +196,7 @@ fn run(shared: Arc<Shared>, engine: Arc<dyn PageEngine>) {
             None
         };
         let Some((candidate, previous)) = next else {
-            // A page someone is opening ends with a wake, and so does an offer.
-            let busy = shared.foreground.load(Ordering::SeqCst) != 0;
-            let nap = if busy { LOOK } else { q.until_due() };
+            let nap = q.nap(shared.foreground.load(Ordering::SeqCst) != 0);
             drop(
                 shared
                     .wake
@@ -347,10 +355,12 @@ mod tests {
             "a new one settles: {nap:?}"
         );
         q.recent[0].offered = Instant::now() - SETTLE;
-        assert!(q.until_due() <= Duration::from_millis(1), "settled: now");
+        assert!(q.nap(false) <= Duration::from_millis(1), "settled: now");
+        assert_eq!(q.nap(true), LOOK, "not while someone opens a page");
         q.recent[0].checked = Some(Instant::now());
         let nap = q.until_due();
         assert!(nap > LOOK / 2 && nap <= LOOK, "looked at: {nap:?}");
+        assert!(q.nap(false) > LOOK / 2, "and the worker sleeps that long");
         q.offer(candidate(2));
         assert!(q.until_due() <= SETTLE, "the first one due decides");
     }
