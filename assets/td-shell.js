@@ -297,12 +297,15 @@
      opened from disk, a failed fetch) the palette searches the spine's page
      titles instead, and says so. */
 
-  var pal = null, index = null, indexTried = false;
+  var pal = null, index = null, indexState = '', renderPal = null;
+  /* Asked for again each time the palette opens without it: a connection that
+     was down a minute ago may be back. */
   function loadIndex(then) {
-    if (index || indexTried) { then(); return; }
-    indexTried = true;
+    if (index || indexState === 'loading') { then(); return; }
+    indexState = 'loading';
+    then();
     fetch('/search.json').then(function (r) { if (!r.ok) throw 0; return r.json(); })
-      .then(function (d) { index = d; then(); }, function () { then(); });
+      .then(function (d) { index = d; then(); }, function () { indexState = 'failed'; then(); });
   }
   function titlesOnly() {
     return Array.prototype.map.call(document.querySelectorAll('.td-spine a'), function (a) {
@@ -348,10 +351,12 @@
         '<ul role="listbox"></ul><p class="td-pal-foot"></p></div>';
       document.body.appendChild(pal);
       var input = pal.querySelector('input'), list = pal.querySelector('ul'), foot = pal.querySelector('.td-pal-foot');
-      var render = function () {
+      var render = renderPal = function () {
         var raw = input.value.trim().toLowerCase(), words = raw.split(/\s+/).filter(Boolean);
         var all = index || titlesOnly();
-        foot.textContent = index ? 'Every page, full text. ↑ ↓ to move, Enter to open.' : 'Page titles only: the search index did not load.';
+        foot.textContent = index ? 'Every page, full text. ↑ ↓ to move, Enter to open.'
+          : indexState === 'failed' ? 'Page titles only: the search index did not load.'
+          : 'Page titles, until the search index has loaded.';
         var hits;
         if (!words.length) hits = all.filter(function (e) { return !e.s; }).slice(0, 12).map(function (e) { return { e: e, n: 1 }; });
         else hits = all.map(function (e) { return { e: e, n: score(e, words, raw) }; }).filter(function (h) { return h.n > 0; })
@@ -375,7 +380,6 @@
         if (!hits.length) list.innerHTML = '<li aria-disabled="true"><span>Nothing matches every word.</span></li>';
       };
       input.addEventListener('input', render);
-      loadIndex(render);
       input.addEventListener('keydown', function (e) {
         var cur = list.querySelector('[aria-selected="true"]');
         if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
@@ -387,6 +391,7 @@
       pal.addEventListener('click', function (e) { if (e.target === pal) closePalette(); });
     }
     pal.classList.add('open');
+    loadIndex(renderPal);
     pal.querySelector('input').focus();
   }
   function closePalette() { if (pal) pal.classList.remove('open'); }

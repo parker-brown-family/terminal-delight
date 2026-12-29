@@ -285,6 +285,14 @@ function hit(clientX,clientY){ const r=cv.getBoundingClientRect(); const sx=(cli
   return btnRects.findIndex(b=>lx>=b.x&&lx<=b.x+b.w&&ly>=b.y&&ly<=b.y+b.h); }
 cv.addEventListener('mousemove',e=>{const i=hit(e.clientX,e.clientY);if(i!==hover){hover=i;lastKey='';cv.style.cursor=i>=0?'pointer':'default';}});
 cv.addEventListener('click',e=>{const i=hit(e.clientX,e.clientY);if(i>=0){const u=btnRects[i].url;window.__lastClick=u; if(u.startsWith('http'))window.open(u,'_blank');else location.href=u;}});
+// The buttons are drawn, so the keyboard cannot reach them. These links sit
+// inside the canvas, where a browser shows none of them and Tab finds them all.
+BTNS.forEach((b,i)=>{ const a=document.createElement('a'); a.href=b.url; a.textContent=b.label;
+  if(b.url.startsWith('http')){ a.target='_blank'; a.rel='noopener'; }
+  a.addEventListener('focus',()=>{ hover=i; lastKey=''; });
+  a.addEventListener('blur',()=>{ if(hover===i){ hover=-1; lastKey=''; } });
+  a.addEventListener('click',e=>e.stopPropagation());
+  cv.appendChild(a); });
 window.__hitTest=hit;
 
 // ---- knobs: drag (or wheel) to turn; rotate the indicator -135°..+135° ----
