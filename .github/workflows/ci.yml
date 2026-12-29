@@ -423,6 +423,8 @@ jobs:
         run: bash scripts/test-release-meta.sh
       - name: No step hides a failure behind a pipe
         run: python3 scripts/test_workflow_pipes.py
+      - name: Prove the landing script's decision on a suite
+        run: bash scripts/lib/merged-suite.test.sh
       - name: Prove the installer against a fake release
         run: bash scripts/test-install.sh
 

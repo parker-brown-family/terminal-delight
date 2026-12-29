@@ -43,11 +43,14 @@ const ask = (path) =>
     // `mcp rpc` waits on the gpui main thread, so give it the server's snapshot
     // budget plus slack rather than a network-shaped timeout.
     s.setTimeout(5000, () => done(buf || null));
+    s.setEncoding("utf8"); // a letter can fall across two chunks
     s.on("data", (d) => {
       buf += d;
       if (buf.includes("\n")) done(buf.trim());
     });
     s.on("error", () => resolve(null));
+    // A window that is closing hangs up without a word.
+    s.on("close", () => done(buf.trim() || null));
   });
 
 let sockets;
