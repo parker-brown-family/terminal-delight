@@ -3889,7 +3889,7 @@ mod owning {
     /// as `claude --resume 48be90b8`: a copy of the shell under that name, which
     /// runs until it is told to quit. The caller holds `forks_and_locks` for as
     /// long as it lives, or a test that counts agents finds this one.
-    fn host_with_an_agent(tag: &str) -> (Arc<Host>, crate::testsync::Scratch, Spawn) {
+    fn host_with_an_agent(tag: &str) -> (Arc<Host>, StandIn, Spawn) {
         let dir = crate::testsync::Scratch::new(tag);
         let (claude, agent) = (dir.path().join("claude"), dir.path().join("agent.sh"));
         crate::testsync::copy_program(Path::new("/bin/sh"), &claude);
@@ -3901,18 +3901,34 @@ mod owning {
         let (claude, agent) = (claude.display(), agent.display());
         let recipe = format!("'{claude}' '{agent}' --resume 48be90b8");
         let host = Host::with_shell(tag, Some("/bin/sh".into()));
-        let spawn = host.spawn_pane(None, Some(recipe), PaneGeom::default());
-        (host, dir, spawn.expect("start a pane"))
+        let spawn = host
+            .spawn_pane(None, Some(recipe), PaneGeom::default())
+            .expect("start a pane");
+        let shell = spawn.info.shell_pid;
+        (host, StandIn { shell, _dir: dir }, spawn)
     }
 
-    /// End a stand-in agent however its test left it.
-    fn end_the_agent(pane: &HostPane) {
-        let children = format!("/proc/{0}/task/{0}/children", pane.shell_pid);
-        let pids = || std::fs::read_to_string(&children).unwrap_or_default();
-        for pid in pids().split_whitespace().filter_map(|p| p.parse().ok()) {
-            unsafe { libc::kill(pid, libc::SIGKILL) };
+    /// Ends a stand-in agent, and the shell it runs in, however its test ends.
+    ///
+    /// The shell too: `dash`, which is `/bin/sh` on Ubuntu, does not collect a
+    /// background program that was killed until its next command, so the dead
+    /// agent stayed listed under it and a test that counts agents found it.
+    struct StandIn {
+        shell: u32,
+        _dir: crate::testsync::Scratch,
+    }
+
+    impl Drop for StandIn {
+        fn drop(&mut self) {
+            let children = format!("/proc/{0}/task/{0}/children", self.shell);
+            let pids = || std::fs::read_to_string(&children).unwrap_or_default();
+            let agents = pids();
+            let agents = agents.split_whitespace().filter_map(|p| p.parse().ok());
+            for pid in agents.chain([self.shell as i32]) {
+                unsafe { libc::kill(pid, libc::SIGKILL) };
+            }
+            within(Duration::from_secs(5), || pids().trim().is_empty());
         }
-        assert!(within(Duration::from_secs(5), || pids().trim().is_empty()));
     }
 
     /// Look until pane 0's agent is as `want` says.
@@ -3930,7 +3946,7 @@ mod owning {
         // #1675. The line that resumes it stays, so asking for the conversation
         // again was answered with the shell the agent had left.
         let _guard = crate::testsync::forks_and_locks();
-        let (host, _dir, first) = host_with_an_agent("agent-quit");
+        let (host, _agent, first) = host_with_an_agent("agent-quit");
         assert!(agent_becomes(&host, |a| a == AgentHere::Running));
         let pane = host.pane_list().remove(0).1;
         // As a reading of a real one would leave it: this one keeps no
@@ -3957,7 +3973,7 @@ mod owning {
     #[test]
     fn a_suspended_agent_has_not_been_quit() {
         let _guard = crate::testsync::forks_and_locks();
-        let (host, _dir, started) = host_with_an_agent("agent-suspended");
+        let (host, _agent, started) = host_with_an_agent("agent-suspended");
         assert!(agent_becomes(&host, |a| a == AgentHere::Running));
         host.pane_list().remove(0).1.input.notify(b"\x1a".to_vec());
         // The shell is at its prompt again, with the agent stopped behind it.
@@ -3968,7 +3984,6 @@ mod owning {
         }));
         host.watch_once();
         assert_eq!(*pane.agent.held(), AgentHere::Running);
-        end_the_agent(&pane);
     }
 
     #[test]
