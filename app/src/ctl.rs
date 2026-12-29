@@ -1571,8 +1571,7 @@ pub fn start(cx: &mut Context<Workspace>) {
                     // the caller has no pane ids to hand — and turning the
                     // whole window to face its work is what a demo wants.
                     Req::Bench(face, reply) => {
-                        ws.set_all_faces(face, cx);
-                        let _ = reply.send("ok".into());
+                        ws.turn_all_faces(face, reply, cx);
                     }
                     Req::BenchChoose(n, reply) => {
                         let _ = reply.send(ws.bench_choose(n, cx));
