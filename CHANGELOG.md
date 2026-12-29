@@ -113,6 +113,9 @@ reaches 1.0. Until then, `0.x` minor bumps may include breaking changes.
 
 ### Files and history
 
+- **On Ubuntu 26.04 the times Claude's hook writes down are right.** Its `date` writes the
+  milliseconds .005 as 500, so for the first tenth of every second a question or a reply
+  was recorded up to 0.9 s late. The hook now asks bash for the time.
 - **The copies of a brief take a tenth of the space on btrfs and XFS.** Every save keeps
   the page as it was, and eight copies of one page were eight times its size. What they
   have in common is now on disk once. Copies made before this version stay as they are.

@@ -217,6 +217,19 @@ test('a terminal-face marker is not a bench, and neither is a marker from the fu
   assert.ok(r.ms < 3000);
 });
 
+test('no time is taken from a date program, whose milliseconds can be wrong', () => {
+  // Ubuntu 26.04's writes .005 as 500: a wait of one second ended after 322 ms.
+  const { env, state, dir } = scratch();
+  const bin = join(state, 'bin');
+  mkdirSync(bin);
+  writeFileSync(join(bin, 'date'), '#!/bin/sh\necho 1700000000500\n', { mode: 0o755 });
+  const before = Date.now();
+  const r = run(question, env, { PATH: `${bin}:${env.PATH}` });
+  assert.equal(r.status, 0);
+  const { at_ms } = lines(dir).at(-1);
+  assert.ok(at_ms >= before && at_ms <= Date.now(), `${at_ms} is not between ${before} and now`);
+});
+
 test('the answer file is named by the same filter the window applies', async () => {
   const { env, dir } = scratch();
   mkdirSync(join(dir, 'answers'), { recursive: true });

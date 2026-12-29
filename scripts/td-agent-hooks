@@ -51,7 +51,13 @@ inbound="$dir/inbound.jsonl"
 cap="${TD_INBOUND_CAP:-2097152}"
 case "$cap" in ''|*[!0-9]*) cap=2097152;; esac
 
-now_ms() { date +%s%3N; }
+# Bash's own clock, whose decimal point follows the locale. Ubuntu 26.04's `date`
+# writes the milliseconds .005 as 500, so for the first tenth of each second
+# `date +%s%3N` is up to 0.9 s late. Bash before 5 has no clock of its own.
+now_ms() {
+  local t="${EPOCHREALTIME:-}"
+  if [ -n "$t" ]; then t="${t/[.,]/}"; echo "${t%???}"; else date +%s%3N; fi
+}
 
 # One line, under an advisory lock: a question with previews is longer than a
 # pipe buffer, and two hooks can fire inside one second. The rotation happens
