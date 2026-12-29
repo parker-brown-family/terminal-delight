@@ -307,6 +307,17 @@ def import_source(source, subfolder="", revision="HEAD"):
                     raise ValueError("the GitHub link names a revision that this repository does not contain")
                 if subfolder.endswith("/SKILL.md") or subfolder == "SKILL.md":
                     subfolder = str(Path(subfolder).parent)
+            else:
+                # A branch other than the default one is known here only as
+                # origin/<branch>, and checkout --detach does not look there.
+                for ref in (revision, "origin/" + revision):
+                    check = subprocess.run(["git", "-C", str(temporary / "repo"), "rev-parse", "--verify", "--end-of-options", ref + "^{commit}"],
+                                           text=True, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=120)
+                    if check.returncode == 0:
+                        revision = check.stdout.strip()
+                        break
+                else:
+                    raise ValueError("this repository has no branch, tag or commit named " + revision)
             subprocess.run(["git", "-C", str(temporary / "repo"), "checkout", "--detach", revision],
                            check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=120)
             rev = subprocess.check_output(["git", "-C", str(temporary / "repo"), "rev-parse", "HEAD"], text=True, timeout=10).strip()

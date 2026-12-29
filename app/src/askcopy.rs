@@ -551,8 +551,14 @@ fn run_codex(plan: &CopyPlan, question: &str) -> Result<Answer, End> {
     t.send_text(&framed(question))?;
     t.close_input();
     let mut last_message = None;
+    // Codex says a dropped connection as an `error` and goes on: it connects
+    // again by itself, and `turn.completed` or `turn.failed` says how it ended.
+    let mut trouble: Option<String> = None;
     loop {
-        let m = t.next()?;
+        let m = match t.next() {
+            Ok(m) => m,
+            Err(why) => return Err(End::Failed(trouble.unwrap_or(why))),
+        };
         check_codex_item(&m)?;
         match m.get("type").and_then(Value::as_str) {
             Some("item.completed")
@@ -564,13 +570,17 @@ fn run_codex(plan: &CopyPlan, question: &str) -> Result<Answer, End> {
                     .map(str::to_string);
             }
             Some("turn.completed") => return codex_answer(last_message, &m),
-            Some("turn.failed") | Some("error") => {
+            Some(end @ ("turn.failed" | "error")) => {
                 let why = m
                     .pointer("/error/message")
                     .or_else(|| m.get("message"))
                     .and_then(Value::as_str)
-                    .unwrap_or("the copy failed");
-                return Err(End::Failed(why.to_string()));
+                    .unwrap_or("the copy failed")
+                    .to_string();
+                if end == "turn.failed" {
+                    return Err(End::Failed(why));
+                }
+                trouble = Some(why);
             }
             _ => {}
         }
@@ -1033,6 +1043,40 @@ mod tests {
         std::thread::sleep(Duration::from_millis(2500));
         assert!(!mark.exists(), "the copy acted after it was refused");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Codex reports a dropped connection as an `error`, connects again and
+    /// answers. The copy gave up at the first one.
+    #[test]
+    fn a_codex_copy_that_reconnects_still_answers() {
+        let dir = crate::testsync::Scratch::new("askcopy-codex");
+        let ask = |last: &str| {
+            let script = dir.path().join("codex");
+            crate::testsync::write_program(
+                &script,
+                &format!(
+                    "#!/bin/sh\n\
+                     if [ \"$1\" = --version ]; then echo 'codex-cli {}'; exit; fi\n\
+                     cat >/dev/null\n\
+                     echo '{{\"type\":\"error\",\"message\":\"Reconnecting... 1/5\"}}'\n\
+                     {last}\n",
+                    CODEX_PROVEN[0]
+                ),
+            );
+            let env = env(&[("PATH", "/usr/bin:/bin")]);
+            let p = plan(Program::Codex, &script, "s", None, dir.path(), &env);
+            run(&p, "what is left?")
+        };
+        let answered = ask(
+            r#"echo '{"type":"item.completed","item":{"type":"agent_message","text":"two tests"}}'
+echo '{"type":"turn.completed","usage":{"input_tokens":9}}'"#,
+        );
+        assert_eq!(answered.map(|a| a.text), Ok("two tests".to_string()));
+        let failed = ask(r#"echo '{"type":"turn.failed","error":{"message":"gone"}}'"#);
+        assert_eq!(failed, Err(End::Failed("gone".into())));
+        // Cut off after it, the trouble it told of is the reason.
+        let cut = ask("exit 1");
+        assert_eq!(cut, Err(End::Failed("Reconnecting... 1/5".into())));
     }
 
     /// The probe from the evidence file, as a test: a Claude copy of a session

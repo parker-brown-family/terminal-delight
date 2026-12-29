@@ -310,6 +310,14 @@ jobs:
         run: |
           sudo apt-get update -qq && sudo apt-get install -y -qq imagemagick
           node scripts/publish-robot-faces.mjs --check
+      # The hook, ledger and vitals scripts agents run, and the lab and bench
+      # that judge the app. Nothing ran these, so a change to the vitals script
+      # merged with four of its own tests failing.
+      - name: The scripts' own tests
+        run: |
+          node --test scripts/td-agent-hooks.test.mjs scripts/td-agent-ledger.test.mjs scripts/td-agent-vitals.test.mjs
+          python3 -m unittest discover -s scripts/lab -p 'test_*.py'
+          python3 -m unittest discover -s scripts/perf -p 'test_*.py'
       # The docs site reads the app's own help sheet and strings. A help row
       # it cannot read refuses the build, which went unseen until a release
       # candidate tried it (0.5.3's INBOX, composer and side-panel rows).
@@ -413,6 +421,10 @@ jobs:
         run: shellcheck scripts/release-meta.sh scripts/test-release-meta.sh install.sh scripts/test-install.sh
       - name: Prove the release policy against fixtures
         run: bash scripts/test-release-meta.sh
+      - name: No step hides a failure behind a pipe
+        run: python3 scripts/test_workflow_pipes.py
+      - name: Prove the landing script's decision on a suite
+        run: bash scripts/lib/merged-suite.test.sh
       - name: Prove the installer against a fake release
         run: bash scripts/test-install.sh
 
@@ -576,7 +588,12 @@ jobs:
 
       - name: Classify the tag and assemble its notes
         id: meta
-        run: bash scripts/release-meta.sh "$GITHUB_REF_NAME" | tee -a "$GITHUB_OUTPUT"
+        # Without pipefail the step's answer is tee's, and a tag the policy
+        # refused would go on to be published, as the latest release, with every
+        # setting below blank. scripts/test-release-meta.sh runs this very step.
+        run: |
+          set -o pipefail
+          bash scripts/release-meta.sh "$GITHUB_REF_NAME" | tee -a "$GITHUB_OUTPUT"
 
       - uses: actions/download-artifact@v8
         with:

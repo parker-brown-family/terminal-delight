@@ -167,7 +167,8 @@
      (#technical-keys): open the register that holds it, then go there. */
   var REGS = { brief: 'r-brief', story: 'r-story', technical: 'r-technical' };
   function openFromHash() {
-    var h = decodeURIComponent((location.hash || '').slice(1));
+    var h = (location.hash || '').slice(1);
+    try { h = decodeURIComponent(h); } catch (e) { /* a stray %: keep it as written */ }
     if (!h) return;
     if (REGS[h]) {
       var r = document.getElementById(REGS[h]);
@@ -193,6 +194,25 @@
      that alone; it never walks up to the article and back down, which is the
      defect that made a copy on the BFS articles return every register at
      once. */
+
+  /* Puts text on the clipboard and says whether it got there: a browser may
+     refuse (no permission, a page not served over https). */
+  function copy(text, then) {
+    window.__tdLastCopy = text;
+    if (!navigator.clipboard || !navigator.clipboard.writeText) { then(false); return; }
+    navigator.clipboard.writeText(text).then(function () { then(true); }, function () { then(false); });
+  }
+  /* Says it on the button for a moment. A second press while it is still said
+     starts the moment again, and the button always goes back to its own words. */
+  function sayOn(btn, words, ok, after) {
+    if (btn.__tdWas === undefined) btn.__tdWas = btn.lastChild.nodeValue;
+    clearTimeout(btn.__tdSaid);
+    btn.classList.toggle('done', ok); btn.lastChild.nodeValue = words;
+    btn.__tdSaid = setTimeout(function () {
+      btn.classList.remove('done'); btn.lastChild.nodeValue = btn.__tdWas;
+      if (after) after();
+    }, 1400);
+  }
 
   function toText(node) {
     var out = [];
@@ -228,14 +248,7 @@
       '', ''
     ].join('\n');
     var text = head + toText(panel);
-    var done = function () {
-      if (!btn) return;
-      var was = btn.lastChild.nodeValue;
-      btn.classList.add('done'); btn.lastChild.nodeValue = ' Copied';
-      setTimeout(function () { btn.classList.remove('done'); btn.lastChild.nodeValue = was; }, 1400);
-    };
-    if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(text).then(done, done);
-    window.__tdLastCopy = text;
+    copy(text, function (ok) { if (btn) sayOn(btn, ok ? ' Copied' : ' Not copied', ok); });
   }
 
   /* A command block carries one copy button, which takes the commands and
@@ -257,13 +270,11 @@
     /* comment lines are dropped: joined into one line, a # would silence every command after it */
     var text = (code || pre).textContent.split('\n').map(function (l) { return l.trim(); })
       .filter(function (l) { return l && l.charAt(0) !== '#'; }).join(' && ');
-    window.__tdLastCopy = text;
-    var done = function () {
-      pre.classList.remove('throb'); void pre.offsetWidth; pre.classList.add('throb');
-      b.classList.add('done'); b.lastChild.nodeValue = '✓ copied';
-      setTimeout(function () { pre.classList.remove('throb'); b.classList.remove('done'); b.lastChild.nodeValue = '⎘ copy'; }, 1400);
-    };
-    if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(text).then(done, done); else done();
+    copy(text, function (ok) {
+      pre.classList.remove('throb');
+      if (ok) { void pre.offsetWidth; pre.classList.add('throb'); }
+      sayOn(b, ok ? '✓ copied' : 'not copied', ok, function () { pre.classList.remove('throb'); });
+    });
   });
 
   document.addEventListener('click', function (e) {
@@ -316,12 +327,16 @@
     var lx = x.toLowerCase(), at = -1;
     for (var i = 0; i < words.length && at < 0; i++) at = lx.indexOf(words[i]);
     var start = Math.max(0, at - 40), piece = (start ? '…' : '') + x.slice(start, start + 160);
-    var safe = piece.replace(/&/g, '&amp;').replace(/</g, '&lt;');
-    words.forEach(function (w) {
-      if (w.length < 2) return;
-      safe = safe.replace(new RegExp('(' + w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + ')', 'ig'), '<mark>$1</mark>');
-    });
-    return safe;
+    var safe = function (s) { return s.replace(/&/g, '&amp;').replace(/</g, '&lt;'); };
+    /* All the words in one pass over the text itself: a pass per word would go
+       on to find "mark" or "amp" in what the pass before had written. The
+       longest first, so a word inside another does not cut it short. */
+    var said = words.filter(function (w) { return w.length > 1; }).sort(function (a, b) { return b.length - a.length; })
+      .map(function (w) { return w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'); });
+    if (!said.length) return safe(piece);
+    return piece.split(new RegExp('(' + said.join('|') + ')', 'i')).map(function (s, i) {
+      return i % 2 ? '<mark>' + safe(s) + '</mark>' : safe(s);
+    }).join('');
   }
   function openPalette() {
     if (!document.querySelector('.td-search')) return;

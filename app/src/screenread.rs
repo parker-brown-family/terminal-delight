@@ -134,8 +134,11 @@ pub fn wants_human_row(recent_rows: &[String]) -> Option<&str> {
 
 /// The row that made [`looks_blocked`] say yes — the evidence behind a failure
 /// row. Same one-walk contract as [`wants_human_row`].
+///
+/// Only the newest turn is looked at: an error the person has already answered
+/// by sending something is over, though its line stays on screen.
 pub fn blocked_row(recent_rows: &[String]) -> Option<&str> {
-    recent_rows
+    crate::hud::newest_turn(recent_rows)
         .iter()
         .rev()
         .find(|r| row_blocked(r))
@@ -295,19 +298,63 @@ pub fn looks_blocked(recent_rows: &[String]) -> bool {
     blocked_row(recent_rows).is_some()
 }
 
-/// Does this one row read as a wall? The row-level half of [`looks_blocked`],
-/// split out so the predicate and the evidence come from one walk — see
-/// [`wants_human_row`] for why that matters.
+/// Is this row the agent program's own error line? The row-level half of
+/// [`looks_blocked`], and what [`crate::hud`] reads an errored agent from.
+///
+/// It is read from how the line begins. The words alone are ordinary ones: over
+/// 5,809 finished turns kept on one machine, a reply that spoke of a rate limit
+/// or an overloaded server was taken for a failing agent 27 times, and there
+/// was no failing agent among them.
 pub fn row_blocked(text: &str) -> bool {
-    let t = text.trim().to_ascii_lowercase();
-    !t.is_empty()
-        && (t.contains("api error")
-            || t.contains("usage limit")
-            || t.contains("credit balance")
-            || t.contains("oauth token")
-            || t.contains("rate_limit_error")
-            || t.contains("overloaded_error")
-            || t.contains("request timed out"))
+    /// How Claude Code's own lines begin, after the mark in front of them.
+    const BEGINS: [&str; 19] = [
+        "api error:",
+        "api error (",
+        "error: connection",
+        "credit balance",
+        "your credit balance",
+        "oauth token",
+        "login expired",
+        "login reached",
+        "request timed out",
+        "rate limit reached",
+        "rate limit exceeded",
+        "usage limit reached",
+        "claude usage limit",
+        "claude ai usage limit",
+        "you've reached your usage limit",
+        "you've hit your",
+        "5-hour limit reached",
+        "session limit reached",
+        "weekly limit reached",
+    ];
+    /// What an API calls these, a word nobody writes in a sentence.
+    const NAMES: [&str; 2] = ["rate_limit_error", "overloaded_error"];
+    /// Codex prints an error of its own as `■ message` at the left edge. It
+    /// says "that command is disabled just now" the same way, so the message
+    /// must be about the service.
+    const CODEX: [&str; 7] = [
+        "limit",
+        "stream",
+        "status",
+        "capacity",
+        "overloaded",
+        "too many requests",
+        "connection",
+    ];
+    let row = text.to_lowercase();
+    if let Some(said) = row.strip_prefix('\u{25a0}') {
+        return said.starts_with(char::is_whitespace) && CODEX.iter().any(|w| said.contains(w));
+    }
+    let said = row.trim_start_matches(|c: char| {
+        c.is_whitespace() || matches!(c, '\u{23bf}' | '\u{25cf}' | '\u{23fa}' | '\u{2502}')
+    });
+    // `529 overloaded, retrying`: the status first, then its meaning.
+    let status = ["429 ", "529 "].iter().any(|n| said.starts_with(n))
+        && ["overloaded", "too many requests", "rate limit"]
+            .iter()
+            .any(|w| said.contains(w));
+    status || BEGINS.iter().any(|b| said.starts_with(b)) || NAMES.iter().any(|n| said.contains(n))
 }
 
 /// Mark which rows belong to *the user's own turn*, spanning a wrapped multi-line
@@ -1941,6 +1988,48 @@ mod tests {
             wants_human_row(&rows(&["just output", "more output"])),
             None
         );
+    }
+
+    /// Lines of real replies, each of which marked its agent as failing.
+    #[test]
+    fn a_reply_about_errors_is_not_an_error() {
+        for said in [
+            "\u{25cf} The rate limit is now read from the header, not guessed.",
+            "  so a rate limit no longer ends the run, and API errors are retried",
+            "  API error handling moved to one place",
+            "\u{25cf} The method is overloaded for both types.",
+            "  | Too many requests | 429 | retried after a pause |",
+            "\u{25a0} '/model' is disabled while a task is in progress.",
+        ] {
+            assert!(!row_blocked(said), "{said:?}");
+        }
+        for wall in [
+            "\u{25cf} API Error: Connection lost mid-response. The response above may be incomplete.",
+            "  \u{23bf}  API Error (529 {\"type\":\"error\"}) \u{b7} Retrying in 5 seconds",
+            "\u{25cf} Login expired \u{b7} Please run /login",
+            "\u{25a0} You've hit your usage limit.",
+            "\u{25a0} exceeded retry limit, last status: 429 Too Many Requests",
+        ] {
+            assert!(row_blocked(wall), "{wall:?}");
+        }
+    }
+
+    #[test]
+    fn an_error_already_answered_is_over() {
+        let mut screen = vec![
+            "\u{276f} fix the build",
+            "",
+            "  \u{23bf}  API Error: 529 overloaded_error",
+            "",
+        ];
+        assert!(looks_blocked(&rows(&screen)));
+        screen.extend(["\u{276f} try again", "", "\u{25cf} Fixed.", ""]);
+        assert!(!looks_blocked(&rows(&screen)));
+        // Words waiting in the input box have been sent to nobody.
+        let rule = "\u{2500}".repeat(20);
+        let mut waiting = screen[..4].to_vec();
+        waiting.extend([rule.as_str(), "\u{276f} try ag", rule.as_str()]);
+        assert!(looks_blocked(&rows(&waiting)));
     }
 
     #[test]

@@ -49,10 +49,13 @@
      "on a heading" landed on a hidden row. Reported 0 x 0, which the Rust side
      already reads as not laid out. */
   function drawerHides(el) {
-    var d = el.closest('details:not([open])');
-    if (!d) return false;
-    var s = el.closest('summary');
-    return !(s && s.parentElement === d);
+    /* Every closed drawer around it, not the nearest alone: the summary of a
+       closed drawer is drawn, unless that drawer is itself inside a closed one. */
+    for (var d = el.closest('details:not([open])'); d; d = d.parentElement && d.parentElement.closest('details:not([open])')) {
+      var s = d.querySelector(':scope > summary');
+      if (!s || !s.contains(el)) return true;
+    }
+    return false;
   }
 
   function box(el, dx, dy) {

@@ -22,6 +22,7 @@
 import { createRequire } from 'node:module';
 import { existsSync, mkdirSync } from 'node:fs';
 const PW_CANDIDATES = [
+  process.env.TD_PLAYWRIGHT || '',
   '/home/parker/BROWN-FAMILY-SPORTS/Software/wellness-with-kate-site/node_modules/playwright/index.js',
   '/home/parker/ai-garrison/node_modules/playwright/index.js',
 ];
@@ -257,13 +258,12 @@ for (const [path, name] of [['/info', 'info'], [DOCS + '/', 'docs-index'], [DOCS
   ok('ctrl+k opens the search palette', await page.evaluate(() => !!document.querySelector('.td-pal.open')));
   await page.keyboard.type('bench');
   ok('palette finds Workbench', await page.evaluate(() => [...document.querySelectorAll('.td-pal li')].some(li => /Workbench/.test(li.textContent))));
-  /* Full text: a phrase that appears only in a table row of the Install
-     page's Technical register is found, and opening it lands in that
-     register at that heading. */
+  /* Full text: a phrase no title or heading holds is found in the pages that
+     say it, the Workbench's among them. */
   await page.fill('.td-pal input', 'bracketed paste');
   await page.waitForTimeout(150);
-  const hit = await page.evaluate(() => { const li = document.querySelector('.td-pal li'); return li ? li.textContent : ''; });
-  ok('search finds body text, not only titles', /Workbench/.test(hit) && /bracketed paste/i.test(hit), hit.slice(0, 120));
+  const hits = await page.evaluate(() => [...document.querySelectorAll('.td-pal li')].map(li => li.textContent));
+  ok('search finds body text, not only titles', hits.some(h => /Workbench/.test(h)) && hits.every(h => /bracketed|paste/i.test(h)), hits.join(' | ').slice(0, 200));
   await page.fill('.td-pal input', 'cargo install');
   await page.waitForTimeout(150);
   await Promise.all([page.waitForURL(/\/install#/, { timeout: 5000 }).catch(() => null), page.keyboard.press('Enter')]);
@@ -427,6 +427,67 @@ for (const path of ['/info', DOCS + '/', DOCS + '/workbench', DOCS + '/install']
   await page.click('#brief .reg-head .td-copy');
   const reg = await page.evaluate(() => window.__tdLastCopy || '');
   ok('install: register copy carries the commands without a button label', reg.includes('chmod +x terminal-delight-x86_64.AppImage') && !/\nCopy\n|Copy$/.test(reg), reg.slice(-200));
+  await ctx.close();
+}
+
+// when something goes wrong or a reader is quick: a second theme before the
+// first has loaded, a refused clipboard, a stray % in the address, a graphics
+// card that lets go of the page
+{
+  const slow = (page, re) => page.route(re, async r => { await new Promise(k => setTimeout(k, 700)); await r.continue().catch(() => {}); });
+  const { ctx, page } = await open(DOCS + '/install', { prefs: { theme: 'glass', crt: 'off' } });
+  await slow(page, /bg\/gruvbox\.webp/);
+  const wall = await page.evaluate(async () => {
+    const was = window.__tdDocs.current();
+    window.__tdDocs.setTheme('gruvbox'); window.__tdDocs.setTheme(was);
+    await new Promise(k => setTimeout(k, 1500));
+    return { was, now: document.querySelector('.backdrop .layer.on').dataset.name };
+  });
+  ok('docs: a theme put back while its wallpaper loads keeps its own', wall.now === wall.was, JSON.stringify(wall));
+  await page.keyboard.press('Control+k');
+  await page.fill('.td-pal input', 'terminal mark');
+  await page.waitForTimeout(400);
+  const snips = await page.evaluate(() => [...document.querySelectorAll('.td-pal .snip')].map(s => s.textContent));
+  ok('search: a word that is also a tag is marked, not broken', snips.length > 0 && !snips.some(t => /mark>|<\/?mark/.test(t)), snips[0]);
+  await page.keyboard.press('Escape');
+  await page.click('label[for="r-brief"]');
+  const label = sel => page.evaluate(s => document.querySelector(s).textContent.trim(), sel);
+  const said = await label('#brief .reg-head .td-copy');
+  await page.click('#brief .reg-head .td-copy');
+  await page.waitForTimeout(300);
+  await page.click('#brief .reg-head .td-copy');
+  await page.waitForTimeout(1900);
+  ok('copy pressed twice goes back to its own words', await label('#brief .reg-head .td-copy') === said, await label('#brief .reg-head .td-copy'));
+  await page.evaluate(() => { navigator.clipboard.writeText = () => Promise.reject(new Error('refused')); });
+  await page.click('#brief pre.cmd [data-copy-code]');
+  await page.waitForTimeout(200);
+  ok('copy says so when the browser refuses', await label('#brief pre.cmd [data-copy-code]') === 'not copied', await label('#brief pre.cmd [data-copy-code]'));
+  await ctx.close();
+}
+{
+  const { ctx, page } = await open(DOCS + '/', { prefs: { theme: 'glass', crt: 'off' } });
+  await page.waitForTimeout(500);
+  await page.route(/reel\/gruvbox\.mp4/, async r => { await new Promise(k => setTimeout(k, 700)); await r.continue().catch(() => {}); });
+  const reel = await page.evaluate(async () => {
+    const was = window.__tdDocs.current();
+    window.__tdDocs.setTheme('gruvbox'); await new Promise(k => setTimeout(k, 50)); window.__tdDocs.setTheme(was);
+    await new Promise(k => setTimeout(k, 3500));
+    return { was, now: window.__tdReel.shown().getAttribute('data-name') };
+  });
+  ok('docs: and the reel keeps its own take', reel.now === reel.was, JSON.stringify(reel));
+  await ctx.close();
+}
+{
+  const { ctx, page, errors } = await open(DOCS + '/install#50%', { prefs: { theme: 'glass', crt: 'on' } });
+  ok('a stray % in the address leaves the page working', errors.length === 0 && await page.evaluate(() => !!window.__tdShell), errors.join(' | '));
+  ok('docs: the tube is up before the card is lost', await tubeLive(page));
+  const lost = await page.evaluate(async () => {
+    const cv = document.querySelector('canvas.td-tube');
+    cv.getContext('webgl2').getExtension('WEBGL_lose_context').loseContext();
+    await new Promise(k => setTimeout(k, 500));
+    return { tube: document.documentElement.dataset.tube || null, hidden: cv.hidden };
+  });
+  ok('docs: a lost graphics card shows the page itself', lost.tube === null && lost.hidden, JSON.stringify(lost));
   await ctx.close();
 }
 

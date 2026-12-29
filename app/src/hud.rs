@@ -165,8 +165,6 @@ pub struct AgentStatus {
     pub elapsed: Option<String>,
     /// Tokens reported for the current turn (normalised to a count).
     pub turn_tokens: Option<u64>,
-    /// Effort level if the agent prints one ("low" / "medium" / "high").
-    pub effort: Option<String>,
     /// What the agent says it is doing this instant — the `● Calling lean-ctx,
     /// terminal-delight 3 times…` line Claude Code prints above its spinner
     /// while a tool call is in flight. The bullet and the ellipsis stripped;
@@ -324,8 +322,6 @@ pub fn parse_status_line(rows: &[String]) -> AgentStatus {
                     st.turn_tokens = parse_tokens(f);
                 } else if is_time(&fl) {
                     st.elapsed = Some(f.to_string());
-                } else if fl.contains("effort") {
-                    st.effort = extract_effort(&fl);
                 }
             }
         } else if rowtext.to_ascii_lowercase().contains("tokens") {
@@ -340,7 +336,7 @@ pub fn parse_status_line(rows: &[String]) -> AgentStatus {
 
     st.state = if working {
         AgentState::Working
-    } else if lower.iter().any(|l| has_error(l)) {
+    } else if crate::screenread::looks_blocked(rows) {
         AgentState::Error
     } else if lower[asking_from(rows)..]
         .iter()
@@ -644,6 +640,25 @@ fn is_running_spinner(row: &str) -> bool {
             .any(|f| is_time(&f.to_ascii_lowercase()))
 }
 
+/// The rows below the last thing the person sent, or every row when nothing
+/// they sent is on screen. The input box is not part of what was sent.
+pub fn newest_turn(rows: &[String]) -> &[String] {
+    let sent = |r: &String| {
+        crate::screenread::is_human_input_line(r)
+            && !cursor_on_an_option(r)
+            && r.trim_start().chars().skip(1).any(|c| !c.is_whitespace())
+    };
+    let input_box = claude_box_at(rows)
+        .map(|(top, _)| top)
+        .or_else(|| codex_composer_at(rows))
+        .unwrap_or(rows.len());
+    let from = rows[..input_box]
+        .iter()
+        .rposition(sent)
+        .map_or(0, |i| i + 1);
+    &rows[from..]
+}
+
 fn is_blocked_prompt(l: &str) -> bool {
     const NEEDLES: [&str; 8] = [
         "do you want to proceed",
@@ -654,18 +669,6 @@ fn is_blocked_prompt(l: &str) -> bool {
         "press enter to continue",
         "waiting for your",
         "approve this",
-    ];
-    NEEDLES.iter().any(|n| l.contains(n))
-}
-
-/// Does a (lowercased) row look like a rate-limit / API error?
-fn has_error(l: &str) -> bool {
-    const NEEDLES: [&str; 5] = [
-        "rate limit",
-        "api error",
-        "overloaded",
-        "too many requests",
-        "error: connection",
     ];
     NEEDLES.iter().any(|n| l.contains(n))
 }
@@ -685,18 +688,6 @@ fn is_time(s: &str) -> bool {
         }
     }
     false
-}
-
-fn extract_effort(fl: &str) -> Option<String> {
-    if fl.contains("high") {
-        Some("high".into())
-    } else if fl.contains("medium") || fl.contains("med ") {
-        Some("medium".into())
-    } else if fl.contains("low") {
-        Some("low".into())
-    } else {
-        None
-    }
 }
 
 /// Pull a token count out of a "`↓ 59.0k tokens`"-style field. Handles k/M
@@ -830,7 +821,6 @@ mod tests {
         assert_eq!(st.gerund.as_deref(), Some("Accomplishing"));
         assert_eq!(st.elapsed.as_deref(), Some("13m 18s"));
         assert_eq!(st.turn_tokens, Some(59_000));
-        assert_eq!(st.effort.as_deref(), Some("high"));
     }
 
     #[test]
@@ -1178,6 +1168,29 @@ mod tests {
             let st = parse_status_line(&rows(&[row, idle]));
             assert_eq!(st.state, AgentState::Error, "{row}");
         }
+    }
+
+    /// An agent at rest under a reply about rate limits is at rest. It was
+    /// shown as failing, counted as needing its person, and a prompt sent to
+    /// it failed.
+    #[test]
+    fn a_reply_about_rate_limits_leaves_the_agent_at_rest() {
+        let idle = "? for shortcuts";
+        let st = parse_status_line(&rows(&[
+            "\u{276f} why did it stop?",
+            "\u{25cf} The API answered with a rate limit, so the client now waits.",
+            "  An overloaded server is retried the same way.",
+            idle,
+        ]));
+        assert_eq!(st.state, AgentState::Idle);
+        // An error the person has since sent a message past is over.
+        let st = parse_status_line(&rows(&[
+            "  \u{23bf}  API Error: 529 overloaded_error",
+            "\u{276f} try again",
+            "\u{25cf} Fixed.",
+            idle,
+        ]));
+        assert_eq!(st.state, AgentState::Idle);
     }
 
     /// The writer's last screen from #1527, from its transcript: a summary

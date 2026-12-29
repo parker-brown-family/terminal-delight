@@ -259,6 +259,26 @@ struct Entry {
     loading: bool,
 }
 
+impl Entry {
+    /// The harness is being asked. A list already in hand stays in use until
+    /// the new one is in: it is asked for again every minute and takes about
+    /// two seconds, and in those a chosen model could not be launched.
+    fn asking(&mut self) {
+        self.loading = true;
+        self.requested = Instant::now();
+        if !self.snapshot.ready {
+            self.snapshot.status = Status::Loading;
+        }
+    }
+
+    /// A person asked for the list again, so the one in hand is not trusted.
+    fn doubted(&mut self) {
+        self.requested = Instant::now() - EXPIRY;
+        self.snapshot.ready = false;
+        self.snapshot.status = Status::Loading;
+    }
+}
+
 fn cache() -> &'static Mutex<HashMap<Scope, Entry>> {
     static CACHE: OnceLock<Mutex<HashMap<Scope, Entry>>> = OnceLock::new();
     CACHE.get_or_init(|| Mutex::new(HashMap::new()))
@@ -298,10 +318,7 @@ pub fn snapshot(harness: Harness, cwd: &Path, shell_pid: Option<u32>) -> Snapsho
             })
             .is_ok()
     {
-        entry.loading = true;
-        entry.requested = Instant::now();
-        entry.snapshot.ready = false;
-        entry.snapshot.status = Status::Loading;
+        entry.asking();
         std::thread::spawn(move || {
             let _slot = DiscoverySlot;
             let result = discover(&scope);
@@ -365,7 +382,7 @@ pub fn retry(harness: Harness, cwd: &Path, shell_pid: Option<u32>) {
     let mut entries = cache().lock().unwrap_or_else(|error| error.into_inner());
     for (scope, entry) in entries.iter_mut() {
         if scope.harness == harness && scope.cwd == cwd && scope.shell_pid == shell_pid {
-            entry.requested = Instant::now() - EXPIRY;
+            entry.doubted();
         }
     }
 }
@@ -835,6 +852,35 @@ mod tests {
         assert_eq!(claude[1].efforts, None);
         assert!(claude[1].label.contains("version unknown"));
         assert_eq!(claude[2].efforts, Some(vec![]));
+    }
+
+    /// The list is asked for again every minute while the composer is up, and
+    /// Enter in those two seconds said the chosen model was unavailable.
+    #[test]
+    fn a_list_in_hand_is_used_while_it_is_asked_for_again() {
+        let mut entry = Entry {
+            snapshot: Snapshot {
+                models: vec![Model::agent_default()],
+                status: Status::Ready,
+                ready: true,
+            },
+            requested: Instant::now() - EXPIRY,
+            loading: false,
+        };
+        entry.asking();
+        assert!(entry.loading && entry.requested.elapsed() < EXPIRY);
+        assert!(entry.snapshot.ready);
+        assert!(matches!(entry.snapshot.status, Status::Ready));
+        // Asked for by a person, it waits for the answer and says so.
+        entry.doubted();
+        assert!(entry.requested.elapsed() >= EXPIRY);
+        assert!(!entry.snapshot.ready);
+        assert!(matches!(entry.snapshot.status, Status::Loading));
+        // After a failure there is nothing in hand to go on with.
+        entry.snapshot.status = Status::Unavailable("missing model ID".into());
+        entry.asking();
+        assert!(!entry.snapshot.ready);
+        assert!(matches!(entry.snapshot.status, Status::Loading));
     }
 
     #[test]

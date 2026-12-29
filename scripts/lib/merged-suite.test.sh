@@ -2,7 +2,7 @@
 # The merged-suite decision, driven with a fake cargo: clean, a flake, a real
 # failure, a suite that never reached a result, and a failure that cannot be
 # retried by name. Run: bash scripts/lib/merged-suite.test.sh
-set -u
+set -uo pipefail # as land.sh, which sources it, has it
 here=$(cd "$(dirname "$0")" && pwd)
 # shellcheck source=merged-suite.sh
 . "$here/merged-suite.sh"
@@ -23,7 +23,9 @@ if [ "${2:-}" = "--locked" ] && [ "${3:-}" = "--no-fail-fast" ]; then
 fi
 name="${5:-}"
 case " $PASSES_ALONE " in
-  *" $name "*) echo "test $name ... ok"; echo "test result: ok. 1 passed; 0 failed"; exit 0 ;;
+  # The other test binaries still run after the one that holds the test.
+  *" $name "*) echo "test $name ... ok"; echo "test result: ok. 1 passed; 0 failed"; sleep 0.1
+    echo "test result: ok. 0 passed; 0 failed; 60 filtered out" || exit 101; exit 0 ;;
   *) echo "test $name ... FAILED"; echo "test result: FAILED. 0 passed; 1 failed"; exit 101 ;;
 esac
 EOF

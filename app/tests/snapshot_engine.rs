@@ -1500,6 +1500,46 @@ fn a_concur_zone_in_the_markup_is_not_concur_support() {
     rig.done();
 }
 
+/// A closed drawer shows its own heading and nothing else. A drawer inside it
+/// is closed with it, heading and all, though the browser still lays it out
+/// and answers with a box: a note button drawn there stands over other text.
+#[test]
+fn a_drawer_inside_a_closed_drawer_has_no_place() {
+    let Some(mut rig) = Rig::new("drawers", Html::default(), Duration::from_secs(300)) else {
+        return;
+    };
+    let dir = scratch("drawers");
+    let page = dir.join("drawers.html");
+    std::fs::write(
+        &page,
+        "<!DOCTYPE html><html><body>\
+         <details><summary class=\"notable\" data-nid=\"outer\">outer</summary>\
+           <details><summary class=\"notable\" data-nid=\"inner\">inner</summary>\
+             <p class=\"notable\" data-nid=\"deep\">deep</p></details></details>\
+         <details open><summary>open</summary>\
+           <details><summary class=\"notable\" data-nid=\"shown\">shown</summary>x</details></details>\
+         </body></html>",
+    )
+    .unwrap();
+    let layout = rig.open(&page, NARROW).unwrap();
+    let placed: Vec<(&str, bool)> = layout
+        .anchors
+        .iter()
+        .map(|a| (a.nid.as_str(), a.rect.is_some()))
+        .collect();
+    assert_eq!(
+        placed,
+        vec![
+            ("outer", true),
+            ("inner", false),
+            ("deep", false),
+            ("shown", true)
+        ]
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+    rig.done();
+}
+
 /// Every `<video>` and `<audio>` outside a dialog is reported with its box
 /// and the file it plays, resolved against the page as the browser resolves
 /// it: from `src`, or from the first `<source>`. A video a script feeds names

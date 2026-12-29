@@ -103,6 +103,20 @@ for tag in v0.4 v0.4.0-beta.1 v0.4.0-rc1 0.4.0 v0.4.0-rc.1-hotfix vfoo; do
     expect_refused "a tag outside the scheme publishes nothing ($tag)" "$tag" "$work/odd" "not vMAJOR"
 done
 
+# The publish job hands the script's lines to GitHub through a pipe, under
+# GitHub's own shell, `bash -e`, where a pipe answers with its last command. The
+# step must still fail on a refusal: what follows it creates the release.
+step="$(awk '/^      - name: Classify the tag/ { on = 1; next } on && /^      - / { exit }
+    on && /^        run: \|/ { body = 1; next } on && sub(/^        run: /, "") { print; next }
+    body { sub(/^          /, ""); print }' "$here/../.github/workflows/ci.yml")"
+if [ -z "$step" ]; then
+    echo "FAIL ci.yml has no step named 'Classify the tag…'"; fails=$((fails + 1))
+elif (cd "$here/.." && GITHUB_REF_NAME=vfoo GITHUB_OUTPUT="$work/ghout" bash -e -c "$step") >/dev/null 2>&1; then
+    echo "FAIL ci.yml's publish step passes a tag the policy refused"; fails=$((fails + 1))
+else
+    echo "ok   ci.yml's publish step stops at a refusal"
+fi
+
 # The real tree must at least parse: its version is a version this script accepts.
 real_version="$(sed -n 's/^version = "\(.*\)"$/\1/p' "$here/../app/Cargo.toml" | head -n1)"
 if [[ "v$real_version" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-rc\.[0-9]+)?$ ]]; then

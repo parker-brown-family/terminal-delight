@@ -39,8 +39,13 @@ panic_of() {
 }
 
 # Run one test alone; succeed only if it ran and passed.
+# Its whole output is taken before it is read: a grep that stops at the match
+# closes the pipe on the test binaries still to run, cargo fails for that, and
+# under land.sh's pipefail every flake would count as a failure.
 retry_alone() {
-  (cd "$1" && cargo test --locked -- --exact "$2" 2>&1) | grep -qE "test result: ok\. 1 passed"
+  local said
+  said=$(cd "$1" && cargo test --locked -- --exact "$2" 2>&1)
+  grep -qE "test result: ok\. 1 passed" <<<"$said"
 }
 
 merged_suite() {
