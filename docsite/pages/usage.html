@@ -2,8 +2,8 @@
 {
   "title": "Usage and vitals",
   "description": "The foot of the left bar shows how much of each AI subscription is left, from records written by small per-vendor collectors, and tints each provider's mark by whether the week is on pace. With no reading, a rail is hatched and says —, never 0%. The usage card has the detail.",
-  "updated": "2026-12-28",
-  "trueOf": "main at dad844fa (0.4.0); 0.5.0 parts from dev/0.5.0 at d9aa472d; corrected against dev/0.5.7 at 8fca5357",
+  "updated": "2026-12-29",
+  "trueOf": "main at dad844fa (0.4.0); 0.5.0 parts from dev/0.5.0 at d9aa472d; corrected against dev/0.5.7 at 6053edfd",
   "summary": "How much of each plan is left, and whether the week is on pace"
 }
 </script>
@@ -86,7 +86,7 @@
 </ol>
 <p>With no records yet: <code>nothing collected yet — press refresh</code>, a line on where records come from, and the folders it looked in.</p>
 <div>
-<p>The rails are a switch, <code>allowance</code>, in <a href="/ui-config">UI CONFIG</a>. The Clean design hides them along with the left bar. While they're hidden or the left bar is closed, the <code>…</code> menu (<code>CONFIG ▾</code> when the corner's glyphs are put away) carries a <code>▥ Allowance…</code> row that opens this card.<sup><a href="#s6">6</a></sup></p>
+<p>The rails are a switch, <code>allowance</code>, in <a href="/ui-config">UI CONFIG</a>. The Clean design hides them along with the left bar. While they're hidden or the left bar is closed, <b>Savings and usage</b> on the Maintenance page of <a href="/settings">Settings</a> opens this card.<sup><a href="#s6">6</a></sup></p>
 </div>
 
 <h3>The record</h3>
@@ -102,8 +102,16 @@
 }</code></pre>
 <p><code>id</code> is required. <code>percent</code> is a fraction from 0 to 1, spent. Also read: <code>tierLabel</code>, <code>usageStatusText</code>, <code>authHelpText</code>, <code>hasPromptStats</code> (false for a collector that sees only tokens, so today's line drops the prompt and session counts), <code>balance</code> (<code>remaining</code>, <code>funded</code>, <code>spent</code>, <code>currency</code>, <code>estimated</code>), <code>todayPrompts</code>, <code>todaySessions</code>, <code>todayTotalTokens</code>, <code>recentDays</code>, <code>modelUsage</code>, <code>totalPrompts</code>, <code>totalSessions</code>, <code>activeDays</code>. Anything that can write this file can put a subscription in the bar.<sup><a href="#s1">1</a></sup></p>
 
-<h3>Keepalive</h3>
-<p>Earlier builds could type into idle agents on a timer to keep their prompt cache warm. That was removed, along with the AWAY screen that went with it.</p>
+<h3 id="keep-warm">The prompt cache, and keeping it warm</h3>
+<p>Claude Code sends the whole conversation with every message. For an hour after the last one, the provider still holds it and reads it back cheaply. After that, the next message writes all of it again. A chip on a Claude Code pane's header shows where that stands: <code>◔ 42m · Ŧ83k</code> is warm for another 42 minutes and holds 83,000 tokens, and <code>◌ cold · Ŧ321k</code> means the next message writes 321,000 again.<sup><a href="#s7">7</a></sup></p>
+<p>Click the chip, or right-click the pane and choose <code>Keep warm…</code>, to keep it warm for 2, 4, 8, 16 or 24 hours. Terminal Delight then sends the agent a one-word job five minutes before the cache would go cold. It types only while the agent is at rest and you have not typed in the last minute, and never into a dialog or a permission prompt. The chip reads <code>♨ 7h52m · Ŧ199k</code> while it is on.</p>
+<ul>
+  <li>Only a person can switch it on. No MCP tool or <code>ctl</code> command does.</li>
+  <li>It stops, and the menu says why, if a ping finds the cache already cold or never reaches the conversation.</li>
+  <li>A pane kept warm may <a href="/rest">rest</a> but never sleeps. A pane marked read-only or off-limits can't be kept warm.</li>
+  <li>An account in usage overage gets a five-minute cache, which is refused.</li>
+</ul>
+<p>It has not yet been run overnight against a real conversation.</p>
 
 <h3>What would prove this wrong</h3>
 <p>If a row ever draws a full or empty rail for a subscription whose record has no limits, or a pace for a limit with no <code>resetsAt</code>, the absence rule above has failed.</p>
@@ -116,4 +124,5 @@
   <li id="s4">The card's and the hover's words: <a href="https://github.com/parker-brown-family/terminal-delight/blob/main/app/src/lang/chrome.rs">lang/chrome.rs</a>.</li>
   <li id="s5">The Grok collector: <a href="https://github.com/parker-brown-family/terminal-delight/blob/main/app/src/vendor/omarchy-agent-usage-grok">vendor/omarchy-agent-usage-grok</a>.</li>
   <li id="s6">0.5.0: the <code>allowance</code> switch in <a href="https://github.com/parker-brown-family/terminal-delight/blob/main/app/src/uiconfig.rs">uiconfig.rs</a> and <a href="https://github.com/parker-brown-family/terminal-delight/blob/main/app/ui/clean.toml">ui/clean.toml</a>; the <code>Allowance…</code> row in <a href="https://github.com/parker-brown-family/terminal-delight/blob/main/app/src/main.rs">main.rs</a>.</li>
+  <li id="s7">The clock: <a href="https://github.com/parker-brown-family/terminal-delight/blob/main/app/src/cacheclock.rs">cacheclock.rs</a>; when it pings and when it stops: <a href="https://github.com/parker-brown-family/terminal-delight/blob/main/app/src/keepwarm.rs">keepwarm.rs</a>; what it may type: <a href="https://github.com/parker-brown-family/terminal-delight/blob/main/docs/security/terminal-input.md">terminal-input.md</a>.</li>
 </ol>

@@ -2,8 +2,8 @@
 {
   "title": "Agent to agent",
   "description": "Agents in Terminal Delight see each other through its MCP server: the pane census, grep, another agent's tool calls, and notes on the glass. You decide which panes they may see, and an agent asks you for more. This page is the identities that tell panes apart, what one agent can see of another, and the traps that have picked the wrong pane before.",
-  "updated": "2026-11-01",
-  "trueOf": "main at dad844fa (0.4.0); 0.5.0 parts from dev/0.5.0 at d9aa472d",
+  "updated": "2026-12-29",
+  "trueOf": "main at dad844fa (0.4.0); 0.5.0 parts from dev/0.5.0 at d9aa472d; corrected against dev/0.5.7 at 6053edfd",
   "summary": "How agents find, read and address each other"
 }
 </script>
@@ -62,7 +62,7 @@
   <li><code>terminal-delight ctl bench say &lt;text&gt;</code> sends a line through the bench of the focused agent pane, or the first one showing its bench; <code>ctl bench type</code> leaves it in the composer unsent. Neither takes a named pane, and an off-limits pane takes nothing from them.</li>
   <li>When an agent is woken by a message from another session, its <a href="/workbench">bench</a> draws the turn as <code>WOKEN · A MESSAGE FROM …</code> rather than as something you said.</li>
 </ul>
-<p>In 0.4.0 Terminal Delight carries no chat between agents. When your harness passes messages between sessions, that's its own feature. A note is the one message inside Terminal Delight that can't go to the wrong pane.<sup><a href="#s5">5</a></sup></p>
+<p>Two agents talk only along a line you drew on the <a href="/threshing-floor">Threshing Floor</a>. When your harness passes messages between sessions, that's its own feature. A note is the one message inside Terminal Delight that can't go to the wrong pane.<sup><a href="#s5">5</a></sup></p>
 <div>
 <p>Two verbs carry words from one agent to another, each only along a line you drew on the <a href="/threshing-floor">Threshing Floor</a> from the caller's seat, and never to a pane nobody seated.</p>
 <ul>

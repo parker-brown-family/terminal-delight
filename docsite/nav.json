@@ -41,6 +41,10 @@
           "title": "Launching an agent"
         },
         {
+          "slug": "inbox",
+          "title": "Composer and inbox"
+        },
+        {
           "slug": "attention",
           "title": "Attention"
         },
@@ -101,6 +105,10 @@
           "title": "Documents"
         },
         {
+          "slug": "side-panel",
+          "title": "Side panel"
+        },
+        {
           "slug": "git-signal",
           "title": "Git signal"
         },
@@ -129,6 +137,10 @@
         {
           "slug": "skins",
           "title": "Skins"
+        },
+        {
+          "slug": "settings",
+          "title": "Settings"
         },
         {
           "slug": "ui-config",

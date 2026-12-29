@@ -2,15 +2,15 @@
 {
   "title": "Graveyard",
   "description": "The graveyard lists Claude Code and Codex conversations that are saved on disk but not running in any pane, after a crash, a reboot or a closed terminal. Click one to resume it in a new tab.",
-  "updated": "2026-11-01",
-  "trueOf": "main at dad844fa (0.4.0); 0.5.0 parts from dev/0.5.0 at d9aa472d",
+  "updated": "2026-12-29",
+  "trueOf": "main at dad844fa (0.4.0); 0.5.0 parts from dev/0.5.0 at d9aa472d; corrected against dev/0.5.7 at 6053edfd",
   "summary": "Resume agents that aren't running anywhere"
 }
 </script>
 
 <section data-register="brief">
 <p class="lede">Claude Code and Codex save every conversation to disk. When the terminal an agent was running in goes away (a crash, a reboot, a window you closed), the conversation is still there, just not running. The graveyard lists those.</p>
-<p>Click <code>🪦</code> in the bottom-right corner of the window, or <b>Session restore</b> in the <code>…</code> menu. Each row says what the conversation was about, where it ran and how long ago. Rows are grouped by project, and the chips across the top narrow them to one. Click one and it resumes in a new tab, in its own directory, where it left off.</p>
+<p>Click <code>🪦</code> in the bottom-right corner of the window, or <b>Recover agents</b> on the Archive page of <a href="/settings">Settings</a>. Each row says what the conversation was about, where it ran and how long ago. Rows are grouped by project, and the chips across the top narrow them to one. Click one and it resumes in a new tab, in its own directory, where it left off.</p>
 <p>Something you closed a minute ago is probably in the <a href="/left-bar#technical-the-bay">bay</a> instead, still running: <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Z</kbd> brings it back.</p>
 <p class="invite">Technical has what counts as dead and what a row shows.</p>
 </section>
@@ -31,7 +31,7 @@
 <pre><code>~/project  ·  3h ago  ·  7f3a91c2  ·  412 KB</code></pre>
 <p>Directory, age (<code>s</code>, <code>m</code>, <code>h</code> or <code>d</code>, one unit), the first eight characters of the conversation id, and size. With nothing to list: <code>No recoverable agents — every saved session is either live or already gone.</code> Click outside to close.</p>
 <div>
-<p>The <code>🪦</code> is one of the corner's glyphs that <a href="/ui-config">UI CONFIG</a> can put away, under <code>MENU GLYPHS</code>. The Clean and Standard designs start with it hidden. <code>Session restore</code> stays in the <code>…</code> menu either way.<sup><a href="#s3">3</a></sup></p>
+<p>The <code>🪦</code> is one of the corner's glyphs that <a href="/ui-config">UI CONFIG</a> can put away, under <code>MENU GLYPHS</code>. The Clean and Standard designs start with it hidden. <b>Recover agents</b>, on the Archive page of <a href="/settings">Settings</a>, is there either way.<sup><a href="#s3">3</a></sup></p>
 </div>
 
 <h3>Resurrect</h3>

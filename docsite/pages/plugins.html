@@ -2,15 +2,15 @@
 {
   "title": "Plugins",
   "description": "A Terminal Delight plugin is a small MCP server it launches on demand, found from a plugin.json in ~/.config/terminal-delight/plugins. Two run today: harvesting a dead agent's session from the graveyard into a .cdx package, and lean-ctx token savings on the usage card.",
-  "updated": "2026-11-01",
-  "trueOf": "main at dad844fa (0.4.0); 0.5.0 parts from dev/0.5.0 at d9aa472d",
+  "updated": "2026-12-29",
+  "trueOf": "main at dad844fa (0.4.0); 0.5.0 parts from dev/0.5.0 at d9aa472d; corrected against dev/0.5.7 at 6053edfd",
   "summary": "MCP servers it launches on demand"
 }
 </script>
 
 <section data-register="brief">
 <p class="lede">Terminal Delight is an MCP client as well as a server. A plugin is a small program that speaks MCP over stdin and stdout. Terminal Delight finds it from a manifest, starts it when you use one of its actions, and stops it when the call returns.</p>
-<p>To install one, put a <code>plugin.json</code> naming its command in <code>~/.config/terminal-delight/plugins/&lt;name&gt;/</code>. The <code>🧩</code> button in the footer, or <code>Plugins</code> in its <code>…</code> menu, lists what's installed, and a new manifest shows up the next time you open it.</p>
+<p>To install one, put a <code>plugin.json</code> naming its command in <code>~/.config/terminal-delight/plugins/&lt;name&gt;/</code>. The <code>🧩</code> button in the footer, or the Labs page of <a href="/settings">Settings</a>, lists what's installed, and a new manifest shows up the next time you open it.</p>
 <p>Two actions run today. The <code>⬇ .cdx</code> button on a <a href="/graveyard">graveyard</a> card harvests that dead agent's session into a <code>.cdx</code> package, using context-delight's <code>cdx-mcp</code>. The <code>savings</code> face of the <a href="/usage">usage card</a> shows lean-ctx's token savings, using <code>leanctx-mcp</code>. The panel lists any other plugin's actions, but can't run them yet.</p>
 <p class="invite">Technical has the manifest format and how a call is made.</p>
 </section>

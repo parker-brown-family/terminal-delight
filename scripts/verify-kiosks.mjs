@@ -143,8 +143,10 @@ for (const k of KIOSKS) {
   /* Same storage, different page: this is the thing that did not exist
      before — a theme chosen on one kiosk being worn by the next. */
   await page.goto(BASE + '/omarchy.html', { waitUntil: 'domcontentloaded' });
-  const carried2 = await page.evaluate(() => document.documentElement.getAttribute('data-theme'));
-  check('the pick travels to omarchy', carried2 === 'tokyo-night', `data-theme=${carried2}`);
+  /* the Omarchy page wears the docs' shell, where data-theme is glass or paper
+     and the theme's own name is data-palette */
+  const carried2 = await page.evaluate(() => document.documentElement.getAttribute('data-palette'));
+  check('the pick travels to omarchy', carried2 === 'tokyo-night', `data-palette=${carried2}`);
 
   /* And the cabinets do NOT get repainted: the TV keeps its own brass. A root
      paint would have silently replaced it with the palette's. */
@@ -275,24 +277,26 @@ for (const k of KIOSKS) {
   await page.close();
 }
 
-/* ---- 4d. reduced motion keeps the theme and the picker, drops the flight - */
+/* ---- 4d. reduced motion keeps the theme and the picker, and nothing drifts --
+   The picker that flew into a dock beside the page is gone: the header's theme
+   button is on the screen all the way down, so it is what is looked for. */
 {
   const calm = await browser.newContext({ reducedMotion: 'reduce', viewport: { width: 1440, height: 900 } });
   const page = await calm.newPage();
   await page.goto(BASE + '/omarchy.html', { waitUntil: 'domcontentloaded' });
   await page.waitForTimeout(350);
   const worn = () => page.evaluate(() => ({
-    theme: document.documentElement.getAttribute('data-theme'),
-    dock: getComputedStyle(document.getElementById('railDock')).pointerEvents !== 'none',
-    still: getComputedStyle(document.getElementById('backdrop')).transform === 'none' && !document.body.classList.contains('choreo-on'),
+    theme: document.documentElement.getAttribute('data-palette'),
+    picker: (() => { const b = document.querySelector('.td-themebtn').getBoundingClientRect(); const hit = document.elementFromPoint(b.x + b.width / 2, b.y + b.height / 2); return b.width > 0 && !!hit && !!hit.closest('.td-themebtn'); })(),
+    wall: JSON.stringify(document.querySelector('.backdrop').getBoundingClientRect()),
   }));
   const top = await worn();
-  await page.evaluate(() => scrollTo({ top: document.documentElement.scrollHeight / 2, behavior: 'instant' }));
+  await page.evaluate(() => { const t = document.getElementById('tube'); t.scrollTo({ top: t.scrollHeight / 2, behavior: 'instant' }); });
   await page.waitForTimeout(350);
   const half = await worn();
   check('reduced motion: the theme still follows the scroll', half.theme !== top.theme, `${top.theme} -> ${half.theme}`);
-  check('reduced motion: the picker is there past the headline', half.dock && !top.dock, `top=${top.dock} half=${half.dock}`);
-  check('reduced motion: nothing drifts', top.still && half.still);
+  check('reduced motion: the picker is there past the headline', half.picker && top.picker, `top=${top.picker} half=${half.picker}`);
+  check('reduced motion: nothing drifts', top.wall === half.wall, `${top.wall} -> ${half.wall}`);
   await calm.close();
 }
 

@@ -1,5 +1,5 @@
 /* ==========================================================================
-   Components the docs pages share, on top of td-shell.css. One copy, so a
+   Components the docs pages share, on top of the shell in docs.css. One copy, so a
    page's content file carries words and structure, and never styling.
    ========================================================================== */
 
@@ -84,12 +84,7 @@ li.in-dev { padding-left: 12px; }
 .defs dt { font: 600 13.5px/1.5 var(--mono); color: var(--phos); }
 .defs dd { margin: 0; color: var(--ink); }
 
-/* search results carry a snippet and where they sit */
-.td-pal li { flex-wrap: wrap; }
-.td-pal li .snip { flex-basis: 100%; font-size: 12.5px; line-height: 1.45; color: var(--ink-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.td-pal li .snip mark { background: none; color: var(--acc-2); font-weight: 600; }
-
-@media (max-width: 900px) {
+@media (max-width: 960px) {
   .three, .map { grid-template-columns: minmax(0, 1fr); }
   .defs { grid-template-columns: minmax(0, 1fr); gap: 2px 0; }
   .defs dd { margin-bottom: 8px; }
