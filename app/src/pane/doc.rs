@@ -1931,12 +1931,13 @@ impl TerminalView {
     /// the square would stay stuck to the pointer when it came back.
     pub(super) fn on_float_release_out(
         &mut self,
-        _ev: &MouseUpEvent,
+        ev: &MouseUpEvent,
         _w: &mut Window,
         cx: &mut Context<Self>,
     ) {
         self.float_drag_end(cx);
         self.doc_face_release(cx);
+        self.program_mouse_up(ev.position, ev.modifiers);
     }
 
     /// The pointer's shape over the square's edges: a resize arrow while the
