@@ -29,7 +29,19 @@ jobs:
       run:
         working-directory: app
     steps:
+      # A scheduled run checks out the default branch, which is released code. The
+      # pin and the lints that matter are on the newest dev/* branch.
+      - name: Find the newest dev branch
+        id: branch
+        working-directory: .
+        run: |
+          set -euo pipefail
+          branch=$(git ls-remote --heads "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" 'refs/heads/dev/*' | sed 's|.*refs/heads/||' | sort -V | tail -1)
+          echo "ref=${branch:-$GITHUB_REF_NAME}" >>"$GITHUB_OUTPUT"
+
       - uses: actions/checkout@v5
+        with:
+          ref: ${{ steps.branch.outputs.ref }}
 
       - name: Install Linux build dependencies
         run: |
