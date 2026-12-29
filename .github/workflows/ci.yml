@@ -425,6 +425,8 @@ jobs:
         run: python3 scripts/test_workflow_pipes.py
       - name: Prove the landing script's decision on a suite
         run: bash scripts/lib/merged-suite.test.sh
+      - name: Every guard the mutation script removes is still there to remove
+        run: python3 scripts/security/application-mutations.py --check
       - name: Prove the installer against a fake release
         run: bash scripts/test-install.sh
 

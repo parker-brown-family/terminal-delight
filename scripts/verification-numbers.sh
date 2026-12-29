@@ -26,7 +26,7 @@ count() { git grep -cE "$1" -- '*.rs' 2>/dev/null | awk -F: '{s+=$NF} END {print
 echo "tree at $(git rev-parse --short HEAD)"
 # Declarations in the source, not tests run: a normal `cargo test` skips the
 # ignored ones, and CI runs only the Restricted suite's.
-echo "  test declarations:     $(count '#\[(tokio::)?test\]') ($(count '#\[ignore') marked ignored)"
+echo "  test declarations:     $(count '#\[((tokio|gpui)::)?test(\(.*\))?\]') ($(count '#\[ignore') marked ignored)"
 echo "  folders with findings: $(find verify -mindepth 2 -maxdepth 2 -name findings.txt | wc -l)"
 echo "  models:                $(find verify -name '*.tla' | wc -l)"
 
