@@ -2878,6 +2878,8 @@ impl SavingsView {
     /// shape we expect (the caller shows the raw text as a status line instead).
     fn from_json(s: &str) -> Option<Self> {
         let v: serde_json::Value = serde_json::from_str(s.trim()).ok()?;
+        // The card is this number. An answer without it is not a zero.
+        let tokens_saved = v.get("tokens_saved")?.as_u64()?;
         let u = |k: &str| v.get(k).and_then(serde_json::Value::as_u64).unwrap_or(0);
         let f = |k: &str| v.get(k).and_then(serde_json::Value::as_f64).unwrap_or(0.0);
         let s_ = |k: &str| {
@@ -2931,7 +2933,7 @@ impl SavingsView {
             })
             .unwrap_or_default();
         Some(SavingsView {
-            tokens_saved: u("tokens_saved"),
+            tokens_saved,
             gain_pct: f("gain_pct") as f32,
             usd: f("usd"),
             score: u("score") as u32,
@@ -53777,6 +53779,9 @@ mod tests {
         assert_eq!(v.top_files[0].saved, 10131759);
         // garbage / wrong shape → None (caller shows raw text instead)
         assert!(SavingsView::from_json("not json").is_none());
+        // and an answer with no total is not a total of zero
+        assert!(SavingsView::from_json(r#"{"ok": false, "gain_pct": 0.0}"#).is_none());
+        assert!(SavingsView::from_json(r#"{"tokens_saved": null}"#).is_none());
     }
 
     fn leaf_ids(t: &Tree<u32>) -> Vec<u32> {

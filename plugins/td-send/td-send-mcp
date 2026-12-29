@@ -22,7 +22,7 @@ import sys
 
 PROTOCOL = "2024-11-05"
 NAME = "td-send"
-VERSION = "0.1.0"
+VERSION = "0.1.1"
 
 # terminal classes td-send accepts (mirrors its guard; used only to pre-filter
 # the workspace sweep so refusals don't spam notifications)
@@ -34,8 +34,17 @@ def _td_send_bin():
     p = shutil.which("td-send")
     if p:
         return p
-    local = os.path.expanduser("~/.local/bin/td-send")
-    return local if os.path.isfile(local) else None
+    # Beside this file in a checkout, or where an older installer put it.
+    here = os.path.dirname(os.path.realpath(__file__))
+    for c in (os.path.join(here, "..", "..", "scripts", "td-send"),
+              os.path.expanduser("~/.local/bin/td-send")):
+        if os.access(c, os.X_OK) and os.path.isfile(c):
+            return os.path.normpath(c)
+    return None
+
+
+MISSING = ("td-send is not on PATH: copy scripts/td-send from Terminal Delight's "
+           "source into ~/.local/bin")
 
 
 def _hypr(cmd):
@@ -72,10 +81,12 @@ def _send_one(binp, address):
 def pull_workspace(_args):
     binp = _td_send_bin()
     if not binp:
-        return {"ok": False, "error": "td-send not installed (run scripts/install-send-hotkey.sh)"}
-    ws = _hypr(["activeworkspace"]) or {}
-    clients = _hypr(["clients"]) or []
-    active = ws.get("id")
+        return {"ok": False, "error": MISSING}
+    ws, clients = _hypr(["activeworkspace"]), _hypr(["clients"])
+    if not isinstance(ws, dict) or ws.get("id") is None or not isinstance(clients, list):
+        # Nothing was looked at, which is not the same as nothing to move.
+        return {"ok": False, "error": "Hyprland did not answer hyprctl, so no tile was looked at"}
+    active = ws["id"]
     tiles = [c for c in clients if _eligible(c, active)]
     results = [_send_one(binp, c["address"]) for c in tiles if c.get("address")]
     sent = sum(1 for r in results if r["ok"])
@@ -86,7 +97,7 @@ def pull_workspace(_args):
 def send_window(args):
     binp = _td_send_bin()
     if not binp:
-        return {"ok": False, "error": "td-send not installed (run scripts/install-send-hotkey.sh)"}
+        return {"ok": False, "error": MISSING}
     addr = (args or {}).get("address", "")
     if not addr:
         return {"ok": False, "error": "address required (hyprctl clients -j .address)"}
