@@ -13,41 +13,18 @@
   <meta property="og:description" content="A GPU-native Linux terminal that reads your coding agents' own transcripts and shows you which one needs you." />
   <meta property="og:type" content="website" />
   <meta property="og:url" content="https://terminal-delight.brownfamilysports.com/info" />
-  <meta property="og:image" content="https://terminal-delight.brownfamilysports.com/assets/crt-wall.png" />
+  <meta property="og:image" content="https://terminal-delight.brownfamilysports.com/assets/shots/desk-pull-request.webp" />
   <meta name="twitter:card" content="summary_large_image" />
 
-  <!-- mode before first paint: the reader's last pick, else their OS -->
-  <script>(function(){var s={};try{s=JSON.parse(localStorage.getItem('td-shell'))||{}}catch(e){}var r=document.documentElement;r.dataset.theme=s.theme||(matchMedia('(prefers-color-scheme: light)').matches?'paper':'glass');r.dataset.crt=s.crt||r.dataset.crtDefault||'off';})();</script>
-
   <link rel="stylesheet" href="/assets/fonts/fonts.css" />
-  <link rel="stylesheet" href="/assets/td-shell.css" />
+  <link rel="stylesheet" href="/assets/td-docs.css" />
+  <link rel="stylesheet" href="/assets/docs.css" />
+  <link rel="stylesheet" href="/assets/td-site.css" />
+  <script src="/assets/kiosk-theme.js"></script>
+  <!-- before first paint: glass or paper, the tube, the wallpaper, and the theme's colours -->
+  <script>(function(){var s={};try{s=JSON.parse(localStorage.getItem('td-shell'))||{}}catch(e){}var r=document.documentElement;r.dataset.theme=s.theme||(matchMedia('(prefers-color-scheme: light)').matches?'paper':'glass');r.dataset.crt=s.crt||r.dataset.crtDefault||'off';r.dataset.wall=s.wall||'on';var K=window.TD_KIOSK;if(!K)return;var p=K.resolve().palette,el=document.createElement('style');el.id='td-palette';el.textContent=':root{'+K.VARS.map(function(k){return'--'+k+':'+p[k]}).join(';')+'}';document.head.appendChild(el);r.dataset.palette=p.name;})();</script>
 
   <style>
-    /* ------------------------------------------------------------ kiosk */
-    .td-kiosk { max-width: 1120px; margin: 0 auto; padding: 0 48px; }
-    /* The divider is 2px, not a hairline: the barrel samples nearest-pixel,
-       and a 1px rule under it breaks into dashes. */
-    .stop { padding: 84px 0 88px; background: linear-gradient(var(--line), var(--line)) left bottom / 100% 2px no-repeat; }
-    .stop:last-of-type { background: none; }
-    .stop-head { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.25fr); gap: 20px 56px; align-items: start; margin-bottom: 34px; }
-    .stop-head .n { font: 600 12px/1 var(--mono); letter-spacing: .16em; color: var(--ink-3); text-transform: uppercase; margin-bottom: 12px; }
-    .stop-head h2 { margin: 0; font: 800 clamp(30px, 3.6vw, 42px)/1.05 var(--mono); letter-spacing: -.02em; color: var(--phos); }
-    .stop-head p { margin: 0; font-size: 17.5px; line-height: 1.62; color: var(--ink-2); }
-    .stop-head p b { color: var(--ink); font-weight: 600; }
-    .more { display: inline-flex; gap: 8px; align-items: center; margin-top: 14px; font: 600 13px/1 var(--mono); color: var(--acc-2); text-decoration: none; }
-    .more:hover { text-decoration: underline; text-underline-offset: 4px; }
-
-    /* hero */
-    .hero { padding-top: 64px; text-align: center; }
-    .hero .kick { font: 600 12px/1 var(--mono); letter-spacing: .28em; color: var(--ink-3); text-transform: uppercase; }
-    .hero h1 { margin: 18px 0 0; font: 800 clamp(46px, 8.4vw, 104px)/.95 var(--mono); letter-spacing: -.045em; color: var(--phos); }
-    .hero h1 .cur { display: inline-block; width: .5em; height: .82em; margin-left: .06em; vertical-align: -.04em; background: var(--acc); animation: td-blink 1.06s steps(1) infinite; }
-    :root[data-theme="glass"] .hero h1 .cur { box-shadow: 0 0 24px var(--glow); }
-    .hero .lede { max-width: 640px; margin: 22px auto 0; font-size: clamp(18px, 2vw, 21px); line-height: 1.55; color: var(--ink); }
-    .hero .cta { display: flex; justify-content: center; flex-wrap: wrap; gap: 10px; margin-top: 30px; }
-    .hero .cta .td-btn { height: 42px; padding: 0 18px; font-size: 14px; }
-    @media (prefers-reduced-motion: reduce) { .hero h1 .cur { animation: none; } }
-
     /* td-window:start (the docs read the drawn window from here to td-window:end: docsite/build.mjs) */
     /* ----------------------------------------------- the drawn window
        Every colour here is one of the app's own theme values, read from
@@ -230,11 +207,11 @@
     /* td-window:end */
     /* ----------------------------------------------------- the wall */
     .cards { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; }
-    .agent { padding: 16px; border-radius: 12px; background: var(--bg-2); border: 1px solid var(--line); font: 12.5px/1.5 var(--mono); box-shadow: var(--shadow); }
+    .agent { padding: 16px; border-radius: 12px; background: var(--well); border: 1px solid var(--line); font: 12.5px/1.5 var(--mono); }
     .agent header { display: flex; align-items: center; gap: 8px; }
     .agent header b { color: var(--ink); font-size: 14px; }
     .agent header span { margin-left: auto; font-size: 10.5px; letter-spacing: .08em; padding: 2px 6px; border-radius: 4px; border: 1px solid var(--line-2); color: var(--ink-2); }
-    .agent .proj { color: var(--ink-3); font-size: 11.5px; }
+    .agent .proj { color: var(--ink-2); font-size: 11.5px; }
     .agent .doing { margin: 12px 0; color: var(--ink-2); min-height: 3em; }
     .agent .state { display: inline-flex; align-items: center; gap: 7px; font-size: 11px; letter-spacing: .1em; text-transform: uppercase; }
     .agent .state::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: currentColor; }
@@ -243,10 +220,11 @@
     .agent.blocked .state::before { animation: w-hey .7s steps(1) infinite; }
     .agent.done .state { color: var(--ink-2); }
     .bars { display: grid; gap: 6px; margin-top: 14px; }
-    .bars div { display: grid; grid-template-columns: 92px 1fr 34px; gap: 8px; align-items: center; font-size: 10px; letter-spacing: .06em; color: var(--ink-3); }
+    .bars div { display: grid; grid-template-columns: 92px 1fr 34px; gap: 8px; align-items: center; font-size: 10px; letter-spacing: .06em; color: var(--ink-2); }
     .bars i { height: 5px; border-radius: 3px; background: linear-gradient(90deg, var(--acc) var(--v), var(--line) var(--v)); }
     .bars i.hot { background: linear-gradient(90deg, var(--amber) var(--v), var(--line) var(--v)); }
     .bars em { font-style: normal; text-align: right; color: var(--ink-2); }
+
 
     /* ---------------------------------------------------- the bench */
     .flip > input { position: absolute; opacity: 0; width: 1px; height: 1px; }
@@ -259,15 +237,12 @@
     .flip .face { display: none; height: 400px; }
     #face-term:checked ~ .win .face.term, #face-bench:checked ~ .win .face.bench { display: flex; flex-direction: column; }
     .flip .face.bench .w-bench { grid-template-columns: minmax(0, 1fr) 190px; }
-    .shelves { margin: 22px 0 0; padding: 0; list-style: none; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 18px; }
-    .shelves li { display: grid; gap: 4px; font-size: 14.5px; line-height: 1.5; color: var(--ink-2); }
-    .shelves li b { font: 600 11.5px/1.4 var(--mono); letter-spacing: .12em; text-transform: uppercase; color: var(--ink); }
 
     /* ---------------------------------------------------- the glass */
     .glass-row { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
     .switch {
       display: flex; align-items: center; gap: 18px; width: 100%; padding: 22px; cursor: pointer; text-align: left;
-      color: var(--ink); background: var(--bg-2); border: 1px solid var(--line); border-radius: 14px; font: inherit;
+      color: var(--ink); background: var(--well); border: 1px solid var(--line); border-radius: 14px; font: inherit;
     }
     .switch:hover { border-color: var(--line-2); }
     .switch svg { width: 44px; height: 44px; flex: none; color: var(--acc-2); }
@@ -278,11 +253,12 @@
     .switch.crt .st::after { content: "off"; } :root[data-crt="on"] .switch.crt .st::after { content: "on"; }
     .switch.mode .st::after { content: "glass"; } :root[data-theme="paper"] .switch.mode .st::after { content: "paper"; }
 
+
     /* -------------------------------------------------- the kiosks */
     .kiosks { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
-    .kiosk { position: relative; display: block; min-height: 220px; padding: 24px; border-radius: 14px; overflow: hidden; text-decoration: none; border: 1px solid var(--line); background: var(--bg-2); }
+    .kiosk { position: relative; display: block; min-height: 220px; padding: 24px; border-radius: 14px; overflow: hidden; text-decoration: none; border: 1px solid var(--line); background: var(--well); }
     .kiosk:hover { border-color: var(--acc); }
-    .kiosk small { font: 600 11px/1 var(--mono); letter-spacing: .16em; text-transform: uppercase; color: var(--ink-3); }
+    .kiosk small { font: 600 11px/1 var(--mono); letter-spacing: .16em; text-transform: uppercase; color: var(--ink-2); }
     .kiosk b { display: block; margin: 12px 0 8px; font: 800 26px/1.1 var(--mono); letter-spacing: -.02em; color: var(--ink); }
     .kiosk span { display: block; max-width: 34ch; font-size: 15px; color: var(--ink-2); position: relative; z-index: 1; }
     .kiosk .art { position: absolute; right: -10px; bottom: -14px; width: 190px; height: 130px; pointer-events: none; }
@@ -291,23 +267,8 @@
     /* The Global card's title cycles through the names the app speaks. It is
        a canvas so it keeps moving under the curved tube too: td-glass.js
        copies [data-glass-live] canvases into the bent picture as they draw. */
-    .kiosk.global .art.babel { position: static; display: block; margin: 16px 0 0 auto; width: min(280px, 100%); height: 74px; color: var(--ink-3); }
+    .kiosk.global .art.babel { position: static; display: block; margin: 16px 0 0 auto; width: min(280px, 100%); height: 74px; color: var(--ink-2); }
 
-    /* --------------------------------------------------- install */
-    .install { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.3fr); gap: 16px; }
-    .box { padding: 22px; border-radius: 14px; background: var(--bg-2); border: 1px solid var(--line); min-width: 0; }
-    .box h3 { margin: 0 0 8px; font: 700 16px/1.3 var(--mono); color: var(--ink); }
-    .box p { margin: 0 0 16px; color: var(--ink-2); font-size: 15px; }
-    .box pre { margin: 0 0 16px; padding: 14px 16px; overflow-x: auto; font: 13px/1.7 var(--mono); color: var(--ink); background: var(--bg); border: 1px solid var(--line); border-radius: 9px; }
-    .box pre .c { color: var(--ink-3); }
-    .box .row { display: flex; flex-wrap: wrap; gap: 8px; }
-
-    .foot { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 20px; padding: 26px 0 60px; font: 12.5px/1.6 var(--mono); color: var(--ink-3); }
-    .foot a { color: var(--ink-3); text-decoration: none; }
-    .foot a:hover { color: var(--acc-2); }
-    .foot .ch { margin-left: auto; display: flex; gap: 7px; }
-    .foot .ch a { width: 10px; height: 10px; border-radius: 50%; border: 1px solid var(--line-2); background: var(--bg-2); }
-    .foot .ch a:hover { background: var(--acc); border-color: var(--acc); box-shadow: 0 0 10px var(--glow); }
 
     /* td-window:start (the docs read the drawn window from here to td-window:end: docsite/build.mjs) */
     /* The drawn windows answer to their own width, not the viewport's: the
@@ -333,99 +294,197 @@
       .w-foot .w-ib { display: none; }
     }
     /* td-window:end */
-    @media (max-width: 900px) {
-      .td-kiosk { padding: 0 22px; }
-      .stop { padding: 60px 0 64px; }
-      .stop-head, .install, .glass-row, .kiosks { grid-template-columns: minmax(0, 1fr); }
-      .cards { grid-template-columns: minmax(0, 1fr); }
+    .site .shot { margin-top: 22px; }
+    .site .wear button { min-height: 36px; background: var(--well); }
+    @media (max-width: 960px) {
+      .glass-row, .kiosks, .cards { grid-template-columns: minmax(0, 1fr); }
       .cards .agent:nth-child(n+3) { display: none; }
-      .shelves { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-    }
-    @media (max-width: 640px) {
-      .shelves { grid-template-columns: minmax(0, 1fr); }
-      .switch { padding: 16px; gap: 12px; }
-      .switch svg { width: 34px; height: 34px; }
+      .switch { padding: 16px; gap: 12px; } .switch svg { width: 34px; height: 34px; }
+      .site .wear button { min-height: 44px; }
     }
   </style>
 </head>
 <body>
 
 <header class="td-top">
-  <button class="td-icon td-menu" data-td-menu aria-label="Open the page menu">
-    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
-  </button>
-  <a class="td-brand" href="/info" aria-label="terminal delight, overview">
-    <svg viewBox="0 0 64 64" aria-hidden="true"><rect width="64" height="64" rx="13" fill="#1a1e24"/><path d="M9 12Q32 8.5 55 12Q59 32 55 52Q32 55.5 9 52Q5 32 9 12Z" fill="#05080a"/><clipPath id="bm"><path d="M9 12Q32 8.5 55 12Q59 32 55 52Q32 55.5 9 52Q5 32 9 12Z"/></clipPath><g clip-path="url(#bm)"><rect x="5" y="6" width="24" height="52" fill="#39ff7a" opacity=".92"/><rect x="34" y="6" width="25" height="24" fill="#ffb84d" opacity=".92"/><rect x="34" y="34" width="25" height="24" fill="#57d6ff" opacity=".92"/></g><path d="M31.5 6Q33 32 31.5 58" stroke="#1a1e24" stroke-width="5" fill="none"/><path d="M31 32Q45 33 60 31.5" stroke="#1a1e24" stroke-width="4.5" fill="none"/></svg>
-    <span class="word">terminal delight<span class="cur"></span></span>
-  </a>
-  <nav class="td-sections" aria-label="Sections">
-    <a href="/info" aria-current="page">Overview</a>
-    <a href="https://docs.terminal-delight.brownfamilysports.com/">Docs</a>
-    <a href="/omarchy">Omarchy</a>
-    <a href="/global">Global</a>
-  </nav>
-  <div class="td-actions">
-    <a class="td-icon gh" href="https://github.com/parker-brown-family/terminal-delight" aria-label="Source on GitHub" title="Source on GitHub">
-      <svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 .5a11.5 11.5 0 0 0-3.64 22.41c.58.1.79-.25.79-.56v-2c-3.2.7-3.88-1.37-3.88-1.37-.52-1.33-1.28-1.69-1.28-1.69-1.04-.71.08-.7.08-.7 1.16.08 1.77 1.19 1.77 1.19 1.03 1.76 2.7 1.25 3.36.96.1-.75.4-1.25.73-1.54-2.55-.29-5.24-1.28-5.24-5.69 0-1.26.45-2.29 1.19-3.1-.12-.29-.52-1.46.11-3.05 0 0 .97-.31 3.17 1.18a11 11 0 0 1 5.77 0c2.2-1.49 3.17-1.18 3.17-1.18.63 1.59.23 2.76.11 3.05.74.81 1.19 1.84 1.19 3.1 0 4.42-2.7 5.39-5.26 5.68.41.36.78 1.06.78 2.14v3.17c0 .31.21.67.8.56A11.5 11.5 0 0 0 12 .5Z"/></svg>
+  <div class="r1">
+    <div class="left">
+      <button class="td-icon td-menu" data-td-menu aria-label="Open the page menu">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
+      </button>
+      <a class="td-brand" href="/info" aria-label="terminal delight, overview">
+        <svg viewBox="0 0 64 64" aria-hidden="true"><rect width="64" height="64" rx="13" fill="#1a1e24"/><path d="M9 12Q32 8.5 55 12Q59 32 55 52Q32 55.5 9 52Q5 32 9 12Z" fill="#05080a"/><clipPath id="bm"><path d="M9 12Q32 8.5 55 12Q59 32 55 52Q32 55.5 9 52Q5 32 9 12Z"/></clipPath><g clip-path="url(#bm)"><rect x="5" y="6" width="24" height="52" fill="#39ff7a" opacity=".92"/><rect x="34" y="6" width="25" height="24" fill="#ffb84d" opacity=".92"/><rect x="34" y="34" width="25" height="24" fill="#57d6ff" opacity=".92"/></g><path d="M31.5 6Q33 32 31.5 58" stroke="#1a1e24" stroke-width="5" fill="none"/><path d="M31 32Q45 33 60 31.5" stroke="#1a1e24" stroke-width="4.5" fill="none"/></svg>
+        <span class="word">terminal delight<span class="cur"></span></span>
+      </a>
+    </div>
+    <a class="td-search" href="https://docs.terminal-delight.brownfamilysports.com/#search" aria-label="Search the docs">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+      <span>Search docs</span><kbd>Ctrl K</kbd>
     </a>
-    <button class="td-icon" data-td-toggle="crt" aria-pressed="false" aria-label="CRT texture">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><path d="M4 5.5Q12 4 20 5.5Q21.4 12 20 18.5Q12 20 4 18.5Q2.6 12 4 5.5Z"/><path d="M6.5 9.5h11M6.5 12h11M6.5 14.5h7" stroke-width="1.3" opacity=".75"/></svg>
-    </button>
-    <button class="td-icon td-theme" data-td-toggle="theme" aria-label="Switch between glass and paper">
-      <svg class="moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M12 3v2M12 19v2M4.2 4.2l1.4 1.4M18.4 18.4l1.4 1.4M3 12h2M19 12h2M4.2 19.8l1.4-1.4M18.4 5.6l1.4-1.4"/><circle cx="12" cy="12" r="4"/></svg>
-      <svg class="sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M20 14.5A8 8 0 1 1 9.5 4a6.5 6.5 0 0 0 10.5 10.5Z"/></svg>
-    </button>
-    <a class="td-btn primary hide-sm" href="https://docs.terminal-delight.brownfamilysports.com/install">Install</a>
+    <div class="td-actions">
+      <button class="td-themebtn" type="button" aria-haspopup="true" aria-expanded="false" aria-label="Theme" title="Theme (t)"><span class="gl"></span><span class="nm"></span><span class="caret">▾</span></button>
+      <button class="td-icon" data-td-toggle="crt" aria-pressed="false" aria-label="CRT glass">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round"><rect x="2.5" y="3" width="19" height="15" rx="2.5"/><path d="M5.5 6.2Q12 5.2 18.5 6.2Q19.3 10.5 18.5 14.8Q12 15.8 5.5 14.8Q4.7 10.5 5.5 6.2Z"/><path d="M9 21h6M10.5 18v3M13.5 18v3"/><circle cx="18.6" cy="16.4" r=".45" fill="currentColor"/></svg>
+      </button>
+      <button class="td-icon td-keysbtn" type="button" aria-haspopup="dialog" aria-label="Keys for these pages" title="Keys for these pages (?)">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round"><rect x="2" y="6" width="20" height="12" rx="2.5"/><path d="M6 10h.01M9.5 10h.01M13 10h.01M16.5 10h.01M6.5 14h.01M17.5 14h.01M9.5 14h5"/></svg>
+      </button>
+      <button class="td-icon td-theme" data-td-toggle="theme" aria-label="Switch between glass and paper">
+        <svg class="moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M12 3v2M12 19v2M4.2 4.2l1.4 1.4M18.4 18.4l1.4 1.4M3 12h2M19 12h2M4.2 19.8l1.4-1.4M18.4 5.6l1.4-1.4"/><circle cx="12" cy="12" r="4"/></svg>
+        <svg class="sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M20 14.5A8 8 0 1 1 9.5 4a6.5 6.5 0 0 0 10.5 10.5Z"/></svg>
+      </button>
+      <a class="td-icon gh" href="https://github.com/parker-brown-family/terminal-delight" aria-label="Source on GitHub" title="Source on GitHub">
+        <svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 .5a11.5 11.5 0 0 0-3.64 22.41c.58.1.79-.25.79-.56v-2c-3.2.7-3.88-1.37-3.88-1.37-.52-1.33-1.28-1.69-1.28-1.69-1.04-.71.08-.7.08-.7 1.16.08 1.77 1.19 1.77 1.19 1.03 1.76 2.7 1.25 3.36.96.1-.75.4-1.25.73-1.54-2.55-.29-5.24-1.28-5.24-5.69 0-1.26.45-2.29 1.19-3.1-.12-.29-.52-1.46.11-3.05 0 0 .97-.31 3.17 1.18a11 11 0 0 1 5.77 0c2.2-1.49 3.17-1.18 3.17-1.18.63 1.59.23 2.76.11 3.05.74.81 1.19 1.84 1.19 3.1 0 4.42-2.7 5.39-5.26 5.68.41.36.78 1.06.78 2.14v3.17c0 .31.21.67.8.56A11.5 11.5 0 0 0 12 .5Z"/></svg>
+      </a>
+      <a class="td-btn primary hide-sm" href="https://docs.terminal-delight.brownfamilysports.com/install">Install</a>
+    </div>
   </div>
+  <nav class="td-sections" aria-label="Sections">
+    <a class="td-tab" href="/info" aria-current="page">Overview</a>
+    <a class="td-tab" href="https://docs.terminal-delight.brownfamilysports.com/">Docs</a>
+    <a class="td-tab" href="/omarchy">Omarchy</a>
+    <a class="td-tab" href="/global">Global</a>
+  </nav>
 </header>
 
 <nav class="td-spine" aria-label="On this page">
-  <div class="td-group">
-    <h6>This page</h6>
-    <ul>
-      <li><a href="#terminal"><span class="n">01</span>Terminal</a></li>
-      <li><a href="#bench"><span class="n">02</span>Bench</a></li>
-      <li><a href="#wall"><span class="n">03</span>Wall</a></li>
-      <li><a href="#glass"><span class="n">04</span>Glass</a></li>
-      <li><a href="#kiosks"><span class="n">05</span>Kiosks</a></li>
-      <li><a href="#install"><span class="n">06</span>Install</a></li>
-    </ul>
-  </div>
-  <div class="td-group">
-    <h6>Docs</h6>
-    <ul>
-      <li><a href="https://docs.terminal-delight.brownfamilysports.com/">Introduction</a></li>
-      <li><a href="https://docs.terminal-delight.brownfamilysports.com/install">Install</a></li>
-      <li><a href="https://docs.terminal-delight.brownfamilysports.com/workbench">Workbench</a></li>
-      <li><a href="https://docs.terminal-delight.brownfamilysports.com/" class="is-soon">Agent wall</a></li>
-      <li><a href="https://docs.terminal-delight.brownfamilysports.com/" class="is-soon">Themes and the CRT</a></li>
-    </ul>
-  </div>
-  <div class="td-group">
-    <h6>Elsewhere</h6>
-    <ul>
-      <li><a href="/omarchy">Omarchy kiosk</a></li>
-      <li><a href="/global">Global kiosk</a></li>
-      <li><a href="https://github.com/parker-brown-family/terminal-delight/blob/main/CHANGELOG.md">Changelog</a></li>
-      <li><a href="https://github.com/parker-brown-family/terminal-delight">GitHub</a></li>
-    </ul>
-  </div>
+  <div class="td-group here"><h6>This page</h6><ul>
+    <li><a href="#terminal"><span class="n">01</span>Terminal</a></li>
+    <li><a href="#bench"><span class="n">02</span>Bench</a></li>
+    <li><a href="#wall"><span class="n">03</span>Agents</a></li>
+    <li><a href="#glass"><span class="n">04</span>Glass</a></li>
+    <li><a href="#kiosks"><span class="n">05</span>More</a></li>
+    <li><a href="#install"><span class="n">06</span>Install</a></li>
+  </ul></div>
+  <div class="td-group"><h6>Docs</h6><ul>
+    <li><a href="https://docs.terminal-delight.brownfamilysports.com/">Introduction</a></li>
+    <li><a href="https://docs.terminal-delight.brownfamilysports.com/keys">Keys</a></li>
+    <li><a href="https://docs.terminal-delight.brownfamilysports.com/workbench">Workbench</a></li>
+    <li><a href="https://docs.terminal-delight.brownfamilysports.com/agent-wall">Agent wall</a></li>
+    <li><a href="https://docs.terminal-delight.brownfamilysports.com/side-panel">Side panel</a></li>
+    <li><a href="https://docs.terminal-delight.brownfamilysports.com/crt">The CRT</a></li>
+  </ul></div>
 </nav>
 
 <main id="tube" tabindex="-1">
-  <div class="td-kiosk">
+  <div class="site">
 
-    <!-- 01 ------------------------------------------------------------ -->
     <section class="stop hero" id="terminal">
-      <div class="kick">GPU-native · Rust · Linux</div>
-      <h1>terminal delight<span class="cur" aria-hidden="true"></span></h1>
-      <p class="lede">A fast Linux terminal that reads your coding agents' own transcripts, so you can see which one needs you without opening its tab.</p>
-      <div class="cta">
-        <a class="td-btn primary" href="https://docs.terminal-delight.brownfamilysports.com/install">Install the AppImage →</a>
-        <a class="td-btn" href="https://docs.terminal-delight.brownfamilysports.com/">Read the docs →</a>
-        <a class="td-btn" href="https://github.com/parker-brown-family/terminal-delight/releases/tag/v0.5.5">What's new in 0.5.5 →</a>
+      <p class="kick">GPU-native · Rust · Linux</p>
+      <h1>terminal delight</h1>
+      <div class="sheet">
+        <p class="lead">A fast Linux terminal that reads your coding agents' own transcripts, so you can see which one needs you without opening its tab. Close the window and everything keeps running: the shells, the agents, and the prompt you were halfway through.</p>
+        <div class="row">
+          <a class="td-btn primary" href="https://docs.terminal-delight.brownfamilysports.com/install">Install the AppImage</a>
+          <a class="td-btn" href="https://docs.terminal-delight.brownfamilysports.com/">Read the docs</a>
+          <a class="td-btn" href="https://github.com/parker-brown-family/terminal-delight/releases/tag/v0.5.6">What's new in 0.5.6</a>
+        </div>
+        <figure class="photo">
+          <a href="/assets/shots/desk-pull-request.webp" data-photo><img src="/assets/shots/desk-pull-request.webp" width="2464" height="1488" alt="A Terminal Delight window. On the left, a list of projects and tabs. In the middle, an agent's reply about a change it finished, with a table of links. On the right, pull request 42 is open with its checks, reviewer, labels and description."></a>
+          <figcaption>An agent's reply, and the pull request it wrote, in one window. The project, the agent and the pull request are staged; the window is the app, in its TERMINIMALIST skin and the Deep Quiet theme. <a href="https://docs.terminal-delight.brownfamilysports.com/side-panel">The side panel</a> shows changes and code files too.</figcaption>
+        </figure>
       </div>
+    </section>
 
+    <section class="stop" id="bench">
+      <h2><span class="n">02</span>Bench</h2>
+      <div class="sheet">
+        <p class="lead">Flip any agent pane to its <b>BENCH</b> face and the agent's work is laid out as cards: what it said, what it wants you to decide, the files it made, and your own notes on them. You can follow an agent and steer it from here without reading its terminal.</p>
+      <div class="flip">
+        <input type="radio" name="face" id="face-term" aria-label="Terminal face">
+        <input type="radio" name="face" id="face-bench" aria-label="Workbench face" checked>
+        <div class="win" data-wear-follow>
+          <div class="w-head"><span class="w-tile"><span class="w-mark"><i></i><i></i><i></i></span></span><span class="who">• CLAUDE · left bar</span><span class="sp"></span><span class="w-seg"><label for="face-term">TERM</label><label for="face-bench">BENCH</label></span><span class="w-ib">🎨</span><span class="w-ib">📊</span><span class="live">live</span><span class="x">✕</span></div>
+          <div class="face term"><div class="w-tx">
+            <div><span class="tool">●</span> Read(app/src/leftbar.rs)</div>
+            <div class="dim">  ⎿  Read 1,284 lines</div>
+            <div><span class="tool">●</span> Update(app/src/leftbar.rs)</div>
+            <div class="dim">  ⎿  Updated with 42 additions and 9 removals</div>
+            <div> </div>
+            <div>Two ways to lay out the group header. The first keeps the</div>
+            <div>task count on the right; the second moves it under the name,</div>
+            <div>which frees eleven columns at the narrowest width.</div>
+            <div> </div>
+            <div class="warn">☐ Group header layout</div>
+            <div>  Where should the task count sit?</div>
+            <div>  1. Count on the right</div>
+            <div>  2. Count under the name <span class="dim">(recommended)</span></div>
+            <div> </div>
+            <div class="rule"></div>
+            <div>&gt; <span class="cur"></span></div>
+            <div class="rule"></div>
+            <div class="warn">  ⏵⏵ auto mode on · 1 shell</div>
+          </div></div>
+          <div class="face bench"><div class="w-bench">
+            <div class="main">
+              <div class="w-strip"><span class="st wait">Waiting on you</span><span class="ago">12s</span><span class="sp"></span><span class="b">OPUS 5.5 ▾</span><span class="b">HIGH ▾</span><span class="b">END SESSION</span></div>
+              <div class="w-woken"><div class="k">Woken · a message from docs-site</div><p>another agent session sent this one a message</p></div>
+              <div class="w-resp ask">
+                <div class="hd"><span class="chip">decision</span><span class="t">Group header layout</span></div>
+                <p>Where should the task count sit? The second frees eleven columns at the narrowest width.</p>
+                <div class="opts"><span>1 · count on the right</span><span class="rec">2 · count under the name</span></div>
+              </div>
+              <div class="w-resp">
+                <div class="hd"><span class="chip">response</span><span class="t">Two layouts, one question</span></div>
+                <div class="prov">arrived through this agent's own hooks · whole</div>
+                <p>Both layouts compile and pass. The header is the only thing left undecided, so the agent stopped and asked instead of guessing.</p>
+              </div>
+              <div class="w-compose">type to the agent<small>TYPE ANYWHERE · ENTER SENDS · PASTE TEXT, FILES OR AN IMAGE</small></div>
+            </div>
+            <div class="w-rail">
+              <div class="tabs"><span>overview</span><span class="art">artifacts</span><span class="on">decisions</span><span>comments</span></div>
+              <div class="w-stand now"><span class="k">WAITING ON YOU</span>Group header layout<small>Where should the task count…</small></div>
+              <div class="w-stand"><span class="kind">response</span>The tab strip is keyboard-first<small>alt+1 … alt+4 land on a shelf</small></div>
+              <div class="w-stand"><span class="kind">table</span>Header widths<small>9 rows · 3 columns</small></div>
+            </div>
+          </div></div>
+        </div>
+      </div>
+        <p class="note" style="margin-top:14px">Press TERM and BENCH: it is the same switch the pane header carries, and <kbd>Alt</kbd>+<kbd>K</kbd> flips it in the app.</p>
+        <p><a href="https://docs.terminal-delight.brownfamilysports.com/workbench">The workbench</a> · <a href="https://docs.terminal-delight.brownfamilysports.com/briefs">Briefs you can write on</a></p>
+      </div>
+    </section>
+
+    <section class="stop" id="wall">
+      <h2><span class="n">03</span>Agents</h2>
+      <div class="sheet">
+        <p class="lead">A badge on each tab says whether its agent is working, waiting on you or finished. The wall shows every pane as a card, with what the agent is doing and three bars read from <b>its own transcript</b>.</p>
+      <div class="cards">
+        <article class="agent blocked">
+          <header><b>left bar</b><span>CLAUDE</span></header>
+          <div class="proj">terminal-delight/</div>
+          <div class="doing">Asking which of two layouts you want before it touches the tab strip.</div>
+          <div class="state">waiting on you</div>
+          <div class="bars"><div>CTX WINDOW<i style="--v:62%"></i><em>62%</em></div><div>FATIGUE<i style="--v:30%"></i><em>30%</em></div><div>RELEVANCE<i style="--v:71%"></i><em>71%</em></div></div>
+        </article>
+        <article class="agent working">
+          <header><b>search index</b><span>CLAUDE</span></header>
+          <div class="proj">field-notes/</div>
+          <div class="doing">Reading the old tokenizer before it rewrites the index builder.</div>
+          <div class="state">working</div>
+          <div class="bars"><div>CTX WINDOW<i class="hot" style="--v:88%"></i><em>88%</em></div><div>FATIGUE<i style="--v:41%"></i><em>41%</em></div><div>RELEVANCE<i style="--v:72%"></i><em>72%</em></div></div>
+        </article>
+        <article class="agent done">
+          <header><b>crt pass</b><span>CLAUDE</span></header>
+          <div class="proj">terminal-delight/</div>
+          <div class="doing">Finished. The barrel warp now follows the pane when it is resized.</div>
+          <div class="state">finished</div>
+          <div class="bars"><div>CTX WINDOW<i style="--v:44%"></i><em>44%</em></div><div>FATIGUE<i style="--v:18%"></i><em>18%</em></div><div>RELEVANCE<i style="--v:66%"></i><em>66%</em></div></div>
+        </article>
+      </div>
+        <p class="note" style="margin-top:14px">Staged cards. The layout, the bar names and the states are the app's.</p>
+        <ul class="trio">
+          <li><a class="tile" href="https://docs.terminal-delight.brownfamilysports.com/attention"><b>What needs you</b><span>One queue of questions, failures and finished work, in order. Enter takes you to the pane.</span></a></li>
+          <li><a class="tile" href="https://docs.terminal-delight.brownfamilysports.com/threshing-floor"><b>Who may reach whom</b><span>Agents ask and prompt each other only along lines you draw on an org chart.</span></a></li>
+          <li><a class="tile" href="https://docs.terminal-delight.brownfamilysports.com/usage"><b>What is left</b><span>How much of each subscription is spent, when it refills, and how long a Claude conversation's cache has to run.</span></a></li>
+        </ul>
+      </div>
+    </section>
+
+    <section class="stop" id="glass">
+      <h2><span class="n">04</span>Glass</h2>
+      <div class="sheet">
+        <p class="lead">The CRT is a real shader pass: barrel warp, scanlines, bloom and a rolling tracking band. A theme sets how much of each you get, down to none, and a running terminal picks up the change as soon as you save the file.</p>
       <!-- td-window:start (the docs' example window is read from here: docsite/build.mjs) -->
       <div class="shot">
       <div class="win" id="win" data-pane-warp role="img" aria-label="A drawing of the Terminal Delight window. A left bar of task groups; one agent's terminal in focus, showing the reply it just finished; two quieter terminals beside it; and the list of three agents that need you. Each terminal's glass is curved on its own, the way the app draws it.">
@@ -553,7 +612,6 @@
       </div>
       </div>
       <!-- td-window:end -->
-
       <div class="wear" role="group" aria-label="Paint the window with a built-in theme">
         <button data-wear="hacker" style="--c1:#03100a;--c2:#22c55e"><i></i>&gt;_ hacker</button>
         <button data-wear="deco" style="--c1:#0a0e10;--c2:#c2a34f"><i></i>◈ deco</button>
@@ -561,121 +619,8 @@
         <button data-wear="tactical-overdrive" style="--c1:#061015;--c2:#31d7ff"><i></i>★ tactical-overdrive</button>
         <button data-wear="quiet-command" style="--c1:#f3f6f9;--c2:#2f6fdd"><i></i>☀ quiet-command</button>
       </div>
-      <p class="cap">Drawn in HTML from the colours in the app's five built-in theme files. Pick one and the window wears it, the way a pane does.</p>
-    </section>
-
-    <!-- 02 ------------------------------------------------------------ -->
-    <section class="stop" id="bench">
-      <div class="stop-head">
-        <div><div class="n">02</div><h2>Bench</h2></div>
-        <div>
-          <p><b>Not a terminal person?</b> Flip any agent pane to its <b>BENCH</b> face and the agent's work is laid out as cards: what it said, what it wants you to decide, the files it made, and your own notes on them. You can follow an agent and steer it from here without reading its terminal.</p>
-          <a class="more" href="https://docs.terminal-delight.brownfamilysports.com/workbench">See the workbench →</a>
-        </div>
-      </div>
-      <div class="flip">
-        <input type="radio" name="face" id="face-term" aria-label="Terminal face">
-        <input type="radio" name="face" id="face-bench" aria-label="Workbench face" checked>
-        <div class="win" data-wear-follow>
-          <div class="w-head"><span class="w-tile"><span class="w-mark"><i></i><i></i><i></i></span></span><span class="who">• CLAUDE · left bar</span><span class="sp"></span><span class="w-seg"><label for="face-term">TERM</label><label for="face-bench">BENCH</label></span><span class="w-ib">🎨</span><span class="w-ib">📊</span><span class="live">live</span><span class="x">✕</span></div>
-          <div class="face term"><div class="w-tx">
-            <div><span class="tool">●</span> Read(app/src/leftbar.rs)</div>
-            <div class="dim">  ⎿  Read 1,284 lines</div>
-            <div><span class="tool">●</span> Update(app/src/leftbar.rs)</div>
-            <div class="dim">  ⎿  Updated with 42 additions and 9 removals</div>
-            <div> </div>
-            <div>Two ways to lay out the group header. The first keeps the</div>
-            <div>task count on the right; the second moves it under the name,</div>
-            <div>which frees eleven columns at the narrowest width.</div>
-            <div> </div>
-            <div class="warn">☐ Group header layout</div>
-            <div>  Where should the task count sit?</div>
-            <div>  1. Count on the right</div>
-            <div>  2. Count under the name <span class="dim">(recommended)</span></div>
-            <div> </div>
-            <div class="rule"></div>
-            <div>&gt; <span class="cur"></span></div>
-            <div class="rule"></div>
-            <div class="warn">  ⏵⏵ auto mode on · 1 shell</div>
-          </div></div>
-          <div class="face bench"><div class="w-bench">
-            <div class="main">
-              <div class="w-strip"><span class="st wait">Waiting on you</span><span class="ago">12s</span><span class="sp"></span><span class="b">OPUS 5.5 ▾</span><span class="b">HIGH ▾</span><span class="b">END SESSION</span></div>
-              <div class="w-woken"><div class="k">Woken · a message from docs-site</div><p>another agent session sent this one a message</p></div>
-              <div class="w-resp ask">
-                <div class="hd"><span class="chip">decision</span><span class="t">Group header layout</span></div>
-                <p>Where should the task count sit? The second frees eleven columns at the narrowest width.</p>
-                <div class="opts"><span>1 · count on the right</span><span class="rec">2 · count under the name</span></div>
-              </div>
-              <div class="w-resp">
-                <div class="hd"><span class="chip">response</span><span class="t">Two layouts, one question</span></div>
-                <div class="prov">arrived through this agent's own hooks · whole</div>
-                <p>Both layouts compile and pass. The header is the only thing left undecided, so the agent stopped and asked instead of guessing.</p>
-              </div>
-              <div class="w-compose">type to the agent<small>TYPE ANYWHERE · ENTER SENDS · PASTE TEXT, FILES OR AN IMAGE</small></div>
-            </div>
-            <div class="w-rail">
-              <div class="tabs"><span>overview</span><span class="art">artifacts</span><span class="on">decisions</span><span>comments</span></div>
-              <div class="w-stand now"><span class="k">WAITING ON YOU</span>Group header layout<small>Where should the task count…</small></div>
-              <div class="w-stand"><span class="kind">response</span>The tab strip is keyboard-first<small>alt+1 … alt+4 land on a shelf</small></div>
-              <div class="w-stand"><span class="kind">table</span>Header widths<small>9 rows · 3 columns</small></div>
-            </div>
-          </div></div>
-        </div>
-      </div>
-      <ul class="shelves">
-        <li><b>Overview</b><span>The agent's replies, each under the message that asked for it.</span></li>
-        <li><b>Decisions</b><span>Questions it is waiting on. A digit answers one.</span></li>
-        <li><b>Artifacts</b><span>Pages, diagrams and tables it produced, one click from open.</span></li>
-        <li><b>Comments</b><span>Your notes. They never reach the agent.</span></li>
-      </ul>
-      <p class="cap left">Click TERM and BENCH: it is the same switch the pane header carries, and <kbd>alt</kbd>+<kbd>k</kbd> flips it in the app.</p>
-    </section>
-
-    <!-- 03 ------------------------------------------------------------ -->
-    <section class="stop" id="wall">
-      <div class="stop-head">
-        <div><div class="n">03</div><h2>Wall</h2></div>
-        <div>
-          <p>Every agent pane on one read-only board: its project, what it is doing, what it has spent, and three bars read from <b>its own transcript</b>. Terminal Delight finds all of this out without typing a character into an agent's shell.</p>
-          <a class="more" href="https://docs.terminal-delight.brownfamilysports.com/agent-wall">The agent wall →</a>
-        </div>
-      </div>
-      <div class="cards">
-        <article class="agent blocked">
-          <header><b>left bar</b><span>CLAUDE</span></header>
-          <div class="proj">terminal-delight/</div>
-          <div class="doing">Asking which of two layouts you want before it touches the tab strip.</div>
-          <div class="state">waiting on you</div>
-          <div class="bars"><div>CTX WINDOW<i style="--v:62%"></i><em>62%</em></div><div>FATIGUE<i style="--v:30%"></i><em>30%</em></div><div>RELEVANCE<i style="--v:71%"></i><em>71%</em></div></div>
-        </article>
-        <article class="agent working">
-          <header><b>search index</b><span>CLAUDE</span></header>
-          <div class="proj">field-notes/</div>
-          <div class="doing">Reading the old tokenizer before it rewrites the index builder.</div>
-          <div class="state">working</div>
-          <div class="bars"><div>CTX WINDOW<i class="hot" style="--v:88%"></i><em>88%</em></div><div>FATIGUE<i style="--v:41%"></i><em>41%</em></div><div>RELEVANCE<i style="--v:72%"></i><em>72%</em></div></div>
-        </article>
-        <article class="agent done">
-          <header><b>crt pass</b><span>CLAUDE</span></header>
-          <div class="proj">terminal-delight/</div>
-          <div class="doing">Finished. The barrel warp now follows the pane when it is resized.</div>
-          <div class="state">finished</div>
-          <div class="bars"><div>CTX WINDOW<i style="--v:44%"></i><em>44%</em></div><div>FATIGUE<i style="--v:18%"></i><em>18%</em></div><div>RELEVANCE<i style="--v:66%"></i><em>66%</em></div></div>
-        </article>
-      </div>
-      <p class="cap left">Staged cards. The layout, the bar names and the states are the app's. The agents are made up.</p>
-    </section>
-
-    <!-- 04 ------------------------------------------------------------ -->
-    <section class="stop" id="glass">
-      <div class="stop-head">
-        <div><div class="n">04</div><h2>Glass</h2></div>
-        <div>
-          <p>The CRT is a real shader pass: barrel warp, scanlines, bloom and a rolling tracking band. A theme file sets how much of each you get, and a running terminal picks up the change as soon as you save. This page wears a cheaper copy, and both switches below are live.</p>
-          <a class="more" href="https://docs.terminal-delight.brownfamilysports.com/crt">Themes and the CRT →</a>
-        </div>
-      </div>
+        <p class="note" style="margin-top:12px">Drawn in HTML from the colours of five built-in themes. Every pane can wear its own, and so can the window around them.</p>
+        <h3>This page has a tube too</h3>
       <div class="glass-row">
         <button class="switch crt" data-td-toggle="crt">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"><path d="M4 5.5Q12 4 20 5.5Q21.4 12 20 18.5Q12 20 4 18.5Q2.6 12 4 5.5Z"/><path d="M6.5 9.5h11M6.5 12h11M6.5 14.5h7" opacity=".75"/></svg>
@@ -686,18 +631,17 @@
           <div><b>Glass or paper</b><span>Phosphor on black, or the same terminal printed.</span></div><span class="st"></span>
         </button>
       </div>
+        <p style="margin-top:18px"><a href="https://docs.terminal-delight.brownfamilysports.com/crt">The CRT</a> · <a href="https://docs.terminal-delight.brownfamilysports.com/themes">Themes</a> · <a href="https://docs.terminal-delight.brownfamilysports.com/skins">Skins</a></p>
+      </div>
     </section>
 
-    <!-- 05 ------------------------------------------------------------ -->
     <section class="stop" id="kiosks">
-      <div class="stop-head">
-        <div><div class="n">05</div><h2>Kiosks</h2></div>
-        <div><p>Two features get a whole page each.</p></div>
-      </div>
+      <h2><span class="n">05</span>More</h2>
+      <div class="sheet">
       <div class="kiosks">
         <a class="kiosk omarchy" href="/omarchy">
           <small>Omarchy</small><b>The desktop is agentic</b>
-          <span>Panes that wear the desktop's own colour schemes, and SUPER+ALT+T to search every Terminal Delight key.</span>
+          <span>The terminal your desktop opens, in the desktop's theme, with its keys in the desktop's own menu.</span>
           <div class="art" aria-hidden="true">
             <i style="background:#DD6D16"></i><i style="background:#d4be98"></i><i style="background:#509475"></i><i style="background:#7aa2f7"></i>
             <i style="background:#7d82d9"></i><i style="background:#7fbbb3"></i><i style="background:#78824b"></i><i style="background:#faa968"></i>
@@ -709,39 +653,36 @@
           <canvas class="art babel" data-glass-live aria-hidden="true"></canvas>
         </a>
       </div>
+      </div>
     </section>
 
-    <!-- 06 ------------------------------------------------------------ -->
     <section class="stop" id="install">
-      <div class="stop-head">
-        <div><div class="n">06</div><h2>Install</h2></div>
-        <div><p>MIT, Linux only, on purpose. One AppImage runs on X11 and Wayland.</p></div>
-      </div>
-      <div class="install">
-        <div class="box">
-          <h3>AppImage</h3>
-          <p>One file, about 42 MB. Download it, mark it executable, run it. The guide covers what it needs from your system and where it keeps its settings.</p>
-          <div class="row">
-            <a class="td-btn primary" href="https://docs.terminal-delight.brownfamilysports.com/install">Install guide →</a>
-            <a class="td-btn" href="https://github.com/parker-brown-family/terminal-delight/blob/main/CHANGELOG.md">Changelog</a>
-            <a class="td-btn" href="https://github.com/parker-brown-family/terminal-delight/releases/tag/v0.5.5">What's new in 0.5.5</a>
+      <h2><span class="n">06</span>Install</h2>
+      <div class="sheet">
+        <div class="duo">
+          <div>
+            <h3 style="margin-top:0">AppImage</h3>
+            <p>One file for X11 and Wayland. Download it, mark it executable, run it. The guide covers what it needs from your system and where it keeps its settings.</p>
+            <div class="row">
+              <a class="td-btn primary" href="https://docs.terminal-delight.brownfamilysports.com/install">Install guide</a>
+              <a class="td-btn" href="https://github.com/parker-brown-family/terminal-delight/blob/main/CHANGELOG.md">Changelog</a>
+            </div>
           </div>
-        </div>
-        <div class="box">
-          <h3>From source</h3>
-<pre><span class="c"># deps (Ubuntu): Vulkan + build libs</span>
+          <div>
+            <h3 style="margin-top:0">From source</h3>
+<pre><code><span class="c"># Vulkan and build libraries (Ubuntu)</span>
 bash scripts/setup-deps.sh
-<span class="c"># the pinned Zed checkout + the td-crt-pass renderer patch</span>
+<span class="c"># the pinned gpui checkout, with our renderer patch</span>
 bash scripts/prepare-gpui.sh
-<span class="c"># run it</span>
-cd app &amp;&amp; cargo run</pre>
-          <div class="row"><a class="td-btn" href="https://docs.terminal-delight.brownfamilysports.com/install#technical">Building from source →</a></div>
+cd app &amp;&amp; cargo run</code></pre>
+            <p><a href="https://docs.terminal-delight.brownfamilysports.com/install#technical">Building from source</a></p>
+          </div>
         </div>
       </div>
     </section>
 
     <footer class="foot">
-      <span>terminal delight · MIT · built in Rust on gpui and rio-vt</span>
+      <span>terminal delight · MIT · Rust, gpui and rio-vt</span>
       <a href="https://github.com/parker-brown-family/terminal-delight">GitHub</a>
       <a href="https://docs.terminal-delight.brownfamilysports.com/">Docs</a>
       <span class="ch" aria-label="Other channels"><a href="/tv" title="Channel 2" aria-label="Channel 2"></a><a href="/start-crawl" title="Channel 9" aria-label="Channel 9"></a></span>
@@ -751,6 +692,7 @@ cd app &amp;&amp; cargo run</pre>
 <div id="td-fx" aria-hidden="true"><div class="scan"></div><div class="vig"></div><div class="bloom"></div><div class="band"></div></div>
 
 <script src="/assets/td-shell.js"></script>
+<script src="/assets/docs.js"></script>
 <script src="/assets/td-glass.js"></script>
 <script src="/assets/td-panes.js"></script>
 <script>
@@ -883,7 +825,7 @@ cd app &amp;&amp; cargo run</pre>
       new IntersectionObserver(function (es) { shown = es[0].isIntersecting; dirty = true; }, { root: tube }).observe(cv);
     }
     new MutationObserver(function () { set(cur, NAMES[idx]); if (prev) set(old, prev); dirty = true; })
-      .observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
+      .observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme', 'data-palette'] });
     size();
     set(cur, NAMES[idx]);
     nextAt = performance.now() + EVERY;

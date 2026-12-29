@@ -1,0 +1,65 @@
+<script type="application/json" data-page>
+{
+  "title": "Settings",
+  "description": "Settings is one book over the window with every switch Terminal Delight has. Ctrl+, or the ⚙ in the bottom-right corner opens it, and typing a word narrows every page to the rows that match.",
+  "updated": "2026-12-29",
+  "trueOf": "dev/0.5.7 at 6053edfd",
+  "summary": "Every switch in one book, found by typing its name"
+}
+</script>
+
+<section data-register="brief">
+<p class="lede">Press <kbd>Ctrl</kbd>+<kbd>,</kbd>, or click <code>⚙</code> in the bottom-right corner. Settings opens over the window, with its pages down the left.</p>
+<p>Type a word and every page narrows to the rows that match, each with its own switch, so you can change a setting where you find it. <kbd>Esc</kbd> clears what you typed, and a second <kbd>Esc</kbd> closes the book.</p>
+<p>The panels that have their own pages here, such as the theme painter, the gauges, updates and uninstall, open inside the book.</p>
+<p class="invite">Technical lists every page and what is on it.</p>
+</section>
+
+<section data-register="technical" data-headline="The Settings book">
+<h3>Keys</h3>
+<table class="keys">
+  <thead><tr><th>Key</th><th>Does</th></tr></thead>
+  <tbody>
+    <tr><td><kbd>Ctrl</kbd>+<kbd>,</kbd></td><td>Open Settings, or close it.</td></tr>
+    <tr><td>any letter</td><td>Filter. <kbd>Backspace</kbd> takes a letter off, <kbd>Ctrl</kbd>+<kbd>Backspace</kbd> takes them all.</td></tr>
+    <tr><td><kbd>↑</kbd> <kbd>↓</kbd></td><td>Change page, or walk the pages that match while you are filtering.</td></tr>
+    <tr><td><kbd>Tab</kbd></td><td>Next page. <kbd>Shift</kbd>+<kbd>Tab</kbd> goes back.</td></tr>
+    <tr><td><kbd>Enter</kbd></td><td>Open the lit page while filtering.</td></tr>
+    <tr><td><kbd>←</kbd> <kbd>→</kbd></td><td>On Appearance, wear the previous or next <a href="/skins">skin</a>.</td></tr>
+    <tr><td><kbd>Esc</kbd></td><td>Clear the filter, then close.</td></tr>
+  </tbody>
+</table>
+<p>While the book is open, letters go to its filter and never to the terminal behind it.<sup><a href="#s1">1</a></sup></p>
+
+<h3>The pages</h3>
+<table>
+  <thead><tr><th>Page</th><th>What is on it</th></tr></thead>
+  <tbody>
+    <tr><td>General</td><td>Language, the size of the window's chrome, Updates, and Admin: export, old builds and <a href="/uninstall">uninstall</a>.</td></tr>
+    <tr><td>Appearance</td><td><a href="/themes">Theme</a>, design, <a href="/skins">skin</a>, program colour and syntax, the gauges, and whether agent panes wear the window's colours.</td></tr>
+    <tr><td>Interface · Window chrome · On every pane</td><td>Which controls the window and each pane show. See <a href="/ui-config">UI CONFIG</a>.</td></tr>
+    <tr><td>Notifications</td><td>What a finished agent may do: a sound, a toast, a raised window.</td></tr>
+    <tr><td>Keybindings</td><td>The sheet of <a href="/keys">keys</a>, which <kbd>F1</kbd> also opens.</td></tr>
+    <tr><td>Agents › Providers</td><td>TD Skills and the local agent command.</td></tr>
+    <tr><td>Agents › Threads</td><td><a href="/rest">Rest and sleep</a>, and where a file an agent hands over opens.</td></tr>
+    <tr><td>Agents › Sharing &amp; access</td><td>The <a href="/mcp">MCP server</a>'s switches, High trust agentic, and the <a href="/threshing-floor">Threshing Floor</a>.</td></tr>
+    <tr><td>Code › Projects · Source control · Worktrees</td><td>Adding a project, the <a href="/git-signal">Git signal</a>'s report, and cleaning up worktrees. A worktree with changes is never removed.</td></tr>
+    <tr><td>Connections › Environments</td><td>This machine's other <a href="/sessions">sessions</a>, and machines reached over ssh.</td></tr>
+    <tr><td>Maintenance</td><td>Savings and <a href="/usage">usage</a>, and <a href="/bug-report">Report a bug</a>.</td></tr>
+    <tr><td>Labs</td><td><a href="/plugins">Plugins</a>.</td></tr>
+    <tr><td>About</td><td>The version, commit, wire and terminal core of this build.</td></tr>
+    <tr><td>Archive</td><td>Agents that ended with their conversation kept. See <a href="/graveyard">Graveyard</a>.</td></tr>
+  </tbody>
+</table>
+
+<h3>The ⚙ in the corner</h3>
+<p>It leads the bottom-right corner and is always drawn, in a narrow window too. The other glyphs there can be hidden, and <code>⚙</code> then carries their news: the Git notice's red or yellow, the crash dot, and the dot that says an agent handed something over. Before 0.5.3 a <code>CONFIG ▾</code> menu did that job.<sup><a href="#s2">2</a></sup></p>
+
+<h3>What would prove this wrong</h3>
+<p>Open Settings and type <code>sleep</code>. If the Threads page does not show the sleep switch, or a letter you typed turns up in the pane behind the book, this page is wrong.</p>
+</section>
+
+<ol data-sources>
+  <li id="s1">The keys and the filter: <code>settings_key</code> in <a href="https://github.com/parker-brown-family/terminal-delight/blob/main/app/src/settings_view.rs">settings_view.rs</a>; the pages and their order: <a href="https://github.com/parker-brown-family/terminal-delight/blob/main/app/src/settings.rs">settings.rs</a>.</li>
+  <li id="s2">The corner: <a href="https://github.com/parker-brown-family/terminal-delight/blob/main/app/src/main.rs">main.rs</a>; what counts as hidden: <code>config_in_corner</code> in <a href="https://github.com/parker-brown-family/terminal-delight/blob/main/app/src/uiconfig.rs">uiconfig.rs</a>.</li>
+</ol>

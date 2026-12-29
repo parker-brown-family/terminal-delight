@@ -2,8 +2,8 @@
 {
   "title": "Left bar and tasks",
   "description": "The left bar lists every tab in the session as a task, filed under projects and groups two layers deep. Folded branches still show which agent needs you. Alt+L finds anything by name, Ctrl+Shift+Alt and the arrows carry a tab through the tree, and Ctrl+Shift+B shows and hides it.",
-  "updated": "2026-11-01",
-  "trueOf": "main at dad844fa (0.4.0); 0.5.0 parts from dev/0.5.0 at d9aa472d",
+  "updated": "2026-12-29",
+  "trueOf": "main at dad844fa (0.4.0); 0.5.0 parts from dev/0.5.0 at d9aa472d; corrected against dev/0.5.7 at 6053edfd",
   "summary": "Every tab as a task, filed by project"
 }
 </script>
@@ -12,8 +12,8 @@
 <p class="lede">The left bar is a tree down the left edge of the window with every tab in the session in it. A tab is a <b>task</b>. Tasks are filed under a <b>project</b>, optionally inside a <b>group</b>, and no deeper than that.</p>
 <p>Each task row shows what its agents are doing: a robot that breathes while an agent works and blinks when it needs you, ✅ when it finished, ❌ when it finished against an error, 📌 for a pinned note. Fold a branch and those marks roll up onto the branch row, so a folded project still blinks when something inside it asks a question.</p>
 <p>Click a task to go there; a project or group row takes you to its first tab. Drag a task onto a branch to file it, or carry the active tab with <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Alt</kbd> and the arrows. <kbd>Alt</kbd>+<kbd>L</kbd> finds a project, group, tab, pane or sticky note by name. A deleted branch or closed tab waits in the bay at the foot of the bar for an hour or more, and <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Z</kbd> brings it back.</p>
-<p><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>B</kbd> shows and hides the bar.</p>
-<p>A new 0.5.0 window opens in the Clean design, which lists tabs across the top and keeps the bar shut until you open it.</p>
+<p><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>B</kbd> shows and hides the bar. <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>I</kbd> turns it to its other face, the <a href="/inbox">INBOX</a>, which sorts your agents by whether they need you.</p>
+<p>A new window opens with the bar showing. The Clean design lists tabs across the top instead, and keeps the bar shut until you open it.</p>
 <p class="invite">Technical has every mark, key, menu and saved setting.</p>
 </section>
 
@@ -134,7 +134,7 @@
 <h3>In 0.5.0</h3>
 <div>
 <ul>
-  <li>A new window wears the Clean design, whose UI set asks for tabs across the top instead of the bar. The handle that opens the bar is always there. Opening the bar yourself, with <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>B</kbd>, the handle or a new project's name box, is saved as your own choice and keeps it open; <a href="/ui-config">UI CONFIG</a> has the switch.<sup><a href="#s6">6</a></sup></li>
+  <li>The Clean design's UI set asks for tabs across the top instead of the bar. The handle that opens the bar is always there. Opening the bar yourself, with <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>B</kbd>, the handle or a new project's name box, is saved as your own choice and keeps it open; <a href="/ui-config">UI CONFIG</a> has the switch.<sup><a href="#s6">6</a></sup></li>
   <li>In tabs view, the project chip at the head of the tab strip opens a switcher listing every top-level project and group in the tree's order, with the one you are in lit. Choosing one goes where a click on its row in the bar would. This applies to every skin. In 0.4.0 the chip goes to the project's first loose tab.</li>
   <li>Under the TERMINIMALIST skin, or any <a href="/skins">skin</a> with <code>controls = "text"</code> and <code>boundary = "none"</code>, <code>ADD PROJECT</code> stays at the top left whether the bar is open or shut, with a hairline between it and the handle. The handle reads <code>SPINE</code> to open the bar and <code>TABS</code> to close it, branches fold with <code>+</code> and <code>−</code>, the status and pin marks are compact words and symbols, levels are green up and blue down arrows, and the selected task is shown by a thicker bar beside its title. The bar's header and the bay are not drawn there; <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Z</kbd> still brings back what you closed.</li>
 </ul>

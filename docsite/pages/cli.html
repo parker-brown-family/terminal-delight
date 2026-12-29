@@ -2,8 +2,8 @@
 {
   "title": "Command line",
   "description": "Every word terminal-delight takes on the command line: open a window, open one the way xdg-terminal-exec asks, script a window with ctl, relay MCP, make it the default terminal, put work on a workbench, and the reading verbs. An unknown word is refused, never opened as a window.",
-  "updated": "2026-11-01",
-  "trueOf": "main at dad844fa (0.4.0); 0.5.0 parts from dev/0.5.0 at d9aa472d",
+  "updated": "2026-12-28",
+  "trueOf": "main at dad844fa (0.4.0); 0.5.0 parts from dev/0.5.0 at d9aa472d; corrected against dev/0.5.7 at 8fca5357",
   "summary": "Every verb the binary takes"
 }
 </script>
@@ -21,7 +21,7 @@
   <thead><tr><th>Command</th><th>Does</th></tr></thead>
   <tbody>
     <tr><td><code>terminal-delight</code></td><td>Open a window and restore this workspace's session.</td></tr>
-    <tr><td><code>terminal-delight &lt;dir&gt;</code></td><td>Open a window whose first terminal starts in <code>&lt;dir&gt;</code>. This works only without the session host (<code>TD_NO_SESSIOND=1</code>) and with no saved layout to restore. With the session host, the default, the directory is ignored (<a href="https://github.com/parker-brown-family/terminal-delight/issues/798">issue 798</a>).</td></tr>
+    <tr><td><code>terminal-delight &lt;dir&gt;</code></td><td>Open a window whose first terminal starts in <code>&lt;dir&gt;</code>; a relative path is read from where you ran it. A session with a saved layout comes back as it was, and the directory is ignored.</td></tr>
     <tr><td><code>terminal-delight [--app-id=&lt;id&gt;] [--title=&lt;t&gt;] [--working-directory=&lt;dir&gt;] [-e &lt;program&gt; [args…]]</code></td><td>Open a quick window the way <code>xdg-terminal-exec</code> asks. <code>-e</code> runs the program directly, never through a shell, and the window closes when it ends. Everything after <code>-e</code> belongs to the program. A quick window never claims or saves a session. Anything else in this form is refused: <code>`…` is not one of the launch options (--app-id=, --title=, --working-directory=, -e)</code>.</td></tr>
   </tbody>
 </table>
@@ -45,8 +45,9 @@
     <tr><td><code>agent-usage [update|list|where] [--only &lt;id&gt;]</code></td><td>Run the usage collectors (<code>claude</code>, <code>codex</code>, <code>fireworks</code>, <code>grok</code>) and write one record per subscription. <code>list</code> names the collectors; <code>where</code> prints the folders records are read from. See <a href="/usage">Usage and vitals</a>.</td><td>0; 1 only if every collector failed; 2 usage</td></tr>
     <tr><td><code>agent-vitals &lt;transcript.jsonl&gt;… [--parts] [--keys]</code></td><td>The three attention bars for transcripts, as JSON. <code>--parts</code> adds the fatigue components; <code>--keys</code> prints each tool call's key instead.</td><td>0; 2 with no transcript</td></tr>
     <tr><td><code>serve --session &lt;key&gt;</code></td><td>Run the <a href="/sessions">session host</a> for a session. Windows start this themselves.</td><td>1 can't make its socket folder; 2 usage</td></tr>
-    <tr><td><code>--version</code>, <code>-V</code></td><td><code>terminal-delight &lt;version&gt; (terminal core: rio-vt 0.5.29)</code>. A test build made with the <code>core-alacritty</code> feature names <code>alacritty_terminal 0.26</code> instead.</td><td>0</td></tr>
+    <tr><td><code>--version</code>, <code>-V</code></td><td><code>terminal-delight &lt;version&gt; (terminal core: rio-vt 0.5.32)</code>. A test build made with the <code>core-alacritty</code> feature names <code>alacritty_terminal 0.26</code> instead.</td><td>0</td></tr>
     <tr><td><code>--help</code>, <code>-h</code></td><td>The usage text.</td><td>0</td></tr>
+    <tr><td><code>--build-info</code></td><td>This build's version, commit and wire format, as JSON.</td><td>0</td></tr>
   </tbody>
 </table>
 <p>An unknown word prints <code>terminal-delight: unknown command `&lt;word&gt;`</code> and the usage text, and exits 2. An unknown option does the same with <code>unrecognised option</code>. A word that names an existing directory opens a window there, as above. Commands that print can be piped into <code>head</code> without an error.<sup><a href="#s1">1</a></sup></p>
@@ -59,12 +60,17 @@
 
 <h3>Added on 0.5.0</h3>
 <div>
-<p>Four more verbs: one runs a command with limited reach, one manages UI sets, and two remove Terminal Delight or tidy up after it.<sup><a href="#s2">2</a></sup></p>
+<p>Eight more verbs: one runs a command with limited reach, one manages UI sets, two reach other machines, one updates the app, one manages agent skills, and two remove Terminal Delight or tidy up after it.<sup><a href="#s2">2</a></sup></p>
 <table>
   <thead><tr><th>Command</th><th>Does</th><th>Exit</th></tr></thead>
   <tbody>
     <tr><td><code>restricted run --workdir DIR [--read-only] [--td-note] -- PROGRAM [ARGS]</code></td><td>Run an offline command that can reach one project directory and nothing else. <code>restricted status|revoke|dismiss RUN</code> inspects a run or reduces its reach; <code>restricted call '&lt;json&gt;'</code> is what the command itself uses to talk back. See <a href="/restricted">Restricted commands</a>.</td><td>the command's own status; 2 refused</td></tr>
     <tr><td><code>ui --list | --template &lt;id&gt; | --check &lt;file.toml&gt;</code></td><td>The <a href="/ui-config">UI sets</a>: list the built-in and your own (<code>~/.config/terminal-delight/ui/*.toml</code>), print a built-in (<code>all</code>, <code>clean</code>, <code>standard</code>) to start from, or say which controls a set file shows and hides.</td><td>0; 1 unknown keys in the file; 2 usage</td></tr>
+    <tr><td><code>machines [--json]</code></td><td>Every machine in <code>machines.toml</code>, and the sessions each says it is running, with the command that opens each one.</td><td>0; 1 <code>machines.toml</code> can't be read; 2 usage</td></tr>
+    <tr><td><code>remote &lt;machine&gt; [session]</code></td><td>Open a window here on another machine's session, over <code>ssh</code>. The machine is a name from <code>machines.toml</code>. The command becomes the window.</td><td>1 it could not open, with the reason; 2 usage</td></tr>
+    <tr><td><code>update [status|check|install [--now]|rollback|channel stable|dev|backups] [--json]</code></td><td>What is running and how it was installed; ask for a newer build; install it, or go back to the last one; choose the channel; list the settings backups taken before each install. The new build is used by the next window, and terminals keep running.</td><td>0; 1 failed; 2 usage</td></tr>
+    <tr><td><code>update restart-host [--session KEY] [--yes]</code></td><td>End one session's host so that the next window starts a new one on the installed build. It ends every program in that session, so without <code>--yes</code> it only says what would end.</td><td>0; 1 failed; 2 usage</td></tr>
+    <tr><td><code>skills [status|on|off|path|import SOURCE [SUBFOLDER [REVISION]]]</code></td><td>The skills Terminal Delight gives the agents it starts, as JSON: switch them on or off, print where the list is kept, or add some from a repository or a folder.</td><td>0; 1 failed or a word it doesn't know</td></tr>
     <tr><td><code>uninstall preview [--json|--handoff] [--retention keep|export|delete]</code></td><td>What a removal would do on this machine and what it would leave you, without changing anything. See <a href="/uninstall">Uninstall</a>.</td><td>0; 2 usage</td></tr>
     <tr><td><code>uninstall plan [--retention keep|export|delete]</code></td><td>Write that plan as Markdown and JSON for review, and print both paths.</td><td>0; 2 usage</td></tr>
     <tr><td><code>uninstall run --plan FILE [--now]</code></td><td>Carry out a reviewed plan. It runs in the background and closes Terminal Delight; <code>--now</code> runs it in the foreground.</td><td>Without <code>--now</code>: 0 the worker started (its receipt says how the removal went); 1 it could not start; 2 usage. With <code>--now</code>: 0 done; 1 done in part, or no receipt written; 3 refused; 2 usage</td></tr>
@@ -76,10 +82,10 @@
 </div>
 
 <h3>What would prove this wrong</h3>
-<p>A word the binary dispatches that is missing here. Every verb lives in one roster, <code>VERBS</code> in <code>main.rs</code>, and the dispatcher reads only that list, so the roster and this page should name the same words.</p>
+<p>A word the binary dispatches that is missing here. Every verb lives in one roster, <code>VERBS</code> in <code>main.rs</code>, and the dispatcher reads only that list, so the roster and this page should name the same words. The site's own build checks it, and refuses a roster with a word this page lacks. Two words are the program's own tools, not meant for you: <code>wire-replay</code> plays a recorded session back for the test suite, and <code>--td-emit-demo</code> prints the text a demo window shows.</p>
 </section>
 
 <ol data-sources>
   <li id="s1">The verb roster, usage text, launch options and exits: <a href="https://github.com/parker-brown-family/terminal-delight/blob/main/app/src/main.rs">main.rs</a> (<code>VERBS</code>, <code>USAGE</code>, <code>parse_contract</code>, <code>dispatch</code>); each verb's own flags: <a href="https://github.com/parker-brown-family/terminal-delight/blob/main/app/src/ctl.rs">ctl.rs</a>, <a href="https://github.com/parker-brown-family/terminal-delight/blob/main/app/src/defaultterm.rs">defaultterm.rs</a>, <a href="https://github.com/parker-brown-family/terminal-delight/blob/main/app/src/surfacefeed.rs">surfacefeed.rs</a>, <a href="https://github.com/parker-brown-family/terminal-delight/blob/main/app/src/briefhook.rs">briefhook.rs</a>, <a href="https://github.com/parker-brown-family/terminal-delight/blob/main/app/src/skin.rs">skin.rs</a>, <a href="https://github.com/parker-brown-family/terminal-delight/blob/main/app/src/benchstore.rs">benchstore.rs</a>, <a href="https://github.com/parker-brown-family/terminal-delight/blob/main/app/src/usage.rs">usage.rs</a>, <a href="https://github.com/parker-brown-family/terminal-delight/blob/main/app/src/vitals.rs">vitals.rs</a>, <a href="https://github.com/parker-brown-family/terminal-delight/blob/main/app/src/host.rs">host.rs</a>.</li>
-  <li id="s2">0.5.0: the roster in <a href="https://github.com/parker-brown-family/terminal-delight/blob/main/app/src/main.rs">main.rs</a>; <a href="https://github.com/parker-brown-family/terminal-delight/blob/main/app/src/restricted.rs">restricted.rs</a>, <a href="https://github.com/parker-brown-family/terminal-delight/blob/main/app/src/uiconfig.rs">uiconfig.rs</a>, <a href="https://github.com/parker-brown-family/terminal-delight/blob/main/app/src/uninstall.rs">uninstall.rs</a> and its <code>uninstall/export.rs</code> and <code>uninstall/builds.rs</code>.</li>
+  <li id="s2">0.5.0: the roster in <a href="https://github.com/parker-brown-family/terminal-delight/blob/main/app/src/main.rs">main.rs</a>; <a href="https://github.com/parker-brown-family/terminal-delight/blob/main/app/src/restricted.rs">restricted.rs</a>, <a href="https://github.com/parker-brown-family/terminal-delight/blob/main/app/src/uiconfig.rs">uiconfig.rs</a>, <a href="https://github.com/parker-brown-family/terminal-delight/blob/main/app/src/far.rs">far.rs</a>, <a href="https://github.com/parker-brown-family/terminal-delight/blob/main/app/src/update.rs">update.rs</a>, <a href="https://github.com/parker-brown-family/terminal-delight/blob/main/app/src/hostrestart.rs">hostrestart.rs</a>, <a href="https://github.com/parker-brown-family/terminal-delight/blob/main/app/src/skills.rs">skills.rs</a>, <a href="https://github.com/parker-brown-family/terminal-delight/blob/main/app/src/uninstall.rs">uninstall.rs</a> and its <code>uninstall/export.rs</code> and <code>uninstall/builds.rs</code>.</li>
 </ol>

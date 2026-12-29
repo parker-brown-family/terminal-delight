@@ -89,6 +89,8 @@
     cv.setAttribute('data-glass-live', '');
     cv.hidden = true;
     host.appendChild(cv);
+    var lost = false;
+    cv.addEventListener('webglcontextlost', function () { lost = true; cv.hidden = true; win.classList.remove('pane-warped'); });
     var gl = cv.getContext('webgl2', { alpha: true, premultipliedAlpha: true, preserveDrawingBuffer: true, antialias: false });
     if (!gl) { cv.remove(); return; }
 
@@ -137,12 +139,14 @@
 
     var busy = false, again = false, timer = 0;
     function render() {
+      if (lost) return;
       if (busy) { again = true; return; }
       var W = win.offsetWidth, H = win.offsetHeight;
       if (!W || !H) return;
       busy = true;
       var d = Math.min(window.devicePixelRatio || 1, 2);
       window.TD_SNAP.element(win).then(function (s) {
+        if (lost) return;
         var scale = Math.min(2, MAX / s.w, MAX / s.h);
         scene.width = Math.round(s.w * scale); scene.height = Math.round(s.h * scale);
         var g = scene.getContext('2d');

@@ -1,18 +1,18 @@
 <script type="application/json" data-page>
 {
   "title": "UI CONFIG",
-  "description": "UI CONFIG, in the window's painter, hides any piece of Terminal Delight's chrome: the corner's glyphs, the top bar's mark, notice and counter, the left bar, each pane's header controls. Hidden menu glyphs fold into a CONFIG dropdown. New windows open in the Clean design, which turns the tube and every light off and asks for the Clean UI set.",
-  "updated": "2026-11-04",
-  "trueOf": "release v0.5.1",
+  "description": "UI CONFIG, in the window's painter, hides any piece of Terminal Delight's chrome: the corner's glyphs, the top bar's mark, notice and counter, the left bar, each pane's header controls. The ⚙ that opens Settings always stays. A new window opens in the Deco design with the Standard set; the Clean design turns the tube and every light off.",
+  "updated": "2026-12-29",
+  "trueOf": "release v0.5.1; corrected against dev/0.5.7 at 6053edfd",
   "summary": "Hide any chrome, and the Clean design"
 }
 </script>
 
 <section data-register="brief">
-<p class="lede">The Clean design is the quiet way to run Terminal Delight: flat glass, letters with no glow, nearly square corners, tabs across the top, and very little chrome. Everything Clean puts away is still one click from the <code>CONFIG ▾</code> button in the bottom-right corner. A new window opens in Deco instead, with the Standard set of chrome.</p>
-<p>What a window shows is yours to choose. Click <code>🎨</code>, or <code>CONFIG ▾</code> then <code>UI CONFIG…</code>, and the painter's fourth area lists every piece of chrome as a switch. <code>OUTER</code> covers the frame around the panes: the corner's glyphs, the app mark, the Git notice, the agent counter, the left bar. <code>PANES</code> is one set of switches for every pane's header at once. Hide a corner glyph and <code>CONFIG ▾</code> takes the corner, listing what the glyphs opened.</p>
+<p class="lede">The Clean design is the quiet way to run Terminal Delight: flat glass, letters with no glow, nearly square corners, tabs across the top, and very little chrome. Everything Clean puts away is still in <a href="/settings">Settings</a>, behind the <code>⚙</code> in the bottom-right corner. A new window opens in Deco instead, with the Standard set of chrome.</p>
+<p>What a window shows is yours to choose. Click <code>🎨</code>, and the painter's fourth area, <code>UI CONFIG</code>, lists every piece of chrome as a switch. <a href="/settings">Settings</a> has the same switches on its Interface, Window chrome and On every pane pages. <code>OUTER</code> covers the frame around the panes: the corner's glyphs, the app mark, the Git notice, the agent counter, the left bar. <code>PANES</code> is one set of switches for every pane's header at once. The <code>⚙</code> itself can't be hidden.</p>
 <p>Three sets come built in, <code>all</code>, <code>clean</code> and <code>standard</code>, and a design only asks for one: any switch you flip yourself wins. Each design remembers the switches you set while wearing it, and <code>use this window</code> makes the window you're in the starting point for new ones.</p>
-<p class="invite">Technical has every switch, the three sets, the CONFIG menu and the Clean design.</p>
+<p class="invite">Technical has every switch, the three sets and the Clean design.</p>
 </section>
 
 <section data-register="technical" data-headline="UI CONFIG">
@@ -58,7 +58,7 @@
     <tr><td><code>sticky notes</code></td><td><code>notes</code></td><td><a href="/sticky-notes">Sticky notes</a></td></tr>
   </tbody>
 </table>
-<p>Some chrome is never a switch, because it is the way back and the news: <code>CONFIG</code> itself, each pane's title, its state and its <code>⋯</code>, and the <code>◀</code>/<code>▶</code> handle that trades the left bar for tabs across the top.<sup><a href="#s2">2</a></sup></p>
+<p>Some chrome is never a switch, because it is the way back and the news: the <code>⚙</code>, each pane's title, its state and its <code>⋯</code>, and the <code>◀</code>/<code>▶</code> handle that trades the left bar for tabs across the top.<sup><a href="#s2">2</a></sup></p>
 
 <h3>Who decides</h3>
 <ol>
@@ -74,7 +74,7 @@
   <tbody>
     <tr><td><code>all</code></td><td>Nothing</td><td>nobody; pick it to see every control</td></tr>
     <tr><td><code>standard</code> <code>◉</code></td><td>Split buttons, counts, scale, and the <code>🪦</code>, <code>🔔</code>, <code>🐞</code> and <code>🧩</code> glyphs</td><td>every design but Clean</td></tr>
-    <tr><td><code>clean</code> <code>○</code></td><td>The app mark, Git notice, agent counter, left bar (tabs go across the top), its header and the allowance rails; split buttons, counts and scale; all eight corner glyphs, so <code>📜</code> and its dot fold into CONFIG; every option row but the selection. On every pane: logo, mode, face switch, launch-agent chip, handover chip, surface, GAUGES button and close. It keeps the attention pill and sticky notes.</td><td>the Clean design, and any skin with word controls and no boundaries, such as TERMINIMALIST</td></tr>
+    <tr><td><code>clean</code> <code>○</code></td><td>The app mark, Git notice, agent counter, left bar (tabs go across the top), its header and the allowance rails; split buttons, counts and scale; all eight corner glyphs, so <code>📜</code>'s dot moves onto the <code>⚙</code>; every option row but the selection. On every pane: logo, mode, face switch, launch-agent chip, handover chip, surface, GAUGES button and close. It keeps the attention pill and sticky notes.</td><td>the Clean design, and any skin with word controls and no boundaries, such as TERMINIMALIST</td></tr>
   </tbody>
 </table>
 <p>Your own sets live in <code>~/.config/terminal-delight/ui/*.toml</code>, named by file, with <code>name</code>, <code>icon</code>, an <code>[outer]</code> table and a <code>[panes]</code> table of <code>true</code> and <code>false</code>. A built-in name always means the built-in. Unknown keys are reported, never fatal, so a set written for a newer build still loads.</p>
@@ -83,9 +83,8 @@ terminal-delight ui --template clean &gt; ~/.config/terminal-delight/ui/mine.tom
 terminal-delight ui --check ~/.config/terminal-delight/ui/mine.toml</code></pre>
 <p><code>--check</code> prints every switch as <code>shown</code>, <code>hidden</code> or <code>shown (no opinion)</code>, and exits 1 if the file names a key no switch answers to. Exit 2 is a usage error or a file that can't be read.</p>
 
-<h3>CONFIG</h3>
-<p>Hide any corner glyph, the counts, the scale or the split buttons, and <code>CONFIG ▾</code> takes the corner. Its menu lists the window's surfaces: <code>THRESHING FLOOR</code>, <code>Surfaces</code>, <code>Sliders</code>, <code>Session restore</code>, <code>Notifications</code>, <code>Agents</code>, <code>Report a bug</code>, <code>ADMIN</code>, <code>Plugins</code> and <code>Artifacts</code>. Then comes one row for each thing hidden elsewhere: the Git notice, <code>Allowance…</code> (also while the left bar is closed), <code>Scale · 100%</code>, and <code>split →</code> and <code>split ↓</code>. <code>UI CONFIG…</code> and <code>HELP</code> come last.<sup><a href="#s3">3</a></sup></p>
-<p>The button carries what the hidden pieces would have said. With the Git notice hidden it takes the notice's red or yellow; with <code>🐞</code> hidden after a crash it takes the crash dot; with <code>📜</code> hidden it takes the dot that says an agent handed something over, and so does its <code>Artifacts</code> row.</p>
+<h3>What the ⚙ carries</h3>
+<p>The <code>⚙</code> in the corner opens <a href="/settings">Settings</a>, where every hidden control has its place. It also carries what the hidden pieces would have said. With the Git notice hidden it takes the notice's red or yellow; with <code>🐞</code> hidden after a crash it takes the crash dot; with <code>📜</code> hidden it takes the dot that says an agent handed something over.<sup><a href="#s3">3</a></sup></p>
 <p>With the app mark, the Git notice and the agent counter all hidden, the left bar open and no window buttons of its own, the top bar has nothing left to hold. It folds to a 1 px hairline, so the panes sit under the frame by the same margin as down the sides.</p>
 
 <h3>Looks that remember</h3>
@@ -102,6 +101,6 @@ terminal-delight ui --check ~/.config/terminal-delight/ui/mine.toml</code></pre>
 <ol data-sources>
   <li id="s1">The Clean design and its hold: <a href="https://github.com/parker-brown-family/terminal-delight/blob/main/app/themes/clean.toml">themes/clean.toml</a> and <code>hold_clean</code> in <a href="https://github.com/parker-brown-family/terminal-delight/blob/main/app/src/theme.rs">theme.rs</a>; the skin: <a href="https://github.com/parker-brown-family/terminal-delight/blob/main/app/skins/clean.toml">skins/clean.toml</a>; the seam between panes: <a href="https://github.com/parker-brown-family/terminal-delight/blob/main/app/src/main.rs">main.rs</a>.</li>
   <li id="s2">Switches, layers, precedence, sets, the CLI and new windows: <a href="https://github.com/parker-brown-family/terminal-delight/blob/main/app/src/uiconfig.rs">uiconfig.rs</a>; the built-in sets: <a href="https://github.com/parker-brown-family/terminal-delight/tree/main/app/ui">app/ui/</a>; the UI CONFIG area and the folded rows: <a href="https://github.com/parker-brown-family/terminal-delight/blob/main/app/src/main.rs">main.rs</a>; its labels: <a href="https://github.com/parker-brown-family/terminal-delight/blob/main/app/src/lang/chrome.rs">lang/chrome.rs</a>; a skin's ask: <a href="https://github.com/parker-brown-family/terminal-delight/blob/main/app/src/skin.rs">skin.rs</a>.</li>
-  <li id="s3">The CONFIG button, its menu and the collapsing top bar: <a href="https://github.com/parker-brown-family/terminal-delight/blob/main/app/src/main.rs">main.rs</a>.</li>
+  <li id="s3">The corner and the collapsing top bar: <a href="https://github.com/parker-brown-family/terminal-delight/blob/main/app/src/main.rs">main.rs</a>.</li>
   <li id="s4">Per-design memory: <a href="https://github.com/parker-brown-family/terminal-delight/blob/main/app/src/looks.rs">looks.rs</a>.</li>
 </ol>

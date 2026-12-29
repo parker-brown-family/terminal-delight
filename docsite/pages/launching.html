@@ -2,8 +2,8 @@
 {
   "title": "Launching an agent",
   "description": "The LAUNCH AGENT panel starts Claude Code, Codex or a local program you configure in a project without typing a command line: pick the project, program, model, effort and how much it may do unasked, and read the exact command before it runs. Alt+A opens it from any pane.",
-  "updated": "2026-11-01",
-  "trueOf": "main at dad844fa (0.4.0); 0.5.0 parts from dev/0.5.0 at d9aa472d",
+  "updated": "2026-12-29",
+  "trueOf": "main at dad844fa (0.4.0); 0.5.0 parts from dev/0.5.0 at d9aa472d; corrected against dev/0.5.7 at 6053edfd",
   "summary": "Start Claude Code, Codex or a local program from a panel"
 }
 </script>
@@ -12,6 +12,7 @@
 <p class="lede">Press <kbd>Alt</kbd>+<kbd>A</kbd> in any pane, or <b>⌁ AGENT</b> in its header. A panel opens with your projects listed, newest first, and the one you're in already picked. On a pane with nothing on its <a href="/workbench">workbench</a>, <b>⌁ LAUNCH AGENT</b> or <kbd>↵</kbd> opens the same panel.</p>
 <p>Type to filter, then choose Claude Code, Codex or a local program you've set up, a model, an effort level, and how far the agent may go without asking: <b>this repo</b>, <b>this machine</b> or <b>anywhere</b>. The model and effort lists come from the Claude Code and Codex you have installed. <b>Agent default</b> passes neither, so the agent uses its own settings. The bottom of the panel shows the whole command it will run, and <kbd>↵</kbd> runs it.</p>
 <p>If the pane you started from is sitting at a shell prompt, the agent starts right there. If something is already running in it, you get a new tab instead, next to the one you're in. The last line of the panel tells you which before you press <kbd>↵</kbd>.</p>
+<p>To start from the job instead of the project, press <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>E</kbd> for the <a href="/inbox">composer</a>.</p>
 <p>Every agent the panel starts is also told about the <a href="/threshing-floor">Threshing Floor</a> in its briefing.</p>
 <p class="invite">Technical has the keys, the exact commands and where the defaults live.</p>
 </section>
@@ -73,7 +74,7 @@
 <pre><code>TD_BRIEFED=1 claude [--model &lt;model&gt;] [--effort &lt;effort&gt;] [reach] --append-system-prompt "$(cat '&lt;briefing&gt;')"
 TD_BRIEFED=1 codex [--model &lt;model&gt;] [reach] [-c model_reasoning_effort=&lt;effort&gt;] "$(cat '&lt;briefing&gt;')"'&lt;wait for a task&gt;'
 TD_LOCAL_AGENT=1 '&lt;your command&gt;' '&lt;its arguments&gt;'…</code></pre>
-<p>The bracketed parts appear only when chosen. The briefing is the workbench's instructions to the agent, written owner-only to <code>briefing.txt</code> in the session's folder under <code>~/.local/state/terminal-delight/surfaces/</code>. Claude Code takes it as an appended system prompt. Codex takes it as its first message, followed by a line saying this is launch context only and to wait for your task, and keeps its own <code>AGENTS.md</code>. <code>TD_BRIEFED=1</code> tells a <a href="/briefs#technical-an-agent-you-started-by-typing">briefing hook</a> in that agent that it has already been told; an agent you start by typing <code>claude</code> gets the same text from that hook. When the window has a desktop connection, the line begins with <code>env</code> and whichever of <code>DISPLAY</code>, <code>WAYLAND_DISPLAY</code>, <code>XDG_RUNTIME_DIR</code> and <code>XAUTHORITY</code> are set.</p>
+<p>The bracketed parts appear only when chosen. The briefing is the workbench's instructions to the agent, written owner-only to <code>briefing.txt</code> (<code>briefing-local.txt</code> for a local program) in the session's folder under <code>~/.local/state/terminal-delight/surfaces/</code>. Claude Code takes it as an appended system prompt. Codex takes it as its first message, followed by a line saying this is launch context only and to wait for your task, and keeps its own <code>AGENTS.md</code>. <code>TD_BRIEFED=1</code> tells a <a href="/briefs#technical-an-agent-you-started-by-typing">briefing hook</a> in that agent that it has already been told; an agent you start by typing <code>claude</code> gets the same text from that hook. When the window has a desktop connection, the line begins with <code>env</code> and whichever of <code>DISPLAY</code>, <code>WAYLAND_DISPLAY</code>, <code>XDG_RUNTIME_DIR</code> and <code>XAUTHORITY</code> are set.</p>
 
 <h3>A local program</h3>
 <p>Choose <code>local</code> to start a program of your own, declared in <code>~/.config/terminal-delight/local-agent.toml</code> as a list of arguments:</p>

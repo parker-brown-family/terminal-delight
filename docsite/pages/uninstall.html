@@ -1,15 +1,15 @@
 <script type="application/json" data-page>
 {
   "title": "Uninstall",
-  "description": "CONFIG › ⚙ ADMIN exports your settings, removes old builds, and uninstalls Terminal Delight from a plan you read first, keeping your records unless you choose otherwise. The same plan from the command line with terminal-delight uninstall preview. What is removed, what is kept, when it refuses, and the manual steps on 0.4.0.",
-  "updated": "2026-11-01",
-  "trueOf": "dev/0.5.0 at d9aa472d",
+  "description": "Admin, in Settings, exports your settings, removes old builds, and uninstalls Terminal Delight from a plan you read first, keeping your records unless you choose otherwise. The same plan from the command line with terminal-delight uninstall preview. What is removed, what is kept, when it refuses, and the manual steps on 0.4.0.",
+  "updated": "2026-12-29",
+  "trueOf": "dev/0.5.0 at d9aa472d; corrected against dev/0.5.7 at 6053edfd",
   "summary": "Remove it from a plan you read first"
 }
 </script>
 
 <section data-register="brief">
-<p class="lede">Open <code>CONFIG ▾</code> at the right end of the bottom bar and choose <code>⚙ ADMIN</code>. A panel opens in the middle of the window with three jobs: export your settings, remove old builds, and uninstall Terminal Delight. Nothing is removed on a first click.</p>
+<p class="lede">Press <kbd>Ctrl</kbd>+<kbd>,</kbd> for <a href="/settings">Settings</a> and open <b>Admin</b> on the General page. It has three jobs: export your settings, remove old builds, and uninstall Terminal Delight. Nothing is removed on a first click.</p>
 <p>To uninstall, pick what happens to your records: <code>Keep records</code>, the default, <code>Export, then remove records</code>, or <code>Remove records</code>. Click <code>Review the plan</code> and read the page it opens, which lists every step in order and everything it will leave for you. Then click <code>Uninstall Terminal Delight</code> twice. Terminal Delight closes, a background worker removes only the files it can prove Terminal Delight installed, and it writes a receipt saying what it removed and what it left.</p>
 <p>The same plan is available without a window: <code>terminal-delight uninstall preview</code> prints it and changes nothing. A machine you have protected with <code>terminal-delight admin protect</code> refuses to uninstall.</p>
 <p class="invite">Technical has the panel row by row, the worker's steps, the protection marker, the commands, and the manual removal for 0.4.0.</p>
@@ -17,7 +17,7 @@
 
 <section data-register="technical" data-headline="ADMIN and removal">
 <h3>Opening ADMIN</h3>
-<p><code>⚙ ADMIN</code> is in the CONFIG menu, beside <code>Report a bug</code> and <code>Plugins</code>. <code>CONFIG ▾</code> appears at the right end of the bottom bar whenever any of the controls there is hidden, which is true of Clean, the UI set a new window starts in, and of Standard. When nothing is hidden, as in the <code>all</code> set, those controls fold into <code>…</code> only in a window narrower than 720 pixels (1,000 under a skin that draws controls as words), and <code>…</code> opens the same menu. A wide window with every control showing has neither, so narrow it or hide one control in <a href="/ui-config">UI CONFIG</a>. The commands further down do the same jobs without a window.<sup><a href="#s1">1</a></sup></p>
+<p><b>Admin</b> is on the General page of <a href="/settings">Settings</a>, which <kbd>Ctrl</kbd>+<kbd>,</kbd> or the <code>⚙</code> in the bottom-right corner opens. The commands further down do the same jobs without a window.<sup><a href="#s1">1</a></sup></p>
 <p>The panel is 500 pixels wide, centred over a dimmed window, and headed <code>⚙ ADMIN</code>: <q>Export your settings, clear out old builds, or remove Terminal Delight. Nothing is removed on a first click.</q> <kbd>Esc</kbd> or a click outside closes it, and closing it disarms any row waiting for its second click.</p>
 
 <h3>EXPORT</h3>
@@ -120,7 +120,7 @@ reason = "my development machine"</code></pre>
 <p>The GNOME installer, <code>install-hotkey.sh</code>, records the three shortcut values it set. Its <code>--uninstall</code> compares all three with what GNOME holds now and refuses if any changed; it puts back your old <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>T</kbd> choice only if nothing else has taken that key since. An install from before these records existed needs the review it prints.</p>
 
 <h3>What is not covered yet</h3>
-<p>The worker reports a GNOME shortcut and does not remove it. Each check runs just before its change, but the check and the change are separate steps, so a program swapping a path at that exact moment could get past it (<a href="https://github.com/parker-brown-family/terminal-delight/issues/1222">issue 1222</a>). An MCP entry registered by a bare command name, with no path, is resolved on the remover's own <code>PATH</code>. The plan says when either applies.</p>
+<p>The worker reports a GNOME shortcut and does not remove it. Each check runs just before its change, but the check and the change are separate steps, so a program swapping a path at that exact moment could get past it. That limit is known and accepted: <a href="https://github.com/parker-brown-family/terminal-delight/issues/1222">issue 1222</a> has the reasoning. An MCP entry registered by a bare command name, with no path, is resolved on the remover's own <code>PATH</code>. The plan says when either applies.</p>
 
 <h3>On 0.4.0</h3>
 <p>0.4.0 has no ADMIN panel and no <code>uninstall</code> verb. Remove it by hand, in this order, from another terminal.</p>
@@ -147,7 +147,7 @@ scripts/install-hotkey.sh --uninstall</code></pre>
 </section>
 
 <ol data-sources>
-  <li id="s1">The CONFIG menu and its ADMIN entry: <a href="https://github.com/parker-brown-family/terminal-delight/blob/main/app/src/main.rs">main.rs</a> and <a href="https://github.com/parker-brown-family/terminal-delight/blob/main/app/src/uiconfig.rs">uiconfig.rs</a> (<code>config_in_corner</code>); the panel: <a href="https://github.com/parker-brown-family/terminal-delight/blob/main/app/src/admin_view.rs">admin_view.rs</a>; its strings: <a href="https://github.com/parker-brown-family/terminal-delight/blob/main/app/src/lang/chrome.rs">lang/chrome.rs</a> (<code>admin_*</code>).</li>
+  <li id="s1">Settings and its Admin row: <a href="https://github.com/parker-brown-family/terminal-delight/blob/main/app/src/main.rs">main.rs</a> and <a href="https://github.com/parker-brown-family/terminal-delight/blob/main/app/src/uiconfig.rs">uiconfig.rs</a> (<code>config_in_corner</code>); the panel: <a href="https://github.com/parker-brown-family/terminal-delight/blob/main/app/src/admin_view.rs">admin_view.rs</a>; its strings: <a href="https://github.com/parker-brown-family/terminal-delight/blob/main/app/src/lang/chrome.rs">lang/chrome.rs</a> (<code>admin_*</code>).</li>
   <li id="s2">The commands, the plan, the worker and the receipt: <a href="https://github.com/parker-brown-family/terminal-delight/blob/main/app/src/uninstall.rs">uninstall.rs</a>, <a href="https://github.com/parker-brown-family/terminal-delight/blob/main/app/src/uninstall/plan.rs">uninstall/plan.rs</a>, <a href="https://github.com/parker-brown-family/terminal-delight/blob/main/app/src/uninstall/apply.rs">uninstall/apply.rs</a>, <a href="https://github.com/parker-brown-family/terminal-delight/blob/main/app/src/uninstall/settings.rs">uninstall/settings.rs</a>, <a href="https://github.com/parker-brown-family/terminal-delight/blob/main/app/src/uninstall/mcp.rs">uninstall/mcp.rs</a>.</li>
   <li id="s3">The export: <a href="https://github.com/parker-brown-family/terminal-delight/blob/main/app/src/uninstall/export.rs">uninstall/export.rs</a>.</li>
   <li id="s4">Old builds: <a href="https://github.com/parker-brown-family/terminal-delight/blob/main/app/src/uninstall/builds.rs">uninstall/builds.rs</a>.</li>

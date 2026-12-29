@@ -1,7 +1,9 @@
 /* ==========================================================================
-   The docs shell (docs.terminal-delight.brownfamilysports.com). Replaces
-   td-shell.css on the docs pages only; the info kiosk keeps td-shell.css.
-   Built from Parker's redesign prototype (docsite/redesign/, 2026-09-25).
+   The site's shell: the docs (docsite/), the overview (info.html) and the
+   Omarchy page (omarchy.html) all wear it. Its materials and manners are
+   Halo's, our private project site: the wallpaper is there to be seen, words
+   sit on glass over it, the rail is a card, a page switch is a short fade and
+   whatever a jump lands on is lit. The rules are the web-ux skill's.
 
    Colour comes from the kiosk family's Omarchy palettes (kiosk-theme.js),
    painted by docs.js into <style id="td-palette"> as the palette's roles
@@ -12,9 +14,16 @@
    every page's figures repaint with the theme without being rewritten.
 
    Layout is the tube's: the header and spine are fixed and flat, #tube is the
-   scroller, and td-glass.js bends #tube alone. Every theme's own wallpaper sits
-   behind the page; every surface that is not a terminal is glass.
+   scroller, and td-glass.js bends #tube alone.
    ========================================================================== */
+
+/* A switch between pages is a fade of both, the wall included, so nothing is
+   given a name of its own: a named layer is drawn over the page while it lasts
+   and the page snaps forward when it ends. A page about to be redrawn under the
+   tube holds the fade until the tube has its first picture (the boot script). */
+@view-transition { navigation: auto; }
+::view-transition-old(root), ::view-transition-new(root) { animation-duration: .22s; animation-timing-function: cubic-bezier(.4, 0, .2, 1); }
+:root[data-arriving]::view-transition-group(*), :root[data-arriving]::view-transition-old(*), :root[data-arriving]::view-transition-new(*) { animation-play-state: paused; }
 
 :root {
   /* Last Voyage, the family's default, so nothing flashes before docs.js */
@@ -25,13 +34,13 @@
   --mono: "JetBrains Mono", "Monaspace Argon", "Cascadia Code", ui-monospace, "SF Mono", Menlo, monospace;
   --sans: "Inter", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
   --top-h: 100px;
-  --spine-w: 250px;
-  --read: 820px;
+  --spine-w: 286px;      /* the rail's card and the room either side of it */
+  --read: 860px;
 
   /* Muted text. Some palettes' own muted role (everforest #4f585e, miasma
      #555555) sits almost on their background, and over a wallpaper it
      vanishes, so muted ink is pulled toward the foreground. */
-  --dim: color-mix(in srgb, var(--fg) 60%, var(--fg2));
+  --dim: color-mix(in srgb, var(--fg) 88%, var(--fg2));
 
   /* the shell's tokens, from the palette's roles */
   --bg-2: var(--bg2);
@@ -42,9 +51,9 @@
   --ink-2: color-mix(in srgb, var(--fg) 82%, var(--dim));
   --ink-3: var(--dim);
   --phos: var(--fgb);
-  --acc-2: color-mix(in srgb, var(--acc) 70%, var(--fgb));
+  --acc-2: color-mix(in srgb, var(--acc) 56%, var(--fgb));
   --acc-ink: var(--bg0);
-  --amber: var(--yel);
+  --amber: color-mix(in srgb, var(--yel) 66%, var(--fgb));
   --you: var(--blu);
   --glow: color-mix(in srgb, var(--acc) 30%, transparent);
 
@@ -52,8 +61,16 @@
      lip and a wide inner bloom read as a thick pane, not a tinted rectangle */
   --glass-tint: #ffffff1a; --glass-tint-2: #ffffff05; --glass-edge: #ffffff33;
   --glass-shadow: 0 12px 34px #00000047, inset 0 1px 0 #ffffff80, inset 0 -1px 0 #00000038, inset 0 0 30px #ffffff0d;
-  --glass-blur: blur(16px) saturate(1.5);
-  --scrim: .8;
+  --glass-blur: blur(18px) saturate(1.35);
+  /* Halo's sheet: what words are read on. --pane is the glass itself, --well
+     a hollow in it, --lift its edge and shadow. */
+  --sheet: linear-gradient(#ffffff16, #ffffff05); --edge: #ffffff24;
+  --lift: 0 14px 38px #00000052, inset 0 1px 0 #ffffff3a, inset 0 -1px 0 #00000038;
+  --pane: color-mix(in srgb, color-mix(in srgb, var(--bg2) 50%, var(--bg0)) 84%, transparent);
+  --well: color-mix(in srgb, var(--bg0) 58%, transparent);
+  --corner: color-mix(in srgb, var(--mut) 70%, transparent);
+  --halo-text: 0 1px 14px var(--bg), 0 0 3px var(--bg);
+  --scrim: .46;
   color-scheme: dark;
 }
 /* Paper keeps the theme's accents and swaps its grounds and inks. */
@@ -61,7 +78,14 @@
   --bg: #f4efe4; --bg2: #ebe4d5; --bg0: #fbf8f1; --fg: #3a3124; --fg2: #8a7960; --fgb: #1b150d; --mut: #bcae96; --sel: #e0d5c0;
   --glass-tint: #ffffffb0; --glass-tint-2: #ffffff5c; --glass-edge: #00000018;
   --glass-shadow: 0 12px 30px #0000001f, inset 0 1px 0 #ffffffcc, inset 0 -1px 0 #00000012, inset 0 0 30px #ffffff40;
-  --scrim: .9;
+  --sheet: linear-gradient(#ffffffb8, #ffffff66); --edge: #00000020;
+  --lift: 0 12px 32px #00000026, inset 0 1px 0 #ffffffd0;
+  --pane: color-mix(in srgb, var(--bg2) 90%, transparent);
+  --well: color-mix(in srgb, var(--bg0) 76%, transparent);
+  --scrim: .66;
+  /* an accent made to be seen on black is too pale to read on paper */
+  --acc-2: color-mix(in srgb, var(--acc) 42%, var(--fgb));
+  --amber: color-mix(in srgb, var(--yel) 34%, var(--fgb));
   color-scheme: light;
 }
 
@@ -75,52 +99,32 @@ a { color: inherit; }
 button { font: inherit; color: inherit; }
 
 /* ---------------------------------------------------- the wallpaper behind */
-/* The camera moves down the wall as you go down the page, the way Kate's
-   landing page pans down to the trail: docs.js writes --s (the growth) and
-   --pan (how far the wall has risen, in vh) from the pane's scroll. It grows
-   from its top edge, so every bit it grows opens room below for the pan to
-   travel into, and it is oversized so no edge ever shows: at the foot of a
-   page the box's bottom is still below the screen's. */
+/* The view sinks a little way down the wall as you go down the page: docs.js
+   writes --s (the growth) and --pan (how far the wall has risen, in vh) from
+   the scroll. It grows from its top edge and is oversized, so no edge shows. */
 .backdrop { position: fixed; inset: -6vh -3vw; z-index: 0; overflow: hidden; pointer-events: none;
   transform: translate3d(0, calc(var(--pan, 0) * -1vh), 0) scale(var(--s, 1)); transform-origin: 50% 0; will-change: transform; }
 
-/* each block rolls into focus through the band docs.js measures, and the title
-   drifts up and away as you leave it; with motion reduced, none of this runs */
-@media (prefers-reduced-motion: no-preference) {
-  :root.choreo-on .choreo {
-    transform: scale(calc(.992 + .008 * var(--f, 1)));
-    transform-origin: center top;
-  }
-  /* Only a block that is out of focus is dimmed and blurred. Any filter, even
-     blur(0), and any opacity under 1 cut the glass inside a block off from
-     the wall it blurs, so a block in focus must carry neither. */
-  :root.choreo-on .choreo.out {
-    opacity: calc(.34 + .66 * var(--f, 1));
-    filter: blur(calc((1 - var(--f, 1)) * 2.4px));
-  }
-  :root.choreo-on .td-doc > h1 {
-    transform: translateY(calc(var(--p, 0) * -40px));
-    opacity: calc(1 - .85 * var(--p, 0));
-    filter: blur(calc(var(--p, 0) * 3px));
-  }
-}
-.backdrop .layer { position: absolute; inset: -12px; background: center / cover no-repeat; filter: blur(2.5px) saturate(1.08); opacity: 0; transition: opacity .7s ease; }
+.backdrop .layer { position: absolute; inset: -12px; background: center / cover no-repeat; opacity: 0; transition: opacity .9s ease-in-out; }
 .backdrop .layer.on { opacity: 1; }
 /* the scrim is the theme's own ground, so a gruvbox page gets a gruvbox-tinted wall */
-.backdrop::after { content: ""; position: absolute; inset: 0; background: var(--bg); opacity: var(--scrim); transition: opacity .3s, background .3s; }
+.backdrop::after { content: ""; position: absolute; inset: 0; transition: background .3s;
+  background: linear-gradient(color-mix(in srgb, var(--bg) 88%, transparent), transparent 34%, transparent 62%, color-mix(in srgb, var(--bg) 82%, transparent)),
+    color-mix(in srgb, var(--bg) calc(var(--scrim) * 100%), transparent); }
 :root[data-wall="off"] .backdrop { display: none; }
 
 /* one recipe for every glass surface that is not a terminal */
 .td-top, .td-spine, .td-icon, .td-themebtn, .td-search, .td-btn, .td-pal-box, .td-pop, .td-chip, .td-wallbtn,
 .td-doc .box, .td-doc .facts, .reg-tabs, .td-pager a, .td-doc .td-note, .td-copy {
   -webkit-backdrop-filter: var(--glass-blur); backdrop-filter: var(--glass-blur);
-  background: linear-gradient(var(--glass-tint), var(--glass-tint-2)), color-mix(in srgb, var(--bg2) 55%, transparent);
+  background: linear-gradient(var(--glass-tint), var(--glass-tint-2)), color-mix(in srgb, color-mix(in srgb, var(--bg2) 45%, var(--bg0)) 70%, transparent);
   border: 1px solid var(--glass-edge); box-shadow: var(--glass-shadow);
 }
 
 /* ---------------------------------------------------------------- header */
-.td-top { position: fixed; inset: 0 0 auto 0; height: var(--top-h); z-index: 30; border-width: 0 0 1px; border-radius: 0;
-  box-shadow: 0 10px 30px #00000033, inset 0 -1px 0 #00000030; }
+.td-top { position: fixed; inset: 0 0 auto 0; height: var(--top-h); z-index: 30; border-width: 0 0 1px; border-radius: 0; border-color: var(--edge);
+  background: var(--sheet), radial-gradient(ellipse 34% 130% at 100% 0%, var(--corner), transparent), color-mix(in srgb, var(--bg0) 60%, color-mix(in srgb, var(--bg) 72%, transparent));
+  box-shadow: 0 14px 34px #00000055; }
 .td-top .r1 { display: grid; grid-template-columns: 1fr minmax(240px, 460px) 1fr; align-items: center; gap: 16px; height: 58px; padding: 0 18px; }
 .td-top .left { display: flex; align-items: center; gap: 10px; min-width: 0; }
 .td-brand { display: inline-flex; align-items: center; gap: 10px; text-decoration: none; color: var(--fgb); font: 600 16px/1 var(--mono); white-space: nowrap; }
@@ -128,7 +132,7 @@ button { font: inherit; color: inherit; }
 .td-brand .cur { display: inline-block; width: .55em; height: 1.05em; margin-left: 2px; vertical-align: -3px; background: var(--acc); animation: td-blink 1.06s steps(1) infinite; }
 @keyframes td-blink { 50% { opacity: 0; } }
 .td-search { justify-self: center; width: 100%; display: flex; align-items: center; gap: 10px; height: 38px; padding: 0 10px 0 14px;
-  border-radius: 999px; font: 14px/1 var(--sans); color: var(--dim); cursor: text; text-align: left; }
+  border-radius: 999px; font: 14px/1 var(--sans); color: var(--dim); cursor: text; text-align: left; text-decoration: none; }
 .td-search:hover { border-color: color-mix(in srgb, var(--acc) 65%, transparent); }
 .td-search svg { width: 16px; height: 16px; flex: none; }
 .td-search span { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -148,12 +152,13 @@ button { font: inherit; color: inherit; }
 /* the glyph names the theme; the word only comes back when there is room for it */
 @media (max-width: 1360px) { .td-themebtn .nm { display: none; } }
 .td-btn { height: 38px; display: inline-flex; align-items: center; padding: 0 18px; border-radius: 999px; font: 700 14px/1 var(--mono); color: var(--fgb); text-decoration: none; white-space: nowrap; }
-.td-btn.primary { background: linear-gradient(#ffffff38, #ffffff0d), color-mix(in srgb, var(--acc) 55%, transparent); border-color: color-mix(in srgb, var(--acc) 55%, #ffffff 45%); }
-:root[data-theme="paper"] .td-btn.primary { background: linear-gradient(#ffffff70, #ffffff20), color-mix(in srgb, var(--acc) 35%, transparent); }
+.td-btn.primary { color: var(--bg0); background: linear-gradient(#ffffff38, #ffffff0d), color-mix(in srgb, var(--acc) 72%, var(--fgb)); border-color: color-mix(in srgb, var(--acc) 55%, #ffffff 45%); }
+:root[data-theme="paper"] .td-btn.primary { color: var(--fgb); background: linear-gradient(#ffffff70, #ffffff20), color-mix(in srgb, var(--acc) 35%, transparent); }
 .td-btn:hover { transform: translateY(-1px); }
 .td-menu { display: none !important; }
 
 .td-sections { display: flex; align-items: stretch; gap: 24px; height: 42px; padding: 0 18px 0 22px; }
+.td-sections { scrollbar-width: none; }
 .td-tab { position: relative; display: flex; align-items: center; gap: 8px; white-space: nowrap; font: 500 14px/1 var(--sans); color: var(--dim); text-decoration: none; border-bottom: 2px solid transparent; }
 .td-tab svg { width: 15px; height: 15px; }
 .td-tab:hover, .td-tab:focus-within { color: var(--fgb); }
@@ -170,20 +175,23 @@ button { font: inherit; color: inherit; }
 .td-tab .menu small { color: var(--dim); font: 11.5px/1.4 var(--mono); }
 
 /* ------------------------------------------------------------------ spine */
-.td-spine { position: fixed; top: var(--top-h); left: 0; bottom: 0; width: var(--spine-w); z-index: 20; overflow-y: auto; overscroll-behavior: contain;
-  padding: 20px 14px 40px; border-width: 0 1px 0 0; border-radius: 0; box-shadow: inset -1px 0 0 #00000030;
-  font: 13.5px/1.5 var(--mono); scrollbar-width: thin; scrollbar-color: var(--line-2) transparent; }
-.td-group + .td-group { margin-top: 22px; }
-.td-group h6 { margin: 0 0 6px 12px; font: 600 10.5px/1.4 var(--mono); letter-spacing: .15em; text-transform: uppercase; color: var(--dim); }
+.td-spine { position: fixed; top: calc(var(--top-h) + 18px); left: 18px; width: calc(var(--spine-w) - 38px); max-height: calc(100vh - var(--top-h) - 36px); z-index: 20;
+  overflow-y: auto; overscroll-behavior: contain; padding: 16px 10px 14px; border-radius: 14px;
+  background: var(--sheet), var(--pane); border-color: var(--edge); box-shadow: var(--lift);
+  font: 14px/1.4 var(--sans); scrollbar-width: thin; scrollbar-color: var(--line-2) transparent; }
+.td-group + .td-group { margin-top: 16px; }
+.td-group h6 { margin: 0 0 6px 12px; font: 500 11px/1.4 var(--mono); letter-spacing: .15em; text-transform: uppercase; color: var(--dim); }
 .td-group ul { list-style: none; margin: 0; padding: 0; }
-.td-group a { display: block; margin: 1px 0; padding: 4px 10px; border: 1px solid transparent; border-left: 2px solid transparent; border-radius: 3px;
-  color: var(--ink); text-decoration: none; }
-.td-group a:hover { background: color-mix(in srgb, var(--sel) 75%, transparent); color: var(--fgb); }
-.td-group a .n { color: var(--dim); margin-right: 6px; }
-/* weak: the chapter you are in. strong: the page you are on. */
-.td-group a.weak { background: color-mix(in srgb, var(--acc) 13%, transparent); border-left-color: color-mix(in srgb, var(--acc) 60%, transparent); color: var(--fgb); }
-.td-group a[aria-current="page"] { background: color-mix(in srgb, var(--mag) 15%, transparent); border-color: color-mix(in srgb, var(--mag) 70%, transparent); border-left-color: var(--mag); color: var(--fgb); }
+.td-group a { display: flex; align-items: baseline; gap: 9px; padding: 6px 12px; border-radius: 8px; color: var(--ink); text-decoration: none; }
+.td-group a:hover { background: var(--well); color: var(--fgb); }
+.td-group a .n { flex: none; font: 500 12px/1.4 var(--mono); color: var(--dim); }
+/* weak: the chapter you are in. strong: the page you are on. a line alone:
+   the part of the page you are reading. */
+.td-group a.weak { color: var(--fgb); box-shadow: inset 2px 0 0 color-mix(in srgb, var(--acc) 55%, transparent); }
+.td-group a[aria-current="page"] { background: color-mix(in srgb, var(--acc) 20%, transparent); box-shadow: inset 3px 0 0 var(--acc); color: var(--fgb); }
+.td-group a.is-here { color: var(--fgb); box-shadow: inset 2px 0 0 var(--acc); }
 .td-group a.weak .n, .td-group a[aria-current="page"] .n { color: inherit; }
+.td-group .sub a { padding-left: 24px; font-size: 13px; color: var(--ink-2); }
 .td-group span.is-soon { padding: 4px 10px; font-size: 13.5px; color: var(--dim); }
 .td-group span.is-soon .n { margin-right: 6px; }
 
@@ -233,7 +241,14 @@ canvas.td-tube[hidden] { display: none; }
 }
 
 /* ---------------------------------------------------------------- article */
-.td-doc { max-width: calc(var(--read) + 96px); margin: 0 auto; padding: 40px 48px 120px; counter-reset: sec; }
+.td-doc { max-width: calc(var(--read) + 60px); margin: 0 auto; padding: 44px 30px 110px; counter-reset: sec; }
+/* the sheet the words are on; the title stands on the wall above it */
+.reg-body, .td-doc > .plain, .td-doc > .src, .td-sheet-glass {
+  -webkit-backdrop-filter: var(--glass-blur); backdrop-filter: var(--glass-blur);
+  background: var(--sheet), var(--pane); border: 1px solid var(--edge); box-shadow: var(--lift); border-radius: 16px; padding: 28px 32px 26px; }
+.td-doc > .src { padding: 18px 30px 18px 48px; margin: 0; }
+.td-doc > h1, .td-doc > .src-head, .td-foot { text-shadow: var(--halo-text); }
+.reg-body > .reg-panel > :last-child, .td-doc > .plain > :last-child { margin-bottom: 0; }
 .td-doc > h1 { display: flex; align-items: baseline; gap: 20px; margin: 0 0 22px; font: 700 clamp(34px, 4.2vw, 48px)/1.06 var(--sans); letter-spacing: -.015em; color: var(--fgb); }
 .td-doc > h1[data-n]::before { content: attr(data-n); font: 700 .86em/1 var(--mono); color: var(--dim); letter-spacing: 0; }
 .td-doc h2 { margin: 2.2em 0 .6em; font: 700 22px/1.25 var(--mono); letter-spacing: -.01em; color: var(--fgb); }
@@ -283,17 +298,21 @@ canvas.td-tube[hidden] { display: none; }
 .td-doc th, .td-doc td { text-align: left; padding: 9px 12px; border-bottom: 1px solid var(--line); vertical-align: top; }
 .td-doc th { font: 600 11.5px/1.3 var(--mono); letter-spacing: .1em; text-transform: uppercase; color: var(--dim); }
 .td-doc td:first-child { color: var(--fgb); }
+/* a table's words break between words: a column that needs more scrolls */
+.td-doc td code, .td-doc td kbd { overflow-wrap: normal; }
 
 /* ------------------------------------------------------------- registers */
 .reg { position: relative; margin-top: 6px; }
 /* The copy sits on the tab row, and the tab already says which version is
    showing, so the panel's own label is only drawn when there are no tabs. */
-.reg-body .reg-head { position: absolute; top: 3px; right: 0; margin: 0; }
+/* the sheet is what it is placed against, so it steps up out of it */
+.reg-body { position: relative; }
+.reg-body .reg-head { position: absolute; top: -50px; right: 0; margin: 0; }
 .reg-body .reg-kicker { display: none; }
 .reg > input { position: absolute; opacity: 0; width: 1px; height: 1px; pointer-events: none; }
 /* a glass pill with a lit segment, and no numbers on it */
-.reg-tabs { display: inline-flex; gap: 3px; padding: 3px; margin: 0 0 22px; border-radius: 999px; }
-.reg-tabs label { padding: 5px 16px; border: 1px solid transparent; border-radius: 999px; cursor: pointer; font: 13px/1.4 var(--mono); color: var(--dim); }
+.reg-tabs { display: inline-flex; gap: 3px; padding: 3px; margin: 0 0 16px; border-radius: 999px; }
+.reg-tabs label { padding: 5px 16px; border: 1px solid transparent; border-radius: 999px; cursor: pointer; font: 13px/1.4 var(--mono); color: var(--ink); }
 .reg-tabs label:hover { color: var(--fgb); }
 .reg-panel { display: none; }
 #r-brief:checked ~ .reg-body #brief,
@@ -302,7 +321,7 @@ canvas.td-tube[hidden] { display: none; }
 #r-brief:checked ~ .reg-tabs label[for="r-brief"],
 #r-story:checked ~ .reg-tabs label[for="r-story"],
 #r-technical:checked ~ .reg-tabs label[for="r-technical"] { color: var(--fgb); border-color: color-mix(in srgb, var(--acc) 75%, transparent);
-  background: linear-gradient(#ffffff30, #ffffff08), color-mix(in srgb, var(--acc) 38%, transparent); box-shadow: inset 0 1px 0 #ffffff60; }
+  background: linear-gradient(#ffffff1c, #ffffff05), color-mix(in srgb, var(--acc) 24%, var(--bg0)); box-shadow: inset 0 1px 0 #ffffff50; }
 #r-brief:focus-visible ~ .reg-tabs label[for="r-brief"],
 #r-story:focus-visible ~ .reg-tabs label[for="r-story"],
 #r-technical:focus-visible ~ .reg-tabs label[for="r-technical"] { outline: 2px solid var(--acc-2); outline-offset: 1px; }
@@ -315,33 +334,20 @@ canvas.td-tube[hidden] { display: none; }
 .td-copy svg { width: 14px; height: 14px; }
 .td-copy.done { color: var(--grn); border-color: var(--grn); }
 
-/* ------------------------------------------------ glass: primary reading
-   High contrast and properly glassy: milky, lit from above, the wallpaper
-   blurred through it, a sheen across the top and a streak across the face.
-   Only the elements a page means to be read first get it. */
-.td-doc .glass { position: relative; isolation: isolate; color: var(--bg0); border-radius: 14px; overflow: hidden; text-decoration: none;
-  -webkit-backdrop-filter: blur(20px) saturate(1.7); backdrop-filter: blur(20px) saturate(1.7);
-  background: linear-gradient(180deg, #ffffffa8 0%, #ffffff30 38%, #ffffff00 60%), color-mix(in srgb, var(--fgb) 84%, transparent);
-  border: 1px solid #ffffffb0;
-  box-shadow: 0 14px 34px -10px #00000080, inset 0 1px 0 #ffffffe6, inset 0 -2px 0 #0000002e, inset 0 0 26px #ffffff40, inset 0 -18px 30px -18px #00000030; }
-.td-doc .glass::before { content: ""; position: absolute; z-index: -1; left: 1px; right: 1px; top: 1px; height: 50%; border-radius: 13px 13px 0 0;
-  background: linear-gradient(180deg, #ffffffb0 0%, #ffffff40 45%, #ffffff00 100%); pointer-events: none; }
-.td-doc .glass::after { content: ""; position: absolute; z-index: -1; inset: 0; pointer-events: none; background: linear-gradient(115deg, transparent 38%, #ffffff38 46%, transparent 54%); }
-:root[data-theme="paper"] .td-doc .glass { background: linear-gradient(180deg, #ffffff1c 0%, #ffffff08 40%, #ffffff00 60%), color-mix(in srgb, var(--fgb) 90%, transparent); border-color: #ffffff30; }
-:root[data-theme="paper"] .td-doc .glass::before { background: linear-gradient(180deg, #ffffff26, #ffffff00); }
-:root[data-theme="paper"] .td-doc .glass::after { background: linear-gradient(115deg, transparent 38%, #ffffff14 46%, transparent 54%); }
-.td-doc .glass .h { position: relative; display: block; font: 700 11.5px/1.3 var(--mono); letter-spacing: .13em; text-transform: uppercase; color: color-mix(in srgb, var(--bg0) 80%, var(--fgb)); }
-:root[data-theme="paper"] .td-doc .glass .h, :root[data-theme="paper"] .td-doc .start small { color: color-mix(in srgb, var(--bg0) 84%, var(--fgb)); }
-.td-doc .glass b, .td-doc .glass strong { color: var(--bg0); }
-.td-doc .glass a { color: var(--bg0); text-decoration-color: color-mix(in srgb, var(--bg0) 45%, transparent); }
-.td-doc .glass code { background: color-mix(in srgb, var(--bg0) 12%, transparent); color: var(--bg0); }
+/* ------------------------------------------------ a card on the sheet
+   For the few things a page means to be read first. Until 29 December 2026 it
+   was the page inside out, dark words on milk; now it is a hollow in the same
+   glass, with the theme's accent for its edge. */
+.td-doc .glass { position: relative; color: var(--ink); border-radius: 12px; text-decoration: none;
+  background: linear-gradient(color-mix(in srgb, var(--acc) 12%, transparent), transparent 70%), var(--well);
+  border: 1px solid color-mix(in srgb, var(--acc) 34%, var(--line)); box-shadow: inset 0 1px 0 var(--edge); }
+.td-doc .glass .h { display: block; font: 600 11.5px/1.3 var(--mono); letter-spacing: .13em; text-transform: uppercase; color: var(--acc-2); }
+.td-doc .glass b, .td-doc .glass strong { color: var(--fgb); }
 .td-doc .glass pre.cmd { margin: 10px 0 0; }
 /* a terminal inside a card keeps the terminal's ink, not the card's */
 .td-doc .glass pre.cmd code { color: inherit; background: none; }
-.td-doc .glass kbd { background: color-mix(in srgb, var(--bg0) 85%, transparent); color: var(--fgb); border-color: transparent; }
-.td-doc a.glass { transition: transform .14s ease, box-shadow .14s ease; }
-.td-doc a.glass:hover { color: var(--bg0); transform: translateY(-3px);
-  box-shadow: 0 0 0 2px var(--acc), 0 20px 40px -12px #00000090, inset 0 1px 0 #ffffffe6, inset 0 -2px 0 #0000002e, inset 0 0 26px #ffffff40; }
+.td-doc a.glass { transition: transform .14s ease, border-color .14s ease; }
+.td-doc a.glass:hover { transform: translateY(-2px); border-color: var(--acc); }
 .td-doc .cmdglass { padding: 14px 16px 16px; margin: 0 0 1.3em; }
 
 /* the room: the Introduction's first screen */
@@ -351,7 +357,7 @@ canvas.td-tube[hidden] { display: none; }
 .td-doc .card b { font: 600 15px/1.35 var(--sans); }
 .td-doc .start { padding: 16px 18px; display: flex; flex-direction: column; gap: 8px; }
 .td-doc .start .path { position: relative; font: 700 15px/1.5 var(--mono); }
-.td-doc .start small { position: relative; font: 12px/1.4 var(--mono); color: color-mix(in srgb, var(--bg0) 80%, var(--fgb)); }
+.td-doc .start small { font: 12px/1.4 var(--mono); color: var(--dim); }
 .td-doc .three { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin: 16px 0 12px; }
 .td-doc .box { border-radius: 12px; padding: 14px 16px; font-size: 15px; }
 .td-doc .box .h { display: block; font: 700 11px/1.3 var(--mono); letter-spacing: .15em; text-transform: uppercase; margin-bottom: 6px; }
@@ -366,6 +372,26 @@ canvas.td-tube[hidden] { display: none; }
    show faded in (docs.js). The live canvas is the tube's island: a snapshot
    cannot carry a playing video, so with the tube on docs.js paints each frame
    there and td-glass.js copies it into the bent page. */
+/* a photograph of the app: it keeps its own colours in every theme, and
+   pressing it opens it whole (td-shell.js) */
+.photo { margin: 24px 0 22px; }
+.photo > a { display: block; border-radius: 12px; overflow: hidden; cursor: zoom-in; background: var(--bg0);
+  border: 1px solid var(--line-2); box-shadow: 0 26px 60px -34px rgba(0, 0, 0, .9); transition: border-color .14s ease; }
+.photo > a:hover, .photo > a:focus-visible { border-color: var(--acc); }
+.photo img { display: block; width: 100%; height: auto; }
+.photo figcaption { margin-top: 10px; max-width: 72ch; font-size: 14.5px; line-height: 1.55; color: var(--ink-2); }
+.td-photo { position: fixed; inset: 0; margin: 0; width: 100%; height: 100%; max-width: none; max-height: none; padding: 20px; border: 0;
+  background: color-mix(in srgb, var(--bg0) 88%, transparent); overflow: auto; }
+.td-photo[open] { display: grid; }
+.td-photo img { margin: auto; display: block; max-width: 100%; max-height: calc(100vh - 40px); border-radius: 12px; cursor: zoom-out; box-shadow: 0 30px 80px rgba(0, 0, 0, .7); }
+.td-photo button { position: fixed; top: 16px; right: 16px; min-width: 44px; min-height: 44px; padding: 0 14px; border-radius: 10px; cursor: pointer;
+  font: 600 13px/1 var(--mono); color: var(--fgb); background: var(--sheet); border: 1px solid var(--line-2); }
+.td-photo::backdrop { background: transparent; }
+@media (max-width: 960px) {
+  /* a phone reads it by moving around in it, at a size where the words are words */
+  .td-photo { padding: 0; }
+  .td-photo img { max-width: none; max-height: none; width: 1180px; border-radius: 0; margin: auto 0; }
+}
 .td-doc .reel { margin: 24px 0 20px; }
 .td-doc .reel-screen { position: relative; aspect-ratio: 16 / 9; border-radius: 14px; overflow: hidden; background: var(--bg0);
   box-shadow: 0 0 0 1px color-mix(in srgb, var(--acc) 40%, transparent), 0 26px 50px -20px #000000b0; }
@@ -422,17 +448,44 @@ canvas.td-tube[hidden] { display: none; }
 /* ---------------------------------------------------------- the overlays */
 .td-pal { position: fixed; inset: 0; z-index: 60; display: none; background: #00000066; }
 .td-pal.open { display: block; }
-.td-pal-box { width: min(640px, calc(100vw - 32px)); margin: 11vh auto 0; border-radius: 16px; overflow: hidden;
-  background: linear-gradient(var(--glass-tint), var(--glass-tint-2)), color-mix(in srgb, var(--bg2) 80%, transparent); }
-.td-pal input { width: calc(100% - 20px); height: 44px; margin: 10px; padding: 0 16px; border: 1px solid color-mix(in srgb, var(--acc) 70%, transparent);
-  border-radius: 999px; outline: none; font: 16px/1 var(--sans); color: var(--fgb); background: color-mix(in srgb, var(--bg0) 85%, transparent); }
-.td-pal ul { list-style: none; margin: 0; padding: 0 10px 8px; max-height: 55vh; overflow: auto; }
-.td-pal li { display: flex; flex-wrap: wrap; align-items: baseline; gap: 10px; padding: 8px 12px; border-radius: 10px; cursor: pointer; color: var(--ink-2); }
-.td-pal li small { margin-left: auto; font: 500 10.5px/1 var(--mono); letter-spacing: .12em; text-transform: uppercase; color: var(--dim); }
-.td-pal li[aria-selected="true"], .td-pal li:hover { background: color-mix(in srgb, var(--acc) 18%, transparent); color: var(--fgb); }
-.td-pal li .snip { flex-basis: 100%; font-size: 12.5px; line-height: 1.45; color: var(--dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.td-pal li .snip mark { background: none; color: var(--acc-2); font-weight: 600; }
-.td-pal-foot { margin: 0; padding: 10px 18px; border-top: 1px solid var(--line); font: 12px/1.4 var(--mono); color: var(--dim); }
+.td-pal-box { display: flex; flex-direction: column; width: min(780px, calc(100vw - 24px)); max-height: 84vh; margin: 9vh auto 0; border-radius: 16px; overflow: hidden; padding: 14px;
+  background: var(--sheet), color-mix(in srgb, var(--bg2) 95%, transparent); }
+.td-pal input { flex: none; width: 100%; height: 46px; margin: 0; padding: 0 16px; border: 1px solid var(--line-2); border-radius: 10px; outline: none;
+  font: 16px/1 var(--sans); color: var(--fgb); background: var(--well); }
+.td-pal input:focus { border-color: var(--acc); }
+.td-pal-foot { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 12px; margin: 0; padding: 10px 4px 8px; font: 12.5px/1.4 var(--sans); color: var(--dim); }
+.td-pal-foot .keys { font: 500 11px/1.6 var(--mono); }
+/* one card per hit, under the page it is on, and the list scrolls inside the
+   box, so nothing above it moves as the results change */
+.td-pal ul { flex: 0 1 auto; min-height: 0; display: grid; align-content: start; gap: 8px; list-style: none; margin: 0; padding: 0 4px 2px 0; overflow: auto; }
+.td-pal .hg { margin: 8px 4px 0; font: 500 11px/1.4 var(--mono); letter-spacing: .15em; text-transform: uppercase; color: var(--acc-2); }
+.td-pal .hg:first-child { margin-top: 0; }
+.td-pal .hit { position: relative; padding: 11px 68px 11px 15px; border: 1px solid var(--line-2); border-radius: 12px; cursor: pointer; color: var(--ink); background: color-mix(in srgb, var(--well) 55%, transparent); }
+.td-pal .hit[aria-selected="true"] { background: var(--well); border-color: var(--acc); box-shadow: inset 3px 0 0 var(--acc); }
+.td-pal .hit b { display: block; font-weight: 600; line-height: 1.35; color: var(--fgb); }
+.td-pal .hit small { display: block; margin-top: 3px; font: 500 11.5px/1.4 var(--mono); color: var(--dim); }
+.td-pal .hit .snip { display: block; margin-top: 5px; font-size: 13.5px; line-height: 1.55; color: var(--ink-2); }
+.td-pal .hit .hk { position: absolute; top: 11px; right: 12px; padding: 1px 6px; border: 1px solid var(--line-2); border-radius: 5px; font: 500 11px/1.5 var(--mono); color: var(--dim); }
+.td-pal .hit[aria-selected="true"] .hk { color: var(--fgb); border-color: var(--acc); }
+.td-pal mark { padding: 0 2px; border-radius: 3px; color: var(--fgb); background: color-mix(in srgb, var(--acc) 34%, transparent); box-shadow: inset 0 -1px 0 var(--acc); }
+.td-pal .none { padding: 10px 4px; color: var(--dim); }
+.vh { position: absolute; width: 1px; height: 1px; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+
+/* Where a jump lands is lit for three seconds, then settles over three to a
+   mark that stays until the next one. The searched words are lit inside it. */
+.landed { position: relative; isolation: isolate; border-radius: 8px; outline: 3px solid var(--acc); outline-offset: 6px; }
+.landed::after { content: ""; position: absolute; inset: 0; z-index: -1; border-radius: inherit; pointer-events: none; background: color-mix(in srgb, var(--acc) 24%, transparent);
+  box-shadow: 0 0 0 6px color-mix(in srgb, var(--acc) 35%, transparent), 0 0 70px 12px color-mix(in srgb, var(--acc) 50%, transparent); }
+.landed.settled { outline-color: color-mix(in srgb, var(--acc) 55%, transparent); outline-offset: 4px; transition: outline-color 3s ease-in-out, outline-offset 3s ease-in-out; }
+.landed.settled::after { background: color-mix(in srgb, var(--acc) 9%, transparent); box-shadow: 0 0 0 0 transparent, 0 0 0 0 transparent; transition: background 3s ease-in-out, box-shadow 3s ease-in-out; }
+::highlight(searched) { background-color: var(--acc); color: var(--bg0); }
+
+/* one tooltip for the site, in its glass; docs.js takes every title over */
+.tip { position: fixed; z-index: 90; pointer-events: none; max-width: min(320px, calc(100vw - 16px)); padding: 7px 11px; border-radius: 10px; font: 13px/1.45 var(--sans); color: var(--fgb);
+  background: color-mix(in srgb, var(--bg2) 93%, transparent); -webkit-backdrop-filter: blur(14px); backdrop-filter: blur(14px);
+  border: 1px solid color-mix(in srgb, var(--acc) 40%, var(--line-2)); box-shadow: inset 0 1px 0 #ffffff14, 0 14px 34px -6px #000b; opacity: 0; visibility: hidden; }
+.tip.on { opacity: 1; visibility: visible; transition: opacity .14s ease-out; }
+.tip kbd { margin-left: 10px; padding: 0 6px; font: 500 11px/18px var(--mono); border-radius: 5px; background: var(--well); border: 1px solid var(--line-2); }
 
 .td-scrim { position: fixed; inset: 0; z-index: 55; background: #00000059; display: none; }
 .td-scrim.on { display: block; }
@@ -502,16 +555,29 @@ canvas.td-tube[hidden] { display: none; }
 
 /* ------------------------------------------------------------------ narrow */
 @media (max-width: 1080px) { .td-sections { gap: 18px; } }
-@media (max-width: 900px) {
+@media (max-width: 960px) {
   :root { --spine-w: 0px; }
   .td-menu { display: grid !important; }
   .td-top .r1 { grid-template-columns: auto 1fr auto; }
   .td-brand .word { display: none; }
-  .td-spine { width: min(86vw, 290px); transform: translateX(-102%); transition: transform .22s ease;
-    background: linear-gradient(var(--glass-tint), var(--glass-tint-2)), color-mix(in srgb, var(--bg) 90%, transparent); }
-  :root.spine-open .td-spine { transform: none; }
+  /* the contents, a sheet under the header: the page you are on leads */
+  .td-spine { left: 12px; right: 12px; top: calc(var(--top-h) + 10px); width: auto; max-height: calc(100dvh - var(--top-h) - 22px); display: none; z-index: 29;
+    background: var(--sheet), color-mix(in srgb, var(--bg2) 96%, transparent); }
+  :root.spine-open .td-spine { display: flex; flex-direction: column; }
+  :root.spine-open #tube { overflow: hidden; }
+  .td-spine .here { order: -1; margin: 0 0 16px !important; }
+  .td-group a { min-height: 44px; align-items: center; }
   .td-sections { overflow-x: auto; }
-  .td-doc { padding: 28px 20px 100px; }
+  .td-icon { width: 44px; height: 44px; } .td-themebtn { height: 44px; min-width: 44px; } .td-search { height: 44px; } .td-tab { min-height: 44px; min-width: 44px; justify-content: center; } .td-sections { height: 44px; }
+  .td-brand { min-width: 44px; min-height: 44px; justify-content: center; }
+  .reg-tabs label { padding: 12px 16px; } .reg-body .reg-head { position: static; margin: 0 0 14px; justify-content: flex-end; }
+  .td-doc .td-copy { height: 44px; }
+  /* over a command, the pill stays small and the thumb's room is around it */
+  .td-doc pre.cmd { padding-top: 34px; }
+  .td-doc pre.cmd .td-copy { top: -6px; right: 6px; height: 44px; padding: 0 16px; }
+  .td-doc .reel-toggle { min-height: 44px; padding: 0 18px; }
+  .reg-body, .td-doc > .plain, .td-sheet-glass { padding: 22px 18px 20px; } .td-doc > .src { padding: 14px 18px 14px 38px; }
+  .td-doc { padding: 26px 14px 90px; }
   .td-doc .room, .td-doc .cards, .td-doc .three, .td-doc .omarchy-row { grid-template-columns: 1fr; }
   .td-doc .facehead { display: none; }
   .td-doc .pair { grid-template-columns: 1fr; }
@@ -527,15 +593,21 @@ canvas.td-tube[hidden] { display: none; }
 @media (max-width: 560px) {
   .td-top .r1 { padding: 0 10px; gap: 10px; }
   .td-search span, .td-search kbd { display: none; }
-  .td-search { width: 38px; padding: 0; justify-content: center; justify-self: end; }
+  .td-search { width: 44px; padding: 0; justify-content: center; justify-self: end; }
   /* no keyboard to press on a phone, and no room: the keys glyph goes with GitHub */
   .td-btn.hide-sm, .td-actions .gh, .td-actions .td-keysbtn { display: none; }
   .td-actions { gap: 6px; }
-  .td-icon { width: 34px; height: 34px; } .td-themebtn { height: 34px; }
-  .reg-body .reg-head { position: static; margin: -10px 0 14px; }
+  .td-themebtn { padding: 0; width: 44px; justify-content: center; } .td-themebtn .caret { display: none; }
 }
+/* no hover and no keyboard: the key hints say nothing to a finger */
+@media (hover: none) { .td-doc .hash { display: none; } .td-pal .keys, .td-pal .hk { display: none; } .td-pal .hit { padding-right: 15px; } }
 @media (prefers-reduced-motion: reduce) {
+  ::view-transition-group(*), ::view-transition-old(*), ::view-transition-new(*) { animation: none !important; }
+  .landed.settled, .landed.settled::after, .backdrop .layer { transition: none; }
   #td-fx .band { display: none; }
   .td-brand .cur { animation: none; }
   #tube { scroll-behavior: auto; }
 }
+
+/* a box that opens holds the focus itself until Tab moves it */
+.td-pop:focus { outline: none; }

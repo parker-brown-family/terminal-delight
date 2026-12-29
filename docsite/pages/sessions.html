@@ -2,7 +2,7 @@
 {
   "title": "Sessions and restarts",
   "description": "A session is your saved workspace: tabs, layout, working directories, agent resume commands and notes, in sessions/<name>.toml. The shells are owned by a background session host, so closing or crashing the window kills nothing, and the next window picks them back up.",
-  "updated": "2026-11-01",
+  "updated": "2026-12-28",
   "trueOf": "main at dad844fa (0.4.0); 0.5.0 parts from dev/0.5.0 at d9aa472d",
   "summary": "Close the window, keep the work"
 }
@@ -63,6 +63,7 @@
   </tbody>
 </table>
 <p>For Claude Code, <code>--permission-mode</code>, <code>--model</code>, <code>--effort</code> and <code>--dangerously-skip-permissions</code> are carried over; Codex lines carry no flags. The conversation id comes from what the process declares, then (for Claude Code) from a transcript started at the same moment, then from the newest conversation in that directory, which is skipped when two agents share a directory. For an exact answer across <code>/clear</code>, <code>/resume</code> and compaction, install the ledger hook with <code>scripts/install-recovery-hook.sh</code>. <code>terminal-delight probe &lt;pid&gt;</code> prints what would be resumed for any shell, as JSON, and <code>terminal-delight bindings</code> lists each agent's conversation with how many restarts deep it is, or <code>unrecorded</code> where the agent hooks are not installed.<sup><a href="#s3">3</a></sup></p>
+<p><span class="dev-tag">0.5.7</span> An agent you quit stays gone. Once its shell has been at the prompt for ten minutes with no agent under it, a restart of the session host brings back the shell alone, and the graveyard can still start the agent again. Within those ten minutes it comes back, because agents stopped by a shutdown look the same.</p>
 <p>The workbench and the focus reader find a pane's conversation the same way. When several agents share a folder and a pane cannot be matched to its own conversation for certain, it shows nothing rather than a neighbour's work.</p>
 
 <h3>What comes back</h3>

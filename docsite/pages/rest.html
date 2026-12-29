@@ -2,8 +2,8 @@
 {
   "title": "Resting agents",
   "description": "An agent pane nobody has touched for ten minutes rests: its processes are frozen and their memory pushed out, and a look or a key brings it back in a fifth of a second. After an hour of rest it sleeps: the agent is ended, its conversation kept, and a key starts it again.",
-  "updated": "2026-11-04",
-  "trueOf": "release v0.5.1",
+  "updated": "2026-12-29",
+  "trueOf": "release v0.5.1; corrected against dev/0.5.7 at 6053edfd",
   "summary": "Idle agents frozen, then ended and resumed"
 }
 </script>
@@ -11,7 +11,7 @@
 <section data-register="brief">
 <p class="lede">An agent you haven't touched for ten minutes rests. Terminal Delight freezes its processes and pushes their memory out. Look at the pane or press a key and it carries on where it was, in about a fifth of a second.</p>
 <p>After an hour of rest, the agent goes to sleep. It is ended and its conversation is kept, and the pane shows a card that says <code>Press any key to wake</code>. A key or a click starts it again with the command line it was started with plus the conversation to resume, in a fresh pane in the same place. It comes back without its background jobs or the permissions you granted that session. A Codex agent sleeps only when it runs its own server.</p>
-<p>An agent that is working, printing, running a command, or that Terminal Delight can't read is left alone. The times and switches are on the <b>Agents</b> page in CONFIG. Hover the agent counter at the top right to see how much memory awake, resting and sleeping agents hold.</p>
+<p>An agent that is working, printing, running a command, or that Terminal Delight can't read is left alone. The times and switches are in <a href="/settings">Settings</a>, on the <b>Threads</b> page. Hover the agent counter at the top right to see how much memory awake, resting and sleeping agents hold.</p>
 <p class="invite">Technical has the rules, the files, the settings and how a resting agent looks from outside.</p>
 </section>
 
@@ -68,14 +68,14 @@ Comes back without background jobs or session grants</code></pre>
 <p>The <code>⋯</code> appears once the header has tucked something away, in a narrow pane or with a control hidden in <a href="/ui-config">UI CONFIG</a>. In a single-line header, right-click the header to open the same menu.</p>
 
 <h3>Settings</h3>
-<p><code>🤖 Agents</code> in the CONFIG menu opens <code>AGENTS</code>, and so does the 🤖 glyph in the bottom-right corner. The glyph has its own chip under <code>MENU GLYPHS</code> in UI CONFIG; Standard and All show it, and Clean leaves it to the CONFIG menu<sup><a href="#s9">9</a></sup>. Under <code>REST AND SLEEP</code>:</p>
+<p>They are in <a href="/settings">Settings</a> under Agents › Threads, and the 🤖 glyph in the bottom-right corner opens the same switches. Clean hides the glyph<sup><a href="#s9">9</a></sup>. Under Rest and sleep:</p>
 <table>
   <thead><tr><th>Control</th><th>Shipped</th><th>Range</th><th><code>agents.toml</code></th></tr></thead>
   <tbody>
     <tr><td><code>Rest idle agents</code></td><td>on</td><td></td><td><code>rest</code></td></tr>
     <tr><td><code>Rest after</code></td><td>10 min</td><td>slider 2 min to 2 h; a click lands on 5, 10, 20, 30 or 60 min, a drag on any minute</td><td><code>rest_after_min</code></td></tr>
     <tr><td><code>Sleep resting agents</code></td><td>on; off whenever rest is off</td><td></td><td><code>sleep</code></td></tr>
-    <tr><td><code>Sleep after resting</code></td><td>2 h</td><td>slider 13 min to 48 h; a click lands on 20 min, 45 min, 90 min, 4 h or 24 h</td><td><code>sleep_after_rest_min</code></td></tr>
+    <tr><td><code>Sleep after resting</code></td><td>1 h</td><td>slider 13 min to 48 h; a click lands on 20 min, 45 min, 1 h, 90 min, 4 h or 24 h</td><td><code>sleep_after_rest_min</code></td></tr>
   </tbody>
 </table>
 <p>The file is <code>~/.config/terminal-delight/agents.toml</code>, written the moment you change a control. Every key is optional and an absent one means the shipped answer; a file that doesn't parse reads as all absent, so a typo can't switch your agents off or on. Values are held to 1 minute to 24 hours for rest and 1 minute to 7 days for sleep<sup><a href="#s4">4</a></sup>.</p>
@@ -124,7 +124,7 @@ Includes pane processes and shells. Shared services excluded.</code></pre>
   <dt><code>~/.local/state/terminal-delight/rest-&lt;session&gt;.toml</code></dt><dd>Which panes are asleep, by pane id, with when they fell asleep, the conversation, the wake file, and the harness and model they wake as; and which panes are pinned awake. <code>&lt;session&gt;</code> is the window's session name, with anything but letters and digits as <code>_</code>. A new window reads it and puts the sleep cards back. A record whose pane is running an agent again is dropped<sup><a href="#s2">2</a></sup>.</dd>
   <dt><code>~/.local/state/terminal-delight/wake/&lt;conversation id&gt;.sh</code></dt><dd>Owner-only. It waits up to three seconds for the fresh pane's memory group, so the agent starts inside it, then runs the rebuilt command line with <code>exec</code>. <code>bash</code> on it from a shell brings the agent back by hand.</dd>
 </dl>
-<p>Both honour <code>$XDG_STATE_HOME</code>. <code>Export settings and records</code> in CONFIG › ADMIN copies the wake files with everything else (see <a href="/uninstall">Uninstall</a>).</p>
+<p>Both honour <code>$XDG_STATE_HOME</code>. <code>Export settings and records</code> in <a href="/settings">Settings</a> › General › Admin copies the wake files with everything else (see <a href="/uninstall">Uninstall</a>).</p>
 
 <h3>From outside</h3>
 <ul>
