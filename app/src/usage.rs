@@ -1589,6 +1589,49 @@ for line in sys.stdin:
         serde_json::from_slice(&out.stdout).expect("the collector prints one JSON record")
     }
 
+    /// Claude writes a message once for each of its blocks, and an earlier line
+    /// can hold less than the last. A message counts once, for the most it said.
+    #[test]
+    fn a_claude_message_counts_once_for_the_most_it_said() {
+        let dir = crate::testsync::Scratch::new("claude-usage");
+        let line = |id: &str, out: u32| {
+            serde_json::json!({
+                "type": "assistant", "sessionId": "s", "timestamp": "2026-12-28T12:00:00Z",
+                "message": { "id": id, "model": "claude", "usage": {
+                    "input_tokens": 2, "output_tokens": out, "cache_read_input_tokens": 100 } }
+            })
+            .to_string()
+        };
+        let lines = [
+            line("a", 1),
+            line("a", 40),
+            line("a", 40),
+            line("b", 7),
+            line("a", 3),
+        ];
+        std::fs::write(dir.join("one.jsonl"), lines.join("\n")).unwrap();
+        let collector = dir.join("collector.py");
+        let src = COLLECTORS.iter().find(|(id, _)| *id == "claude").unwrap().1;
+        std::fs::write(&collector, src).unwrap();
+        let out = std::process::Command::new("python3")
+            .args([
+                "-c",
+                "import json,pathlib,runpy,sys; m=runpy.run_path(sys.argv[1]); \
+                 print(json.dumps(m['scan_projects'](pathlib.Path(sys.argv[2]))))",
+            ])
+            .arg(&collector)
+            .arg(dir.path())
+            .output()
+            .expect("python3 runs the Claude collector");
+        let v: serde_json::Value = serde_json::from_slice(&out.stdout)
+            .unwrap_or_else(|e| panic!("{e}: {}", String::from_utf8_lossy(&out.stderr)));
+        let model = &v["modelUsage"]["claude"];
+        assert_eq!(model["outputTokens"], 47, "{v}");
+        assert_eq!(model["inputTokens"], 4);
+        assert_eq!(model["cacheReadInputTokens"], 200);
+        assert_eq!(v["totalPrompts"], 2);
+    }
+
     fn labels(r: &Record) -> Vec<&str> {
         r.limits.iter().map(|l| l.label.as_str()).collect()
     }

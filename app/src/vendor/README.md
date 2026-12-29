@@ -7,7 +7,7 @@ collectors, compiled into the terminal-delight binary by
 
 | File | Upstream | Taken from | Edited here |
 |---|---|---|---|
-| `omarchy-agent-usage-claude` | `omarchy/bin/omarchy-agent-usage-claude` | package `4.0.1-1`, 2026-09-02 | no |
+| `omarchy-agent-usage-claude` | `omarchy/bin/omarchy-agent-usage-claude` | package `4.0.1-1`, 2026-09-02 | yes, see below |
 | `omarchy-agent-usage-codex` | `omarchy/bin/omarchy-agent-usage-codex` | `quattro` at `4cd8a08` (`v4.0.2`), 2026-09-15 | yes, see below |
 | `omarchy-agent-usage-fireworks` | `omarchy/bin/omarchy-agent-usage-fireworks` | package `4.0.1-1`, 2026-09-02 | no |
 | `omarchy-agent-usage-grok` | `omarchy/bin/omarchy-agent-usage-grok` | upstream, unedited (#934) | no |
@@ -48,6 +48,11 @@ marked edit, rather than by copying the file:
   once when Codex writes the same reading twice (2026-12-28): over 180 local
   sessions the sum now equals Codex's own final total in every one, where it
   was too high in 13.
+- **`omarchy-agent-usage-claude`** counts a message for the most any of its
+  lines says (2026-12-29). Claude writes a message once for each of its blocks,
+  and the first line can hold less than the last. Over 400 local sessions the
+  sums now equal each message's highest figures; before, 38,384 output tokens of
+  18.2 million were missing.
 
 The visible consequence of the copies keeping upstream's paths is that a
 collector run uses them even on a machine with no Omarchy on it:
