@@ -228,6 +228,9 @@ pub struct Up {
     /// what the bench does with it is its own ladder's call, and it may well be
     /// nothing.
     pub bench: bool,
+    /// The bench has a box with a caret in it: a draft to the agent, or a
+    /// private note.
+    pub bench_caret: bool,
     /// A document is floating over the terminal face.
     pub float: bool,
     /// The floating document has a note being written in it: a caret, which
@@ -597,10 +600,14 @@ pub fn nav_chord(key: &str, alt: bool, control: bool, shift: bool) -> Option<Nav
 /// `ctrl+x` is conditional too and is NOT answered here. It is a cut only with
 /// something selected, and the only honest way to ask that is to render the
 /// selection — an allocation this function would be doing on every keystroke in
-/// the session to decide one chord. So the claim is unconditional and
+/// the session to decide one chord. So the claim does not ask, and
 /// `TerminalView::pane_chord_key` hands the key to the terminal when there is
 /// nothing to cut, which is what makes bare `ctrl+x` still readline's prefix key
 /// (`C-x C-e` opens your editor).
+///
+/// It is not claimed at all while a box over the terminal has the caret
+/// ([`keeps_cut`]): nothing is selected in the terminal then, so the key went
+/// on to the shell or the agent as `^X`, past the box being written in.
 ///
 /// `ctrl+shift+v` is conditional on a caret being written over the terminal.
 /// The pane's paste writes the clipboard into the terminal. A note box is
@@ -683,10 +690,14 @@ pub fn pane_chord(k: &Key, up: &Up) -> bool {
         if k.key == "w" {
             return up.float && !up.float_caret;
         }
-        // Find and cut act on the terminal, and a cut with nothing selected
-        // hands ^X to the shell: while a document is read, the shell is
-        // hidden and gets nothing, so both are the document's to swallow.
-        return !up.reading && matches!(k.key, "f" | "x");
+        // Find and cut act on the terminal. While a document is read, the
+        // shell is hidden and gets nothing, so both are the document's to
+        // swallow.
+        return match k.key {
+            "f" => !up.reading,
+            "x" => !keeps_cut(up),
+            _ => false,
+        };
     }
     false
 }
@@ -694,8 +705,18 @@ pub fn pane_chord(k: &Key, up: &Up) -> bool {
 /// Something other than the shell is what a paste would land in: a box with a
 /// caret takes it, and a document being read swallows it, because the pane's
 /// paste writes to the shell and nothing reaches the shell while it is read.
+///
+/// An agent's bench takes one with or without a draft open: a paste there
+/// starts the draft, as a letter does, and nothing on that face reaches the
+/// agent until it is sent.
 fn keeps_paste(up: &Up) -> bool {
-    note_caret(up) || up.sticky || up.rename || up.reading
+    keeps_cut(up) || (up.bench && up.agent)
+}
+
+/// Whether a cut has a box to happen in, or a document to stop at, rather than
+/// the terminal.
+fn keeps_cut(up: &Up) -> bool {
+    note_caret(up) || up.sticky || up.rename || up.reading || (up.bench && up.bench_caret)
 }
 
 /// A size step from the keyboard, and what it sizes.
@@ -1217,9 +1238,10 @@ mod tests {
             ctrl_shift("v"),
             shift_insert(),
         ];
-        for bits in 0u32..131072 {
+        for bits in 0u32..262144 {
             let up = Up {
                 elsewhere: false,
+                bench_caret: bits & 131072 != 0,
                 agent: bits & 8192 != 0,
                 paint: bits & 1 != 0,
                 ctx_menu: bits & 2 != 0,
@@ -1946,6 +1968,68 @@ mod tests {
         ));
     }
 
+    /// On the bench a paste and a cut are the draft's. The pane used to take
+    /// all three chords first, and typed the clipboard, or `^X`, into the agent
+    /// behind the bench (#1247). A bench with no agent has no draft to paste
+    /// into; and a cut with no box open is the terminal's, as it always was.
+    #[test]
+    fn on_the_bench_a_paste_and_a_cut_are_the_drafts() {
+        let agent = Up {
+            agent: true,
+            ..on_bench()
+        };
+        let writing = Up {
+            bench_caret: true,
+            ..agent
+        };
+        for up in [agent, writing] {
+            for k in [ctrl("v"), ctrl_shift("v"), shift_insert()] {
+                assert_eq!(route(&k, &up), Layer::Bench, "{k:?} over {up:?}");
+            }
+            assert_eq!(route(&ctrl_shift("c"), &up), Layer::PaneChord);
+        }
+        assert_eq!(route(&ctrl("x"), &writing), Layer::Bench);
+        assert_eq!(route(&ctrl("x"), &agent), Layer::PaneChord);
+        // A square over the bench with no note open in it leaves both alone.
+        let under = Up {
+            float: true,
+            ..writing
+        };
+        assert_eq!(route(&shift_insert(), &under), Layer::Bench);
+        assert_eq!(route(&ctrl("x"), &under), Layer::Bench);
+    }
+
+    /// Every other box on a pane keeps the cut from the shell too.
+    #[test]
+    fn a_cut_in_a_box_never_reaches_the_shell() {
+        let boxes = [
+            (
+                Layer::Sticky,
+                Up {
+                    sticky: true,
+                    ..Up::default()
+                },
+            ),
+            (
+                Layer::Rename,
+                Up {
+                    rename: true,
+                    ..Up::default()
+                },
+            ),
+            (
+                Layer::Float,
+                Up {
+                    float_caret: true,
+                    ..floating()
+                },
+            ),
+        ];
+        for (layer, up) in boxes {
+            assert_eq!(route(&ctrl("x"), &up), layer, "{up:?}");
+        }
+    }
+
     /// A caret somewhere else on the pane keeps its own Escape: a note being
     /// written or a name being typed is reverted first, the square second.
     #[test]
@@ -2187,8 +2271,8 @@ mod tests {
 
         assert!(
             pane_chord(&ctrl("x"), &nothing),
-            "^X is claimed unconditionally — whether there is anything to cut costs \
-             an allocation to ask, so `pane_chord_key` asks it and hands the key back"
+            "^X is claimed whether or not anything is selected — asking costs an \
+             allocation, so `pane_chord_key` asks it and hands the key back"
         );
 
         assert!(
@@ -2426,6 +2510,7 @@ mod tests {
             rename: true,
             note: true,
             bench: true,
+            bench_caret: true,
             float: true,
             document: true,
             float_caret: true,

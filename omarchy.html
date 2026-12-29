@@ -675,7 +675,7 @@
     .lightbox .close:hover { border-color: color-mix(in srgb, var(--acc) 70%, transparent); }
 
     /* Motion is an enhancement, never the content. Reduced motion parks the
-       backdrop at its resting transform and the rAF loop never arms. */
+       backdrop at its resting transform; the scroll still picks the theme. */
     @media (prefers-reduced-motion: reduce) {
       *, *::before, *::after { animation-duration: 0.001ms !important; animation-iteration-count: 1 !important; transition-duration: 0.001ms !important; }
       .backdrop { transform: none !important; }
@@ -1605,10 +1605,11 @@ if (PALETTES.length) build();
   }
 
   // Under reduced motion the page still WEARS its stop — a theme change is
-  // a colour change, not an animation — but nothing drifts, zooms or blurs,
-  // and the choreography class is never added.
-  if (REDUCED) { spine(); return; }
-  document.body.classList.add('choreo-on');
+  // a colour change, not an animation — and the ride-along is still there once
+  // the hero is behind you. So the loop runs for everybody, and the styles
+  // hold still what would drift, zoom, fly or blur: the choreography class is
+  // never added, and the backdrop and the chips have no transform to be given.
+  if (!REDUCED) document.body.classList.add('choreo-on');
   window.addEventListener('scroll', onScroll, { passive: true });
   window.addEventListener('resize', onScroll, { passive: true });
   frame();

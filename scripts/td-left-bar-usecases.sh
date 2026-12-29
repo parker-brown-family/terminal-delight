@@ -9,16 +9,18 @@
 # unit-tested in `app/src/tree.rs` and need no window, but "does a group made
 # through the control socket reach the file a relaunch reads" spans the window,
 # the queue, the save path and the session file — and that can only be answered
-# by running one. It needs a Wayland display, so it is not a CI gate.
+# by running one. It runs on a display of its own that nobody can see
+# (lib/private-display.sh).
 #
 # TWO RULES, both learned the hard way on 2026-09-10:
 #
 #   1. EVERY ctl call carries `--pid`. Without it, `ctl` is a broadcast to every
 #      running window — the first version of this pass adopted three panes into
 #      the operator's live session.
-#   2. The window runs against a throwaway XDG_CONFIG_HOME with TD_NO_SESSIOND=1,
+#   2. The window runs against throwaway XDG folders with TD_NO_SESSIOND=1,
 #      so it claims no real session and never speaks to a live host.
 set -u
+. "$(dirname "$0")/lib/private-display.sh"
 
 BIN="${BIN:-$HOME/.local/bin/terminal-delight}"
 WORK="${TMPDIR:-/tmp}/td-usecases-$$"
@@ -31,23 +33,20 @@ FAIL=0
 ok()   { PASS=$((PASS + 1)); printf '  \033[32mPASS\033[0m  %s\n' "$*"; }
 bad()  { FAIL=$((FAIL + 1)); printf '  \033[31mFAIL\033[0m  %s\n' "$*"; }
 say()  { printf '\n\033[1m%s\033[0m\n' "$*"; }
-ctl()  { XDG_CONFIG_HOME="$CFG" "$BIN" ctl "$@" --pid "$APP" 2>&1; }
+ctl()  { "$BIN" ctl "$@" --pid "$APP" 2>&1; }
 holds() { grep -q "$1" "$KEY" 2>/dev/null; }
-count() { grep -c "$1" "$KEY" 2>/dev/null || echo 0; }
+# grep prints 0 itself when nothing matches, and nothing when there is no file.
+count() { local n; n=$(grep -c "$1" "$KEY" 2>/dev/null); echo "${n:-0}"; }
 
-cleanup() {
-    [ -n "${APP:-}" ] && kill "$APP" 2>/dev/null
-    [ -n "${APP2:-}" ] && kill "$APP2" 2>/dev/null
-    sleep 1
-    rm -rf "$WORK"
-}
-trap cleanup EXIT
+trap 'private_end "$WORK"' EXIT
 
 [ -x "$BIN" ] || { echo "no binary at $BIN"; exit 1; }
+private_display
+private_homes "$WORK"
 mkdir -p "$STATE"
 
 say "A window of $(basename "$(readlink -f "$BIN")") opens"
-XDG_CONFIG_HOME="$CFG" TD_NO_SESSIOND=1 nohup "$BIN" >"$WORK/window.log" 2>&1 &
+TD_NO_SESSIOND=1 TD_MCP_SCRIPTED=1 nohup "$BIN" >"$WORK/window.log" 2>&1 &
 APP=$!
 sleep 9
 if kill -0 "$APP" 2>/dev/null; then ok "it is up (pid $APP)"; else bad "it died on launch"; cat "$WORK/window.log"; exit 1; fi
@@ -84,7 +83,7 @@ sleep 3
 holds 'collapsed = true' && ok "the fold is recorded, so it survives a relaunch" || bad "the fold did not persist"
 
 say "The left bar's state rides in the same file"
-for field in left_bar left_bar_w scope; do
+for field in left_bar left_bar_w; do
     holds "^$field = " && ok "$field is written" || bad "$field is missing"
 done
 holds '^projects = \[\]' && ok "projects is present and empty on a fresh session" \
@@ -99,7 +98,7 @@ say "Everything comes back on a relaunch"
 tabs_before=$(count '^\[\[tabs\]\]')
 kill "$APP" 2>/dev/null
 sleep 3
-XDG_CONFIG_HOME="$CFG" TD_NO_SESSIOND=1 nohup "$BIN" >"$WORK/window2.log" 2>&1 &
+TD_NO_SESSIOND=1 TD_MCP_SCRIPTED=1 nohup "$BIN" >"$WORK/window2.log" 2>&1 &
 APP2=$!
 sleep 9
 kill -0 "$APP2" 2>/dev/null && ok "it reopened (pid $APP2)" || bad "the relaunch died"

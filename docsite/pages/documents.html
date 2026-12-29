@@ -1,15 +1,15 @@
 <script type="application/json" data-page>
 {
   "title": "Documents",
-  "description": "Alt+click a file path in a Terminal Delight pane and the file opens inside the window, in a floating square beside the line that printed it: pictures, Markdown, HTML pages, PDFs, video and sound. Ctrl+Alt+click opens it in a new pane beside. Without Chromium, poppler or mpv, the file opens in the desktop's own app instead.",
-  "updated": "2026-11-01",
-  "trueOf": "main at dad844fa (0.4.0); 0.5.0 parts from dev/0.5.0 at d9aa472d",
-  "summary": "Alt+click a path, read it beside the prompt"
+  "description": "Alt+click a file path in a Terminal Delight pane and the file opens inside the window: pictures, PDFs, video and sound in a floating square beside the line that printed them, web pages and Markdown large enough to read. Ctrl+Alt+click opens it in a new pane beside. Without Chromium, poppler or mpv, the file opens in the desktop's own app instead.",
+  "updated": "2026-12-28",
+  "trueOf": "main at dad844fa (0.4.0); 0.5.0 parts from dev/0.5.0 at d9aa472d; corrected against dev/0.5.7 at 8fca5357",
+  "summary": "Alt+click a path to open it in the window"
 }
 </script>
 
 <section data-register="brief">
-<p class="lede">Alt+click a file path anywhere in a pane and the file opens inside Terminal Delight, in a floating square beside the line that printed it. Pictures, Markdown, HTML pages, PDFs, video and sound all open this way. <kbd>Esc</kbd> closes the square, and everything else you type still goes to the prompt underneath.</p>
+<p class="lede">Alt+click a file path anywhere in a pane and the file opens inside Terminal Delight. Pictures, PDFs, video and sound open in a floating square beside the line that printed them, and what you type still goes to the prompt underneath. Web pages and Markdown open large, to be read, and take the keyboard until you close them. <kbd>Esc</kbd> closes either.</p>
 <p><kbd>Ctrl</kbd>+<kbd>Alt</kbd>+click opens the same file in a new pane beside the one you clicked, where it fills the pane and comes back after a restart. <kbd>Shift</kbd>+click shows the file in your file manager, and <kbd>Ctrl</kbd>+click hands it to your desktop's own app.</p>
 <p>Pictures and Markdown need nothing extra. HTML pages need Chromium, PDFs need poppler, and video and sound need mpv. When one is missing, the file opens in your desktop's own app and a chip on the line says why. HTML pages are drawn with the network off unless <code>documents.toml</code> allows it.</p>
 <p>A path that Claude Code or Codex wrapped across two rows opens whole, and so does a name in an <code>ls</code> listing.</p>
@@ -24,8 +24,9 @@
   <thead><tr><th>Click</th><th>On</th><th>Does</th></tr></thead>
   <tbody>
     <tr><td><kbd>Ctrl</kbd>+<kbd>Alt</kbd>+click</td><td>a file Terminal Delight can draw</td><td>Opens it in a new pane to the right, with focus left where it was. A pane in the tab already showing the file comes forward instead.</td></tr>
-    <tr><td><kbd>Alt</kbd>+click</td><td>a file Terminal Delight can draw</td><td>Opens it in a floating square over this pane.</td></tr>
+    <tr><td><kbd>Alt</kbd>+click</td><td>a file Terminal Delight can draw</td><td>Opens it over this pane: a picture, a PDF or a clip in a floating square, and a web page or a Markdown file to be read, in the <a href="/focus-reader">FOCUS reader</a> or the glow pane.</td></tr>
     <tr><td><kbd>Alt</kbd>+click again</td><td>the file the square is showing</td><td>Moves the square into a pane beside, as its <code>⇲ split</code> does.</td></tr>
+    <tr><td><kbd>Alt</kbd>+click</td><td>a code file, or a link to a pull request</td><td>Opens it in the side panel.</td></tr>
     <tr><td><kbd>Alt</kbd>+click</td><td>a command line, with no file under the pointer</td><td>Copies the command.</td></tr>
     <tr><td><kbd>Shift</kbd>+click, or <kbd>Super</kbd>+<kbd>Ctrl</kbd>+click</td><td>a file on this disk</td><td>Shows it in the file manager, selected.</td></tr>
     <tr><td><kbd>Shift</kbd>+click or <kbd>Ctrl</kbd>+click</td><td>any link</td><td>Opens it with the desktop's own app.</td></tr>
@@ -55,24 +56,28 @@
 </ul>
 <p>A name in a directory listing opens by <kbd>Alt</kbd>+click. When the listing puts each file's path behind its name, as <code>ls --hyperlink</code> and <code>eza --hyperlink</code> do, the click opens exactly the file listed, wherever the shell has gone since. A plain name with no link behind it opens only if the pane's own folder holds a file by that name. If your <code>ls</code> writes no links, add <code>--hyperlink=auto</code> to it.<sup><a href="#s2">2</a></sup></p>
 
+<h3>Opened to be read</h3>
+<p>A web page or a Markdown file you open is there to be read. It opens in the <a href="/focus-reader">FOCUS reader</a>, or in the glow pane: a box centred on the pane, a tenth of its width in from each side. The <code>FLOATING DOCUMENT</code> group in <a href="/crt#technical-gauges">GAUGES</a> switches between the two, and the window remembers it. Either way the page has the keyboard, and nothing you type reaches the shell or the agent until you close it with <kbd>Esc</kbd>.<sup><a href="#s1">1</a></sup></p>
+<p>A page an agent opens by itself always comes up in the glow pane, over the agent's own pane, and focus stays where you were typing. Until you scroll it or click it, a letter never leaves a note or a stamp on it.</p>
+
 <h3>The square</h3>
 <figure class="td-fig">
   <div class="figwrap">
-<svg class="flow" viewBox="0 0 700 450" role="img" aria-label="A pane with a directory listing. The name brief.html on the second row was Alt+clicked, and a square 336 pixels on a side opens right-aligned just below that row, with a strip across its top reading: brief.html, minus, fit, plus, split, desktop, esc.">
+<svg class="flow" viewBox="0 0 700 450" role="img" aria-label="A pane with a directory listing. The name paper.pdf on the second row was Alt+clicked, and a square 336 pixels on a side opens right-aligned just below that row, with a strip across its top reading: paper.pdf, minus, fit, plus, split, desktop, esc.">
   <rect class="box" x="10" y="10" width="680" height="430" rx="8"/>
   <text class="t2" x="24" y="26">pane header</text>
   <path class="ln" d="M10 32 L690 32"/>
   <text class="t2" x="24" y="54">$ ls --hyperlink reports</text>
   <text class="t2" x="24" y="74">notes.md</text>
-  <text class="t1" x="96" y="74">brief.html</text>
-  <text class="t2" x="190" y="74">chart.png   paper.pdf</text>
+  <text class="t1" x="96" y="74">paper.pdf</text>
+  <text class="t2" x="190" y="74">chart.png   brief.html</text>
   <text class="t2" x="24" y="94">$ _</text>
   <path class="back" d="M140 80 C 160 150, 250 120, 336 110"/>
   <path class="ahy" d="M334 105 L344 110 L334 115 Z"/>
   <rect class="hot" x="342" y="82" width="336" height="336" rx="6"/>
   <path class="ln" d="M342 104 L678 104"/>
-  <text class="t2" x="350" y="97">☰ brief.html     −  fit  +   ⇲ split  ↗ desktop  ✕ esc</text>
-  <text class="t2" x="372" y="150">the page, drawn by Chromium</text>
+  <text class="t2" x="350" y="97">☰ paper.pdf      −  fit  +   ⇲ split  ↗ desktop  ✕ esc</text>
+  <text class="t2" x="372" y="150">the page, drawn by poppler</text>
   <text class="t2" x="372" y="170">and scrolled by Terminal Delight</text>
   <rect class="box" x="664" y="112" width="8" height="70" rx="2"/>
   <text class="lbl" x="24" y="300">side: 56% of the screen's width,</text>
@@ -102,9 +107,9 @@
     <tr><td><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>↑</kbd> / <kbd>↓</kbd></td><td>Page it.</td></tr>
   </tbody>
 </table>
-<p>Other keys reach the pane as they would with no square up, so you can read beside the prompt and keep typing. In 0.4.0, <kbd>Ctrl</kbd>+<kbd>W</kbd> with a square up still closes the whole tab, after asking.<sup><a href="#s5">5</a></sup></p>
+<p>Beside a picture, a PDF or a clip, other keys reach the pane as they would with no square up, so you can look and keep typing. A page being read takes them all.<sup><a href="#s5">5</a></sup></p>
 <div>
-<p><kbd>Ctrl</kbd>+<kbd>W</kbd> closes the box on top, one per press, as <kbd>Esc</kbd> does. Closing the tab moves to <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>W</kbd>, which still asks first, and with no box open <kbd>Ctrl</kbd>+<kbd>W</kbd> reaches the shell or agent as delete-word again. While a square floats, <kbd>Ctrl</kbd>+<kbd>↑</kbd>/<kbd>↓</kbd> step it and <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>↑</kbd>/<kbd>↓</kbd> page it, so those chords don't reach the shell; the Document face takes them too, and with a brief's note box open they turn the notes. <kbd>Ctrl</kbd>+<kbd>PgUp</kbd>/<kbd>PgDn</kbd> still switch tabs. With no square up, nothing is taken.<sup><a href="#s5">5</a></sup></p>
+<p><kbd>Ctrl</kbd>+<kbd>W</kbd> closes the box on top, one per press, as <kbd>Esc</kbd> does. Closing the tab is <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>W</kbd>, which asks first, and with no box open <kbd>Ctrl</kbd>+<kbd>W</kbd> reaches the shell or agent as delete-word. While a square floats, <kbd>Ctrl</kbd>+<kbd>↑</kbd>/<kbd>↓</kbd> step it and <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>↑</kbd>/<kbd>↓</kbd> page it, so those chords don't reach the shell; the Document face takes them too, and with a brief's note box open they turn the notes. <kbd>Ctrl</kbd>+<kbd>PgUp</kbd>/<kbd>PgDn</kbd> still switch tabs. With no square up, nothing is taken.<sup><a href="#s5">5</a></sup></p>
 </div>
 
 <h3>A document in its own pane</h3>

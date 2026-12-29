@@ -2878,6 +2878,8 @@ impl SavingsView {
     /// shape we expect (the caller shows the raw text as a status line instead).
     fn from_json(s: &str) -> Option<Self> {
         let v: serde_json::Value = serde_json::from_str(s.trim()).ok()?;
+        // The card is this number. An answer without it is not a zero.
+        let tokens_saved = v.get("tokens_saved")?.as_u64()?;
         let u = |k: &str| v.get(k).and_then(serde_json::Value::as_u64).unwrap_or(0);
         let f = |k: &str| v.get(k).and_then(serde_json::Value::as_f64).unwrap_or(0.0);
         let s_ = |k: &str| {
@@ -2931,7 +2933,7 @@ impl SavingsView {
             })
             .unwrap_or_default();
         Some(SavingsView {
-            tokens_saved: u("tokens_saved"),
+            tokens_saved,
             gain_pct: f("gain_pct") as f32,
             usd: f("usd"),
             score: u("score") as u32,
@@ -7223,8 +7225,16 @@ impl Workspace {
 
     /// The window that shows a session host's terminals: same restore, one
     /// process removed. Its panes outlive it, which is the entire point.
-    fn new_attached(host: hostctl::Reached, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        Self::build(false, false, None, Some(host), window, cx)
+    ///
+    /// `seed` is the `terminal-delight <dir>` directory, on the same terms as
+    /// [`Self::new`]'s: for a session with no layout and nothing running.
+    fn new_attached(
+        host: hostctl::Reached,
+        seed: Option<session::PaneRestore>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        Self::build(false, false, seed, Some(host), window, cx)
     }
 
     /// A demo window: restores the cloned layout from `TD_DEMO_STATE` but never
@@ -7655,7 +7665,7 @@ impl Workspace {
             // that — the theme, the groups, the window bounds are all still
             // read from the file, because the host has never had an opinion
             // about any of them.
-            ws.build_attached(&saved, &ctx, live, window, cx);
+            ws.build_attached(&saved, &ctx, live, seed, window, cx);
         } else if scratch {
             // one terminal, seeded if this is a torn-off pane
             let pane = match seed {
@@ -8224,6 +8234,7 @@ impl Workspace {
         saved: &StateFile,
         ctx: &AttachCtx,
         live: Vec<hostproto::PaneInfo>,
+        seed: Option<session::PaneRestore>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -8312,8 +8323,9 @@ impl Workspace {
         if self.tabs.is_empty() {
             // Nothing saved and nothing running: an ordinary first window,
             // except that its terminal belongs to the host and will therefore
-            // outlive it.
-            let restore = session::PaneRestore::default();
+            // outlive it. The directory `terminal-delight <dir>` named is where
+            // it starts.
+            let restore = seed.unwrap_or_default();
             let built = make_pane_host_spawned(restore.clone(), ctx, window, cx);
             let pane = make_pane_hosted_or_local(built, restore, window, cx);
             self.tabs.push(Tab::new(Node::Leaf(pane), None));
@@ -44573,6 +44585,49 @@ mod tests {
         }
     }
 
+    /// `terminal-delight <dir>` on a session nothing is saved for and nothing
+    /// runs in: the host starts its one terminal in that directory (#798). With
+    /// a terminal already running, that is what the window shows.
+    #[gpui::test]
+    fn a_hosted_windows_first_terminal_starts_in_the_directory_named(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let _warp = crate::warp::WARP_SERIAL
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        cx.executor().allow_parking();
+        cx.update(|cx| {
+            theme::init_embedded(cx, theme::house_outer());
+            skin::init_embedded(cx);
+        });
+        let dir = crate::testsync::Scratch::new("open-here");
+        let here = std::fs::canonicalize(dir.path()).unwrap();
+        for running in [0, 1] {
+            let socket = dir.join(format!("session-{running}.sock"));
+            let host = host::cat_host(&socket, running);
+            let link = hostctl::HostLink::attach_at(&socket);
+            let Ok(reached) = hostctl::reach(link, &socket, || false) else {
+                panic!("the host answers")
+            };
+            let seed = session::PaneRestore {
+                cwd: Some(here.to_string_lossy().into_owned()),
+                ..Default::default()
+            };
+            let _fork = crate::testsync::forks_and_locks();
+            let window = cx.open_window(size(px(1200.), px(800.)), |w, cx| {
+                Workspace::build(true, true, Some(seed), Some(reached), w, cx)
+            });
+            let panes = host.list_panes();
+            assert_eq!(panes.len(), 1, "one terminal, {running} running before");
+            let started = std::fs::read_link(format!("/proc/{}/cwd", panes[0].shell_pid)).unwrap();
+            assert_eq!(started == here, running == 0, "it started in {started:?}");
+            window
+                .update(cx, |_, w, _| w.remove_window())
+                .expect("the window closes");
+            host.close_pane(panes[0].pane);
+        }
+    }
+
     /// A window attached to a real host in this process: one tab, two `cat`
     /// panes side by side, the person in the first. It saves nothing.
     fn attached_window(
@@ -53777,6 +53832,9 @@ mod tests {
         assert_eq!(v.top_files[0].saved, 10131759);
         // garbage / wrong shape → None (caller shows raw text instead)
         assert!(SavingsView::from_json("not json").is_none());
+        // and an answer with no total is not a total of zero
+        assert!(SavingsView::from_json(r#"{"ok": false, "gain_pct": 0.0}"#).is_none());
+        assert!(SavingsView::from_json(r#"{"tokens_saved": null}"#).is_none());
     }
 
     fn leaf_ids(t: &Tree<u32>) -> Vec<u32> {
@@ -58146,9 +58204,16 @@ fn main() {
     // terminal starts in that directory. Deliberately not routed through
     // `scratch_decision` — a seeded tear-off is a throwaway, but asking for a
     // directory is asking for an ordinary window. A window with a saved layout
-    // to restore ignores it: those panes carry their own cwds.
+    // to restore ignores it: those panes carry their own cwds. Named in full,
+    // because the session host starts the terminal and it runs elsewhere: `.`
+    // sent as it was typed would be the host's own directory.
     let open_seed = open_here.map(|dir| session::PaneRestore {
-        cwd: Some(dir.to_string_lossy().into_owned()),
+        cwd: Some(
+            std::path::absolute(&dir)
+                .unwrap_or(dir)
+                .to_string_lossy()
+                .into_owned(),
+        ),
         ..Default::default()
     });
     let seed = if beside {
@@ -58346,9 +58411,10 @@ fn main() {
                 if demo {
                     cx.new(|cx| Workspace::new_demo(window, cx))
                 } else if scratch {
-                    cx.new(|cx| Workspace::new_scratch(seed.clone(), window, cx))
+                    let seed = seed.clone().or_else(|| open_seed.clone());
+                    cx.new(|cx| Workspace::new_scratch(seed, window, cx))
                 } else if let Some(host) = host.clone() {
-                    cx.new(|cx| Workspace::new_attached(host, window, cx))
+                    cx.new(|cx| Workspace::new_attached(host, open_seed.clone(), window, cx))
                 } else {
                     cx.new(|cx| Workspace::new(open_seed.clone(), window, cx))
                 }

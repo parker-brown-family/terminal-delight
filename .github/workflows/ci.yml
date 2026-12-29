@@ -318,6 +318,7 @@ jobs:
           node --test scripts/td-agent-hooks.test.mjs scripts/td-agent-ledger.test.mjs scripts/td-agent-vitals.test.mjs
           python3 -m unittest discover -s scripts/lab -p 'test_*.py'
           python3 -m unittest discover -s scripts/perf -p 'test_*.py'
+          python3 plugins/test_plugins.py
       # The docs site reads the app's own help sheet and strings. A help row
       # it cannot read refuses the build, which went unseen until a release
       # candidate tried it (0.5.3's INBOX, composer and side-panel rows).
@@ -425,6 +426,8 @@ jobs:
         run: python3 scripts/test_workflow_pipes.py
       - name: Prove the landing script's decision on a suite
         run: bash scripts/lib/merged-suite.test.sh
+      - name: Every guard the mutation script removes is still there to remove
+        run: python3 scripts/security/application-mutations.py --check
       - name: Prove the installer against a fake release
         run: bash scripts/test-install.sh
 

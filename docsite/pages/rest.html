@@ -2,8 +2,8 @@
 {
   "title": "Resting agents",
   "description": "An agent pane nobody has touched for ten minutes rests: its processes are frozen and their memory pushed out, and a look or a key brings it back in a fifth of a second. After an hour of rest it sleeps: the agent is ended, its conversation kept, and a key starts it again.",
-  "updated": "2026-11-04",
-  "trueOf": "release v0.5.1",
+  "updated": "2026-12-28",
+  "trueOf": "release v0.5.1; corrected against dev/0.5.7 at 8fca5357",
   "summary": "Idle agents frozen, then ended and resumed"
 }
 </script>
@@ -75,7 +75,7 @@ Comes back without background jobs or session grants</code></pre>
     <tr><td><code>Rest idle agents</code></td><td>on</td><td></td><td><code>rest</code></td></tr>
     <tr><td><code>Rest after</code></td><td>10 min</td><td>slider 2 min to 2 h; a click lands on 5, 10, 20, 30 or 60 min, a drag on any minute</td><td><code>rest_after_min</code></td></tr>
     <tr><td><code>Sleep resting agents</code></td><td>on; off whenever rest is off</td><td></td><td><code>sleep</code></td></tr>
-    <tr><td><code>Sleep after resting</code></td><td>2 h</td><td>slider 13 min to 48 h; a click lands on 20 min, 45 min, 90 min, 4 h or 24 h</td><td><code>sleep_after_rest_min</code></td></tr>
+    <tr><td><code>Sleep after resting</code></td><td>1 h</td><td>slider 13 min to 48 h; a click lands on 20 min, 45 min, 1 h, 90 min, 4 h or 24 h</td><td><code>sleep_after_rest_min</code></td></tr>
   </tbody>
 </table>
 <p>The file is <code>~/.config/terminal-delight/agents.toml</code>, written the moment you change a control. Every key is optional and an absent one means the shipped answer; a file that doesn't parse reads as all absent, so a typo can't switch your agents off or on. Values are held to 1 minute to 24 hours for rest and 1 minute to 7 days for sleep<sup><a href="#s4">4</a></sup>.</p>

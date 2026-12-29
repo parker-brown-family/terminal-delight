@@ -8,8 +8,10 @@ cd "$repo_root/app"
 
 cargo fmt -- --check
 cargo check --locked
-cargo clippy --locked -- -D warnings
-cargo test --locked
+cargo clippy --locked --all-targets -- -D warnings
+cargo clippy --locked --all-targets --features core-alacritty -- -D warnings
+cargo test --locked --no-fail-fast
+cargo test --locked --no-fail-fast --features core-alacritty
 cargo build --release --locked
 cargo deny check
 

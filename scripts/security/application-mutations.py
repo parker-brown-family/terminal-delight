@@ -3,6 +3,10 @@
 
 Run without other builds or edits in this worktree. Native cases require
 Hyprland and use only the disposable windows in permissions-native.sh.
+
+--check builds nothing and changes nothing: it says whether every guard named
+here is still in the source as written, and every test still exists. CI runs
+it, so a guard that is reworded brings its case along.
 """
 import argparse
 import json
@@ -14,22 +18,22 @@ from receipt import source
 
 p = argparse.ArgumentParser()
 p.add_argument("--repo", type=Path, default=Path(__file__).resolve().parents[2])
-p.add_argument("--out", type=Path, required=True)
-p.add_argument("--target", type=Path, required=True)
+p.add_argument("--out", type=Path)
+p.add_argument("--target", type=Path)
 p.add_argument("--native", action="store_true")
+p.add_argument("--check", action="store_true")
 a = p.parse_args()
+if not a.check and not (a.out and a.target):
+    p.error("--out and --target are needed, unless --check")
 a.repo = a.repo.resolve()
-a.out.mkdir(parents=True, exist_ok=False)
-baseline = source(a.repo)
-env = dict(os.environ, CARGO_TARGET_DIR=str(a.target.resolve()), CARGO_BUILD_JOBS="1")
 unit_cases = [
     ("pointer-dispatch", "app/src/pane/bench.rs",
-     '        if self.off_limits {\n            return "err an off-limits pane takes no scripted pointer".into();\n        }\n', "",
+     'AgentAccess::OffLimits => {\n                return "err an off-limits pane takes no scripted pointer".into();\n            }', "AgentAccess::OffLimits => {}",
      "pane::behaviour::synthetic_bench_pointer_refuses_off_limits_but_reaches_an_allowed_pane"),
     ("global-policy", "app/src/ctl.rs",
      "        Ok(Cmd::McpPolicy(p)) if policy_control == PolicyControl::Refused => p.refusal(),\n", "",
      "ctl::tests::an_unscripted_window_refuses_all_global_policy_mutations"),
-    ("peer-ancestry", "app/src/ctl.rs", "shell > 1 && descends_from(pid, shell)", "true",
+    ("peer-ancestry", "app/src/ctl.rs", "shell > 1 && ancestry.contains(&shell)", "true",
      "ctl::tests::a_claimed_pane_is_downgraded_unless_the_socket_peer_descends_from_its_shell"),
     ("note-injection", "app/src/mcp.rs", "    #[serde(skip)]\n    pub note:", "    pub note:",
      "mcp::tests::config_json_cannot_inject_validated_notes_or_deliverables"),
@@ -37,15 +41,30 @@ unit_cases = [
      "mcp::tests::config_json_cannot_inject_validated_notes_or_deliverables"),
     ("hidden-document", "app/src/mcp.rs", " && (!d.off_limits || d.pane == caller.pid)", "",
      "mcp::tests::hidden_document_notes_are_private_but_the_callers_own_float_still_works"),
-    ("queued-input", "app/src/pane/bench.rs", "if self.off_limits || self.wb_queued.is_empty()", "if self.wb_queued.is_empty()",
+    ("queued-input", "app/src/pane/bench.rs", "if !self.agent_access.takes_writes() || self.wb_queued.is_empty()", "if self.wb_queued.is_empty()",
      "pane::behaviour::queued_input_waits_while_the_pane_is_off_limits"),
     ("surface-before-acceptance", "app/src/mcp.rs", "MOVE_PERSISTENCE", "",
      "mcp::tests::a_refused_surface_is_not_persisted_for_the_sweep_to_deliver"),
 ]
 native_cases = [
-    ("picker-routing", "app/src/main.rs", "|v| !v.off_limits && v.bench.face() == workbench::Face::Workbench", "|v| v.bench.face() == workbench::Face::Workbench", "bench probe"),
+    ("picker-routing", "app/src/main.rs", "|v| !v.agent_access.is_off_limits() && v.bench.face() == workbench::Face::Workbench", "|v| v.bench.face() == workbench::Face::Workbench", "bench probe"),
     ("startup-opt-in", "app/src/ctl.rs", "let policy_control = PolicyControl::from_env();", "let policy_control = PolicyControl::Scripted;", "mcp on"),
 ]
+if a.check:
+    tests = "\n".join(f.read_text() for f in (a.repo / "app/src").rglob("*.rs"))
+    stale = []
+    for label, relative, before, _, test in unit_cases + native_cases:
+        text = (a.repo / relative).read_text()
+        if before != "MOVE_PERSISTENCE" and text.count(before) != 1:
+            stale.append(f"{label}: its guard is in {relative} {text.count(before)} times, not once")
+        if "::" in test and f"fn {test.rsplit('::', 1)[1]}(" not in tests:
+            stale.append(f"{label}: there is no test {test}")
+    print("\n".join(stale) or f"every guard is where its case expects it ({len(unit_cases + native_cases)})")
+    raise SystemExit(1 if stale else 0)
+
+a.out.mkdir(parents=True, exist_ok=False)
+baseline = source(a.repo)
+env = dict(os.environ, CARGO_TARGET_DIR=str(a.target.resolve()), CARGO_BUILD_JOBS="1")
 paths = {a.repo / case[1] for case in unit_cases + native_cases}
 original = {path: path.read_bytes() for path in paths}
 for path, content in original.items():

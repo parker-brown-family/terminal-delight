@@ -1537,6 +1537,11 @@ for line in sys.stdin:
     /// `reply`, in an empty home so the local session scans find nothing, and
     /// return what it printed.
     fn run_codex_collector(tag: &str, reply: &str) -> Value {
+        run_codex_collector_over(tag, reply, None)
+    }
+
+    /// The same, with `session` as the one session Codex has on disk.
+    fn run_codex_collector_over(tag: &str, reply: &str, session: Option<&str>) -> Value {
         let root =
             std::env::temp_dir().join(format!("td-codex-usage-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
@@ -1544,6 +1549,11 @@ for line in sys.stdin:
         let home = root.join("home");
         std::fs::create_dir_all(&bin).unwrap();
         std::fs::create_dir_all(&home).unwrap();
+        if let Some(lines) = session {
+            let day = home.join(".codex/sessions/2026/12/28");
+            std::fs::create_dir_all(&day).unwrap();
+            std::fs::write(day.join("rollout-one.jsonl"), lines).unwrap();
+        }
         let fake = bin.join("codex");
         crate::testsync::write_program(&fake, FAKE_CODEX);
         let reply_path = root.join("reply.json");
@@ -1636,6 +1646,31 @@ for line in sys.stdin:
                 next_expires_at: Some("2026-12-26T05:38:42+00:00".into()),
             })
         );
+    }
+
+    #[test]
+    fn a_codex_turn_written_twice_is_counted_once() {
+        // Codex writes the last turn's reading again when only its limits have
+        // changed: the turn is the same and the session's total has not moved.
+        let turn = |total: u64, last: u64| {
+            serde_json::json!({
+                "timestamp": "2026-12-28T10:00:00Z", "type": "event_msg",
+                "payload": {"type": "token_count", "info": {
+                    "total_token_usage": {"input_tokens": total, "output_tokens": 10},
+                    "last_token_usage": {"input_tokens": last, "output_tokens": 0},
+                }}
+            })
+            .to_string()
+        };
+        // The third turn is as big as the second, and is a turn of its own.
+        let session = [turn(100, 100), turn(150, 50), turn(150, 50), turn(200, 50)].join("\n");
+        let v = run_codex_collector_over(
+            "twice",
+            include_str!("../tests/fixtures/codex-usage/recorded-2026-12-21-plus.json"),
+            Some(&session),
+        );
+        assert_eq!(v["modelUsage"]["codex"]["inputTokens"], 200);
+        assert_eq!(v["totalPrompts"], 3);
     }
 
     #[test]

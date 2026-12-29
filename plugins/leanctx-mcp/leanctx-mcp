@@ -22,7 +22,7 @@ import sys
 
 PROTOCOL = "2024-11-05"
 NAME = "leanctx-savings"
-VERSION = "0.2.0"
+VERSION = "0.2.1"
 
 # Price basis for the dollar figure. lean-ctx's own `avoided_usd` values every
 # saved token at a ~$2.50/M "fallback-blended" rate baked into its binary. We run
@@ -54,17 +54,30 @@ def _leanctx_dir():
     return os.environ.get("LEANCTX_DIR", os.path.expanduser("~/.lean-ctx"))
 
 
+class Unread(Exception):
+    """lean-ctx gave no total. Never a total of zero, which is an answer."""
+
+
 def _gain_json():
-    """Exact global rollup from `lean-ctx gain --json` (≈180ms). {} on failure."""
+    """Exact global rollup from `lean-ctx gain --json` (≈180ms)."""
     binp = _leanctx_bin()
     if not binp:
-        return {}
+        raise Unread("lean-ctx is not on PATH")
     try:
         out = subprocess.run([binp, "gain", "--json"], capture_output=True,
                              text=True, timeout=8)
-        return json.loads(out.stdout or "{}")
-    except Exception:
-        return {}
+    except subprocess.TimeoutExpired:
+        raise Unread("lean-ctx did not answer `gain --json` in 8 s")
+    except OSError as e:
+        raise Unread("lean-ctx could not be started: %s" % e)
+    try:
+        gain = json.loads(out.stdout)
+        gain["summary"]["tokens_saved"]
+    except (ValueError, KeyError, TypeError):
+        said = (out.stderr.strip() or out.stdout.strip()).splitlines()
+        raise Unread("`lean-ctx gain --json` gave no total (exit %d)%s"
+                     % (out.returncode, ": " + said[-1][:200] if said else ""))
+    return gain
 
 
 def _level(score):
@@ -200,8 +213,10 @@ def main():
                 payload = build_savings(params.get("arguments") or {})
                 _result(rid, {"content": [{"type": "text",
                                            "text": json.dumps(payload)}]})
+            except Unread as e:
+                _error(rid, -32000, str(e))
             except Exception as e:  # never crash the host
-                _error(rid, -32000, "savings failed: %s" % e)
+                _error(rid, -32000, "%s: %s" % (type(e).__name__, e))
         elif rid is not None:
             _error(rid, -32601, "unknown method: %s" % method)
 

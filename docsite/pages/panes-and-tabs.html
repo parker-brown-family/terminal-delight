@@ -2,8 +2,8 @@
 {
   "title": "Panes and tabs",
   "description": "A tab holds up to four panes, each a real shell with its own header. Split with Alt+V and Alt+H, move focus with Alt and the arrows, close with Alt+W; a closed pane keeps running in the bay and Ctrl+Shift+Z brings it back. Ctrl+= and Ctrl+- size the focused pane.",
-  "updated": "2026-11-04",
-  "trueOf": "release v0.5.1",
+  "updated": "2026-12-28",
+  "trueOf": "release v0.5.1; corrected against dev/0.5.7 at 8fca5357",
   "summary": "Splitting, moving, closing, sizing"
 }
 </script>
@@ -11,8 +11,8 @@
 <section data-register="brief">
 <p class="lede">A tab holds up to four panes, tiled. Every pane is a real shell with its own header, and every divider can be dragged.</p>
 <p><kbd>Alt</kbd>+<kbd>V</kbd> splits the pane you're in side by side; <kbd>Alt</kbd>+<kbd>H</kbd> splits it top and bottom. The new pane opens in the same directory. <kbd>Alt</kbd> and an arrow key moves between panes. Drag a pane by its title to move it: onto another pane, onto a tab, or out of the window into a window of its own.</p>
-<p>Closing doesn't end anything straight away. <kbd>Alt</kbd>+<kbd>W</kbd> closes a pane and <kbd>Ctrl</kbd>+<kbd>W</kbd> a tab, and either one goes to the bay at the foot of the left bar with its shells still running. <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Z</kbd> brings it back. Closing the last tab is the one close that quits.</p>
-<p>On 0.5.0, <kbd>Ctrl</kbd>+<kbd>W</kbd> closes the document floating over a pane, and closing the tab moves to <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>W</kbd>.</p>
+<p>Closing doesn't end anything straight away. <kbd>Alt</kbd>+<kbd>W</kbd> closes a pane and <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>W</kbd> a tab, and either one goes to the bay at the foot of the left bar with its shells still running. <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Z</kbd> brings it back. Closing the last tab is the one close that quits.</p>
+<p><kbd>Ctrl</kbd>+<kbd>W</kbd> closes the document floating over a pane, and with none up it deletes a word, as in any terminal.</p>
 <p>To make text bigger, press <kbd>Ctrl</kbd>+<kbd>=</kbd> or <kbd>Ctrl</kbd>+<kbd>-</kbd> in a pane, or hold <kbd>Ctrl</kbd> and turn the wheel over exactly what you want sized: a pane's text, its header, or the window's chrome.</p>
 <p class="invite">Technical covers the header, closing, sizing, the tab strip, the top bar and the footer.</p>
 </section>
@@ -45,13 +45,13 @@
   <thead><tr><th>You close</th><th>What happens</th></tr></thead>
   <tbody>
     <tr><td>A pane, with <kbd>Alt</kbd>+<kbd>W</kbd> or its <code>×</code></td><td>The split collapses onto its neighbour; the pane goes to the bay. A pane alone in its tab closes as a tab.</td></tr>
-    <tr><td>A tab, with <kbd>Ctrl</kbd>+<kbd>W</kbd></td><td>Always asks first: <code>CLOSE TAB?</code>, <kbd>Enter</kbd> to close, <kbd>Esc</kbd> to cancel. Terminal Delight keeps <kbd>Ctrl</kbd>+<kbd>W</kbd>, so the shell never sees it as delete-word.</td></tr>
+    <tr><td>A tab, with <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>W</kbd></td><td>Always asks first: <code>CLOSE TAB?</code>, <kbd>Enter</kbd> to close, <kbd>Esc</kbd> to cancel.</td></tr>
     <tr><td>A tab, with its <code>×</code> in the strip</td><td>Closes a one-pane tab straight away and asks first for more.</td></tr>
     <tr><td>The last tab</td><td>Asks, then ends its shells and quits: <code>“notes” is the last tab — closing it ends its shell and quits. This can’t be undone.</code></td></tr>
   </tbody>
 </table>
 <div>
-<p>On 0.5.0 the chords split by size. <kbd>Ctrl</kbd>+<kbd>W</kbd> puts away the document box floating over the pane, one box per press, as its <code>✕</code> and <kbd>Esc</kbd> do; with no box open it reaches the shell or agent as delete-word again. <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>W</kbd> closes the tab and still asks first.<sup><a href="#s6">6</a></sup></p>
+<p><kbd>Ctrl</kbd>+<kbd>W</kbd> puts away the document box floating over the pane, one box per press, as its <code>✕</code> and <kbd>Esc</kbd> do; with no box open it reaches the shell or agent as delete-word.<sup><a href="#s6">6</a></sup></p>
 </div>
 <p><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Z</kbd> reopens the newest thing in the bay, and pressing it again walks further back. A reopened pane says where it landed: <code>back where it was</code>, <code>back in its tab, in a new seat</code> or <code>back as its own tab</code>. When a shell exits by itself, its pane is removed, and the app quits when the last pane anywhere is gone.</p>
 
@@ -120,7 +120,7 @@
 <p>From the left: the app's mark and the <a href="/git-signal">Git signal</a>, then the tab strip when the left bar is shut, then the <b>agent counter</b> at the right end. Drag the bar to move the window.<sup><a href="#s1">1</a></sup></p>
 <dl class="defs">
   <dt>Git signal</dt><dd>One line covering every project in the window, such as <code>Git · No new findings</code>. Click it, or press <kbd>Alt</kbd>+<kbd>G</kbd>, for the inspector.</dd>
-  <dt>agent counter</dt><dd><code>▶</code> working, <code>‖</code> blocked, <code>✕</code> error, <code>✓</code> finished, <code>○</code> idle, <code>?</code> unknown, each with a count. Its border turns amber when an agent needs you. Click it for the <a href="/agent-wall">agent wall</a>.</dd>
+  <dt>agent counter</dt><dd><code>▶</code> working, <code>‖</code> blocked, <code>✕</code> error, <code>✓</code> finished, <code>○</code> idle, <code>?</code> unknown, each with a count. Its border turns amber when an agent needs you. Click it for the <a href="/threshing-floor">Threshing Floor</a>.</dd>
 </dl>
 <div>
 <p>On 0.5.0 the counter opens the <a href="/threshing-floor">Threshing Floor</a> instead. When the top bar holds nothing (the mark, the Git signal and the counter all hidden by Clean's UI set, the tabs in the left bar and no window buttons) it folds to a hairline, so the panes sit as far below the frame as from the sides.<sup><a href="#s6">6</a></sup></p>

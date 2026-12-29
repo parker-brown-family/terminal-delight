@@ -57,7 +57,7 @@ for f in $(ls -S "$HOME"/.claude/projects/*/*.jsonl 2>/dev/null | head -"$N"); d
            {w:(.window.fill|if . == null then null else (.*100|round) end),
             f:(.fatigue.score|s), r:(.relevance.score|s), c:.call, t:.window.tokens, l:.window.limit, h:.window.turnsLeft}')
 
-  if [ -z "$rs" ] || [ -z "$js" ]; then
+  if [ -z "$rs" ] && [ -z "$js" ]; then
     continue # a transcript with no assistant turn yet is not a disagreement
   fi
   if [ "$rs" = "$js" ]; then
@@ -74,4 +74,5 @@ printf '\n%d agree, %d differ\n' "$pass" "$fail"
 # the above was actually found:
 #   app/target/debug/terminal-delight agent-vitals --parts <transcript>
 #   app/target/debug/terminal-delight agent-vitals --keys  <transcript>
-[ "$fail" -eq 0 ]
+# Nothing compared is nothing shown, so it does not pass.
+[ "$fail" -eq 0 ] && [ "$pass" -gt 0 ]

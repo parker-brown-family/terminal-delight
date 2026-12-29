@@ -356,7 +356,13 @@ impl TerminalView {
             cx.notify();
             return true;
         }
-        // A real drag. Publish to the X11 PRIMARY selection, which is what
+        // A real drag, and so the only selection: a copy takes the draft's when
+        // it has one, and must not take an older one over what was just dragged.
+        let drafts = [self.wb_note.as_mut(), self.wb_compose.as_mut()];
+        for line in drafts.into_iter().flatten() {
+            line.clear_mark();
+        }
+        // Publish to the X11 PRIMARY selection, which is what
         // every other select-to-copy surface on this desk does and what makes
         // middle-click paste work without a keystroke.
         if let Some(text) = self.bench_selected_text() {
@@ -1093,14 +1099,15 @@ impl TerminalView {
             }
             return true;
         }
+        // Paste is the one keystroke that cannot go straight through, because
+        // what is on the clipboard may not be text at all. See
+        // [`Self::bench_paste`]. It starts a draft as a letter does.
+        if crate::workbench::is_paste_chord(&ks.key, ks.modifiers.control, ks.modifiers.shift)
+            && self.bench_takes_paste(cx)
+        {
+            return true;
+        }
         if talking {
-            // Paste is the one keystroke that cannot go straight through,
-            // because what is on the clipboard may not be text at all.
-            // See [`Self::bench_paste`].
-            if crate::workbench::is_paste_chord(&ks.key, ks.modifiers.control, ks.modifiers.shift) {
-                self.bench_paste(cx);
-                return true;
-            }
             // THE COMPOSER IS A DOCUMENT, NOT A MIRROR. Nothing typed here
             // reaches the agent until SEND, and then it goes as ONE message
             // through the channel (`docs/spec/td-agent-channel.md` §6). The
@@ -1454,12 +1461,15 @@ impl TerminalView {
     /// be the worse answer. What changed is that "nothing highlighted" is now
     /// a real question — until `Line` grew an anchor, select-all was the only
     /// selection there was, so this always took everything.
-    fn bench_copy_draft(&mut self, cut: bool, cx: &mut Context<Self>) {
-        let Some(line) = self.wb_compose.as_mut() else {
-            return;
+    ///
+    /// The box is whichever has the caret: a private note is in front of a
+    /// draft while both are open. False when there was nothing in it to take.
+    pub(super) fn bench_copy_draft(&mut self, cut: bool, cx: &mut Context<Self>) -> bool {
+        let Some(line) = self.wb_note.as_mut().or(self.wb_compose.as_mut()) else {
+            return false;
         };
         if line.is_empty() {
-            return;
+            return false;
         }
         let partial = line.selected_text().map(str::to_string);
         let text = partial.clone().unwrap_or_else(|| line.text().to_string());
@@ -1474,6 +1484,30 @@ impl TerminalView {
             }
         }
         cx.notify();
+        true
+    }
+
+    /// The same, for a selection only.
+    pub(super) fn bench_copy_draft_selection(&mut self, cx: &mut Context<Self>) -> bool {
+        let line = self.wb_note.as_ref().or(self.wb_compose.as_ref());
+        line.is_some_and(|l| l.selected_text().is_some()) && self.bench_copy_draft(false, cx)
+    }
+
+    /// A paste on the workbench: into the note being written, or else into the
+    /// draft, which it opens when there is none. False when the bench has
+    /// neither an open box nor an agent to write to, or is not showing.
+    pub(super) fn bench_takes_paste(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.bench.face() != crate::workbench::Face::Workbench {
+            return false;
+        }
+        if self.wb_note.is_some() {
+            self.bench_note_paste(cx);
+        } else if self.wb_compose.is_some() || self.mode.is_agent() {
+            self.bench_paste(cx);
+        } else {
+            return false;
+        }
+        true
     }
 
     /// Walk back (`up`) or forward (`down`) through what this bench has sent.
@@ -3332,9 +3366,9 @@ impl TerminalView {
                 if self.mode.is_agent() {
                     let text = crate::workbench::paths_as_words(&[path.into()]);
                     self.bench_keystroke(super::paste_bytes(&text, true), cx);
-                    if let Some(line) = self.wb_compose.as_mut() {
-                        line.note_paste();
-                    }
+                    self.wb_compose
+                        .get_or_insert_with(crate::workbench::Line::new)
+                        .note_paste();
                     self.composer_follows();
                     cx.notify();
                 } else {
@@ -3748,6 +3782,11 @@ impl TerminalView {
                     ks.modifiers.shift,
                 ) {
                     self.bench_note_paste(cx);
+                } else if ks.modifiers.control
+                    && !ks.modifiers.alt
+                    && matches!(ks.key.as_str(), "c" | "x")
+                {
+                    self.bench_copy_draft(ks.key == "x", cx);
                 } else if let Some(line) = self.wb_note.as_mut() {
                     // The same editing table the reply composer uses, so word
                     // motion and the kills behave identically in both boxes.

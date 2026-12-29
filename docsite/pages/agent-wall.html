@@ -2,8 +2,8 @@
 {
   "title": "Agent wall",
   "description": "The agent wall shows every pane in the window as a card: which agent, where, which model at which effort, what it's doing, and three bars read from its own transcript that say whether it should keep going, compact, hand off or stop.",
-  "updated": "2026-11-01",
-  "trueOf": "main at dad844fa (0.4.0); 0.5.0 parts from dev/0.5.0 at d9aa472d",
+  "updated": "2026-12-28",
+  "trueOf": "main at dad844fa (0.4.0); 0.5.0 parts from dev/0.5.0 at d9aa472d; corrected against dev/0.5.7 at 8fca5357",
   "summary": "Every agent as a card, with three health bars"
 }
 </script>
@@ -68,7 +68,7 @@
   <dt>picture</dt><dd>The pane's logo, or a small scene of the tool the agent is using right now with a caption, or the directory's logo. With none of those, the name's initials over the group colour, with the program and its state. Gone while IMAGES is off. With <code>TD_WALL_THEME=1</code> set when the window starts, each card wears its pane's own theme and the picture is warped like a tiny CRT.</dd>
   <dt>agent chip</dt><dd><code>AGENT</code> and the model and effort the transcript names, e.g. <code>OPUS 5.5 · MAX</code>. Known model families are shortened to the family and version; a name Terminal Delight doesn't know is shown whole.<sup><a href="#s5">5</a></sup> Without a transcript reading, the <code>--model</code> the agent was started with, else the program's name. A shell shows <code>SERVICE</code> and its program.</dd>
   <dt>middle</dt><dd>The three bars, when there are any. Otherwise the agent's latest lines (for an idle agent, the last thing you asked it, marked <code>❯</code>), or a shell's directory.</dd>
-  <dt>corner</dt><dd><code>Δ</code> and <code>Σ</code> tokens, read from the agent's status line, and the state. When the status line shows no count, <code>Δ</code> currently reads <code>Δ0</code> rather than unknown (<a href="https://github.com/parker-brown-family/terminal-delight/issues/800">issue 800</a>).</dd>
+  <dt>corner</dt><dd><code>Δ</code> and <code>Σ</code> tokens, read from the agent's status line, and the state. When the status line shows no count for this turn, <code>Δ</code> reads <code>—</code>.</dd>
 </dl>
 
 <h3>The bars</h3>
@@ -76,7 +76,7 @@
 <table>
   <thead><tr><th>Bar</th><th>Measures</th><th>Turns red</th></tr></thead>
   <tbody>
-    <tr><td><code>CTX WINDOW</code></td><td>Tokens in the context on the latest turn (input plus cache writes plus cache reads) over the model's limit: 1,000,000 for a <code>[1m]</code> model or a session that has already held more than 200,000, otherwise 200,000.</td><td>from 60%, fully at 98%</td></tr>
+    <tr><td><code>CTX WINDOW</code></td><td>Tokens in the context on the latest turn (input plus cache writes plus cache reads) over the model's limit: 1,000,000 for a Claude model from version 4.7 on, for one marked <code>[1m]</code>, or for a session that has already held more than 200,000; otherwise 200,000.</td><td>from 60%, fully at 98%</td></tr>
     <tr><td><code>FATIGUE</code></td><td>A weighted sum: compactions and what they dropped (0.28), tool errors climbing (0.18), repeated calls (0.18), slowing turns (0.14), rereading what it already had (0.12), hours on the clock (0.10). The heaviest part is the reason given.</td><td>from 55%, fully at 78%</td></tr>
     <tr><td><code>RELEVANCE</code></td><td>Of the tool results still in the context, the share about files touched since you last typed. Off-topic results count at 0.35; results superseded by a later read or that errored count at nothing.</td><td>at 45% and below; green at 65% and above</td></tr>
   </tbody>

@@ -808,8 +808,8 @@ impl Line {
     }
 
     /// Drop the selection without touching the text — any unshifted motion
-    /// does this.
-    fn clear_mark(&mut self) {
+    /// does this, and so does a selection begun somewhere else on the bench.
+    pub fn clear_mark(&mut self) {
         self.anchor = None;
     }
 
