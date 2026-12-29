@@ -533,6 +533,13 @@ impl<L: Clone> Tree<L> {
         }
     }
 
+    fn leaf_count(&self) -> usize {
+        match self {
+            Tree::Leaf(_) => 1,
+            Tree::Split { a, b, .. } => a.leaf_count() + b.leaf_count(),
+        }
+    }
+
     fn leaves<'a>(&'a self, out: &mut Vec<&'a L>) {
         match self {
             Tree::Leaf(e) => out.push(e),
@@ -2368,6 +2375,12 @@ impl EditBuffer {
         true
     }
 
+    /// How many characters an insert here may bring before `max` is reached.
+    pub(crate) fn room(&self, max: usize) -> usize {
+        let (a, b) = self.sel_range();
+        max.saturating_sub(self.chars.len() - (b - a))
+    }
+
     /// [`Self::insert`] for a paste: the selection goes, then as much of `s`
     /// as leaves the text at most `max` characters long, with the caret after
     /// it. Answers how many characters went in. Spliced in one move rather
@@ -2382,6 +2395,29 @@ impl EditBuffer {
         self.cursor += n;
         self.anchor = self.cursor;
         n
+    }
+
+    /// [`Self::apply`], and the clipboard's keys with it: every paste chord a
+    /// person uses, copy and cut. The box is one line, so a paste is too.
+    pub(crate) fn key(&mut self, ks: &gpui::Keystroke, max: usize, cx: &gpui::App) {
+        let m = &ks.modifiers;
+        if workbench::is_paste_chord(&ks.key, m.control, m.shift) {
+            if let Some(text) = cx.read_from_clipboard().and_then(|c| c.text()) {
+                let line = workbench::pasted_as_one_line(text.trim_end_matches(['\r', '\n']));
+                self.insert_capped(&line, max);
+            }
+        } else if m.control && matches!(ks.key.as_str(), "c" | "x" | "insert") {
+            let (a, b) = self.sel_range();
+            if a != b {
+                let text: String = self.chars[a..b].iter().collect();
+                cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
+                if ks.key == "x" {
+                    self.delete_sel();
+                }
+            }
+        } else {
+            self.apply(ks.key.as_str(), m, ks.key_char.as_deref(), max);
+        }
     }
 
     /// Apply one keystroke. Enter/Escape are handled by the caller before this is
@@ -3406,9 +3442,47 @@ struct SavedProject {
     level: Option<SavedLevel>,
 }
 
+/// A saved session as this build can read it.
+///
+/// A newer build may have written a value this one has no word for: a level, a
+/// scope, a look. That one line is left out and the rest is read, because the
+/// alternative is a window with none of its tabs. `None` when the text is not
+/// TOML at all, or when what is left out is something a tab cannot do without.
+/// The number is how many lines were left out.
+fn read_state(text: &str) -> Option<(StateFile, usize)> {
+    text.parse::<toml::Table>().ok()?;
+    let mut text = text.to_string();
+    for left_out in 0..64 {
+        let refused = match toml::from_str(&text) {
+            Ok(state) => return Some((state, left_out)),
+            Err(e) => e.span()?,
+        };
+        let from = text[..refused.start].rfind('\n').map_or(0, |i| i + 1);
+        // Only a value after its own key can go without taking more with it.
+        if !text[from..refused.start].contains('=') {
+            return None;
+        }
+        let to = text[refused.end..]
+            .find('\n')
+            .map_or(text.len(), |i| refused.end + i + 1);
+        text.replace_range(from..to, "");
+    }
+    None
+}
+
 fn load_state() -> StateFile {
-    match fs::read_to_string(instance::state_path()) {
-        Ok(s) => toml::from_str(&s).unwrap_or_default(),
+    let path = instance::state_path();
+    match fs::read_to_string(&path) {
+        Ok(s) => {
+            let read = read_state(&s);
+            if !matches!(read, Some((_, 0))) {
+                // The next save writes over it.
+                if let Err(e) = session::keep_unreadable(&path, &s) {
+                    eprintln!("terminal-delight: session not set aside: {e}");
+                }
+            }
+            read.map(|(state, _)| state).unwrap_or_default()
+        }
         // No file: a brand-new window. It starts as the saved new-window look,
         // if there is one, and otherwise Clean.
         Err(_) => fresh_state(uiconfig::NewWindow::load()),
@@ -3854,8 +3928,9 @@ struct PaneDrag {
 /// `PaneDrag` (which moves a terminal between tabs); this just slides a tab
 /// button left/right to a new slot in the strip.
 struct TabDrag {
-    /// The index of the tab grabbed when the drag began.
-    from: usize,
+    /// The tab grabbed when the drag began: which one, since its place changes
+    /// when another tab closes or opens meanwhile.
+    tab: TabId,
     /// Where the grab started (window space) — engages past a small threshold.
     start: Point<Pixels>,
     /// Latest cursor position, for the floating drag chip.
@@ -4052,8 +4127,8 @@ struct BarDrag {
 /// What a [`BarDrag`] is carrying.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum BarDragged {
-    /// A tab, by index at grab time.
-    Task(usize),
+    /// A tab, by which one it is: its place in the strip may change under way.
+    Task(TabId),
     /// A whole initiative, by group id — its tasks travel with it.
     Initiative(u32),
     /// A project, by id. Reorders the top layer, which is the only layer whose
@@ -4070,9 +4145,8 @@ enum BarDragged {
 /// under a sibling project; it never moves an initiative.
 #[derive(Clone, Copy, Debug)]
 struct BarCarry {
-    /// The tab index being carried, held by index like everything else that
-    /// points at a tab (`self.active`, `TabDrag::from`).
-    task: usize,
+    /// The tab being carried, by which one it is.
+    task: TabId,
     depth: CarryDepth,
 }
 
@@ -5702,6 +5776,8 @@ struct Workspace {
     /// actually had in front of them, which is what "seen" is a claim about.
     /// Written each frame by the renderer, read once when the queue closes.
     rail_shown: Arc<Mutex<Vec<(u64, attention::AttentionKind)>>>,
+    /// When the rows drawn last changed, so the ones below them moved.
+    rail_moved: std::cell::Cell<Option<Instant>>,
     /// Which render pass this is. Bumped once at the top of `render`, and used
     /// for nothing but deciding whether [`Workspace::rail_rows`]'s memo is from
     /// this frame or the last one.
@@ -7276,6 +7352,18 @@ impl Workspace {
         };
         // A demo window restores its cloned layout from the throwaway demo state,
         // never the real session — and never writes back (scratch for saving).
+        // Another window may have changed a settings page since this one read it.
+        cx.observe_window_activation(window, |ws: &mut Self, window, cx| {
+            if window.is_window_active() && ws.settings.is_some() {
+                ws.settings_landed(cx);
+                cx.notify();
+            }
+        })
+        .detach();
+        let (skills_prefs, skills_error) = match skills::load() {
+            Ok(prefs) => (prefs, None),
+            Err(e) => (skills::Prefs::default(), Some(e)),
+        };
         let mut saved = if demo {
             load_demo_state()
         } else {
@@ -7457,8 +7545,8 @@ impl Workspace {
             settings_last: None,
             wt_prefs: wtclean::load(&instance::config_dir()),
             wt_review: Default::default(),
-            skills_prefs: skills::load().unwrap_or_default(),
-            skills_error: None,
+            skills_prefs,
+            skills_error,
             skills_form: None,
             skills_scroll: ScrollHandle::new(),
             skills_importing: false,
@@ -7614,6 +7702,7 @@ impl Workspace {
             shown_panes: Vec::new(),
             rail_memo: std::cell::RefCell::new(None),
             rail_shown: Arc::new(Mutex::new(Vec::new())),
+            rail_moved: Default::default(),
             rail_band: Arc::new(Mutex::new(Vec::new())),
             focus_body_bounds: Arc::new(Mutex::new(None)),
             focus_map: Arc::new(Mutex::new(None)),
@@ -8121,10 +8210,9 @@ impl Workspace {
         cx.on_release(move |_, _| drop(workbench_feed)).detach();
         // Writing in the side panel is saved when it is left, and closing the
         // window or quitting leaves it.
-        cx.on_release(|ws, _| drop(ws.edits_leave(|_| true)))
-            .detach();
-        cx.on_app_quit(|ws, _| {
-            ws.edits_leave(|_| true);
+        cx.on_release(|ws, cx| ws.edits_leave_for_good(cx)).detach();
+        cx.on_app_quit(|ws, cx| {
+            ws.edits_leave_for_good(cx);
             async {}
         })
         .detach();
@@ -8411,8 +8499,8 @@ impl Workspace {
                     .spawn(async move {
                         std::fs::read_to_string(instance::state_path())
                             .ok()
-                            .and_then(|s| toml::from_str::<StateFile>(&s).ok())
-                            .map(|s| placements_of(&s.tabs))
+                            .and_then(|s| read_state(&s))
+                            .map(|(s, _)| placements_of(&s.tabs))
                             .unwrap_or_default()
                     })
                     .await;
@@ -14888,6 +14976,11 @@ impl Workspace {
         let mut leaf = Some(leaf);
         let mut at = None;
         for (i, tab) in self.tabs.iter_mut().enumerate() {
+            // A tab filled up meanwhile is no more to be split by this than
+            // by hand.
+            if !may_split(tab.root.leaf_count()) {
+                continue;
+            }
             let Some(l) = leaf.take() else { break };
             match tab.root.reseat(&is_anchor, side, dir, ratio, l) {
                 None => {
@@ -14908,7 +15001,7 @@ impl Workspace {
                     t.name.is_some() && t.name == ident.name && t.group == ident.group
                 })
             });
-            match home {
+            match home.filter(|&i| may_split(self.tabs[i].root.leaf_count())) {
                 Some(i) => {
                     let tab = &mut self.tabs[i];
                     let old = std::mem::replace(&mut tab.root, Tree::Leaf(l.clone()));
@@ -15953,8 +16046,10 @@ impl Workspace {
             // until the reopen key lands. What the bay means is recoverable, and
             // one gesture meaning recoverable-here and permanent-there would be
             // the confusing half of both.
-            BarDragged::Task(i) => {
-                self.trash_tab(i, window, cx);
+            BarDragged::Task(id) => {
+                if let Some(i) = self.tab_at(id) {
+                    self.trash_tab(i, window, cx);
+                }
                 return;
             }
         };
@@ -16213,7 +16308,11 @@ impl Workspace {
             collapsed: false,
         });
         match seed {
-            Some(BarDragged::Task(i)) => self.file_task(i, BarBranch::Project(id)),
+            Some(BarDragged::Task(tab)) => {
+                if let Some(i) = self.tab_at(tab) {
+                    self.file_task(i, BarBranch::Project(id));
+                }
+            }
             Some(BarDragged::Initiative(gid)) => self.file_initiative(gid, BarBranch::Project(id)),
             // A project cannot be seeded with another project: the tree has two
             // layers, and this is the top one.
@@ -16579,13 +16678,12 @@ impl Workspace {
     /// entry point every carry chord goes through first, so "press an
     /// arrow with nothing carried yet" and "press another arrow mid-carry"
     /// are the same code path. A carry whose task has since gone missing
-    /// (closed by some other door mid-gesture) is treated as fresh too,
-    /// rather than trusted at a stale index.
+    /// (closed by some other door mid-gesture) is treated as fresh too.
     fn bar_carry_or_seed(&self, cx: &App) -> BarCarry {
         match self.bar_carry {
-            Some(c) if c.task < self.tabs.len() => c,
+            Some(c) if self.tab_at(c.task).is_some() => c,
             _ => BarCarry {
-                task: self.bar_carry_seed(cx),
+                task: self.tab_id(self.bar_carry_seed(cx)).unwrap_or_default(),
                 depth: CarryDepth::Task,
             },
         }
@@ -16619,16 +16717,19 @@ impl Workspace {
     /// at that depth (a zoom alone has moved nothing yet).
     fn bar_carry_show(&mut self, cx: &App) {
         let Some(carry) = self.bar_carry else { return };
-        let place = self.place_of(carry.task);
+        let Some(task) = self.tab_at(carry.task) else {
+            return;
+        };
+        let place = self.place_of(task);
         self.bar_cursor = Some(match carry.depth {
-            CarryDepth::Task => tree::RowId::Task(carry.task),
+            CarryDepth::Task => tree::RowId::Task(task),
             CarryDepth::Initiative => match place.initiative {
                 Some(g) => tree::RowId::Initiative(g),
-                None => tree::RowId::Task(carry.task),
+                None => tree::RowId::Task(task),
             },
             CarryDepth::Project => match place.project {
                 Some(p) => tree::RowId::Project(p),
-                None => tree::RowId::Task(carry.task),
+                None => tree::RowId::Task(task),
             },
         });
         let rows = self.bar_rows(cx);
@@ -16661,15 +16762,14 @@ impl Workspace {
     /// `carry_depth_after_move`.
     fn bar_carry_move(&mut self, down: bool, cx: &mut Context<Self>) {
         let carry = self.bar_carry_or_seed(cx);
-        // Every arm can relocate `carry.task` — the swap, or a refile that
-        // lands the tab somewhere else in the vec — so the carry has to
-        // follow wherever it actually ended up, not the index it started
-        // this one press at. Losing this was the bug: a second press moved
-        // whatever tab now sat at the OLD index, not the one being carried.
-        let (task, landed_at) =
-            self.bar_carry_move_cascading(carry.task, carry.depth, carry.depth, down, cx);
+        let Some(at) = self.tab_at(carry.task) else {
+            return;
+        };
+        // Every arm can move the tab to another place in the strip. The carry
+        // names the tab, so the next press finds it wherever it landed.
+        let (_, landed_at) = self.bar_carry_move_cascading(at, carry.depth, carry.depth, down, cx);
         let depth = carry_depth_after_move(carry.depth, landed_at);
-        self.bar_carry = Some(BarCarry { task, depth });
+        self.bar_carry = Some(BarCarry { depth, ..carry });
         self.bar_carry_show(cx);
         cx.notify();
     }
@@ -17023,9 +17123,10 @@ impl Workspace {
         pos: Point<Pixels>,
         cx: &App,
     ) -> Option<tree::Drop> {
-        let BarDragged::Task(i) = what else {
+        let BarDragged::Task(id) = what else {
             return None;
         };
+        let i = self.tab_at(id)?;
         let j = {
             let rows = self.bar_bounds.lock().unwrap();
             let (id, b) = rows.iter().rev().find(|(_, b)| b.contains(&pos))?;
@@ -17083,8 +17184,10 @@ impl Workspace {
             })
             .collect();
         match what {
-            BarDragged::Task(i) => {
-                let Some(landing) = tree::land_task(&places, &inis, drop) else {
+            BarDragged::Task(id) => {
+                let (Some(landing), Some(i)) =
+                    (tree::land_task(&places, &inis, drop), self.tab_at(id))
+                else {
                     return false;
                 };
                 self.place_task(i, landing.place);
@@ -19490,7 +19593,7 @@ impl Workspace {
             return None;
         }
         let home = skin_atlas_home().cloned().unwrap_or_else(session::home_dir);
-        let found = plugins::discover(&home);
+        let found = plugins::discover_for_panel(&home);
         let n = found.len();
         let ui = self.lang.strings().ui;
 
@@ -23591,12 +23694,25 @@ impl Workspace {
         }
     }
 
-    /// Tabs were added or taken away behind the person: a tab being carried or
-    /// dragged is held by its number, which may be another tab's now. Put down.
+    /// Tabs were added or taken away behind the person. A tab in their hand
+    /// stays there unless it is the one that went. Where it would land was a
+    /// place among the tabs as they were, so the next move says it again.
     pub(crate) fn drop_carried_tabs(&mut self) {
-        self.bar_carry = None;
-        self.take_tab_drag();
-        self.take_bar_drag();
+        let here = |id: TabId, tabs: &[Tab]| tabs.iter().any(|t| t.id == id);
+        self.bar_carry.take_if(|c| !here(c.task, &self.tabs));
+        if self.tab_drag().is_some_and(|d| !here(d.tab, &self.tabs)) {
+            self.take_tab_drag();
+        }
+        if self
+            .bar_drag()
+            .is_some_and(|d| matches!(d.what, BarDragged::Task(id) if !here(id, &self.tabs)))
+        {
+            self.take_bar_drag();
+        } else if let Some(d) = self.bar_drag_mut() {
+            d.over = None;
+        }
+        self.tab_drop = None;
+        self.tab_drop_newrow = false;
     }
 
     /// How many panes a tab holds — drives the "close more than one?" gate.
@@ -24060,8 +24176,7 @@ impl Workspace {
                 }
                 _ => {
                     let before = lp.query.text();
-                    lp.query
-                        .apply(ks.key.as_str(), m, ks.key_char.as_deref(), 24);
+                    lp.query.key(ks, 24, cx);
                     if lp.query.text() != before {
                         lp.selected = 0;
                     }
@@ -24133,7 +24248,7 @@ impl Workspace {
             "enter" => {}
             _ => {
                 let before = self.help_query.text();
-                self.help_query.apply(key, m, ks.key_char.as_deref(), 48);
+                self.help_query.key(ks, 48, cx);
                 if self.help_query.text() != before {
                     self.help_scroll_to(Some(0.));
                 }
@@ -24397,8 +24512,7 @@ impl Workspace {
                 }
                 _ => {
                     let before = lp.query.text();
-                    lp.query
-                        .apply(ks.key.as_str(), m, ks.key_char.as_deref(), 64);
+                    lp.query.key(ks, 64, cx);
                     if lp.query.text() != before {
                         lp.recompute();
                         lp.select(0);
@@ -24466,7 +24580,7 @@ impl Workspace {
                         LogoField::Loc => &mut lp.loc,
                     };
                     let before = eb.text();
-                    eb.apply(ks.key.as_str(), m, ks.key_char.as_deref(), 64);
+                    eb.key(ks, 64, cx);
                     if eb.text() != before {
                         lp.recompute();
                         lp.select(0);
@@ -24511,8 +24625,7 @@ impl Workspace {
                 }
                 _ => {
                     let before = lk.query.text();
-                    lk.query
-                        .apply(ks.key.as_str(), m, ks.key_char.as_deref(), 80);
+                    lk.query.key(ks, 80, cx);
                     if lk.query.text() != before {
                         lk.hits = lookup::rank(&lk.entries, &lk.query.text());
                         lk.selected = 0;
@@ -24554,8 +24667,7 @@ impl Workspace {
                 }
                 _ => {
                     let before = find.query.text();
-                    find.query
-                        .apply(ks.key.as_str(), m, ks.key_char.as_deref(), 80);
+                    find.query.key(ks, 80, cx);
                     if find.query.text() != before {
                         find.results = self.compute_find(&find.query.text(), &find.scope, cx);
                         find.selected = 0;
@@ -24621,7 +24733,7 @@ impl Workspace {
                 }
                 "escape" => self.focus_active(window, cx),
                 _ => {
-                    eb.apply(ks.key.as_str(), m, ks.key_char.as_deref(), 24);
+                    eb.key(ks, 24, cx);
                     self.bar_rename = Some((branch, eb));
                 }
             }
@@ -24641,7 +24753,7 @@ impl Workspace {
                 }
                 "escape" => self.focus_active(window, cx),
                 _ => {
-                    eb.apply(ks.key.as_str(), m, ks.key_char.as_deref(), 18);
+                    eb.key(ks, 18, cx);
                     self.renaming = Some((id, eb));
                 }
             }
@@ -25327,10 +25439,11 @@ impl Workspace {
             if drag.engaged {
                 // Over the middle of another tab's row: the two tabs' agents
                 // are being introduced, not filed (`bar_relate_drop`).
-                if let (BarDragged::Task(i), Some(tree::Drop::Into(tree::RowId::Task(j)))) =
+                if let (BarDragged::Task(id), Some(tree::Drop::Into(tree::RowId::Task(j)))) =
                     (drag.what, drag.over)
                 {
-                    if let Some(actor) = self.tab_agents(i, cx).into_iter().next() {
+                    let i = self.tab_at(id);
+                    if let Some(actor) = i.and_then(|i| self.tab_agents(i, cx).into_iter().next()) {
                         self.offer_relate(actor, j, None, window, cx);
                     }
                     cx.notify();
@@ -25413,7 +25526,9 @@ impl Workspace {
             self.tab_drop_newrow = false;
             if drag.engaged {
                 if let Some(to) = slot {
-                    self.move_tab(drag.from, to, cx);
+                    if let Some(from) = self.tab_at(drag.tab) {
+                        self.move_tab(from, to, cx);
+                    }
                 }
             }
             cx.notify();
@@ -25631,7 +25746,33 @@ impl Workspace {
         // remove the leaf from its tab (same collapse-onto-sibling path as a
         // header-× close); dropping the entity releases its PTY.
         self.close_pane(id, window, cx);
-        spawn_seeded_window(&rt);
+        if spawn_seeded_window(&rt) {
+            self.end_popped_out(id, cx);
+        }
+    }
+
+    /// The new window has the pane now, so the one it was made from does not
+    /// wait in the trash: its agent would still be running there, a second one
+    /// in the same conversation.
+    fn end_popped_out(&mut self, id: EntityId, cx: &mut Context<Self>) {
+        let held = self
+            .trash
+            .live_items(Instant::now())
+            .find(|h| match &h.payload {
+                Retired::Pane(p) => p.leaf.entity_id() == id,
+                // The last pane of a tab takes the tab along.
+                Retired::Branch(d) => {
+                    d.tabs.len() == 1
+                        && d.tabs[0].1.root.leaf_count() == 1
+                        && d.tabs[0].1.root.any_leaf(&|p| p.entity_id() == id)
+                }
+            })
+            .map(|h| h.id);
+        if let Some(hold::Recovered::Ok(h)) = held.map(|h| self.trash.recover(h, Instant::now())) {
+            self.end_held(vec![h.payload], cx);
+        }
+        self.bay_says = None;
+        cx.notify();
     }
 
     /// What a release at `pos` would land on, ignoring the dragged pane itself.
@@ -28378,8 +28519,8 @@ impl Workspace {
                     return;
                 }
                 ws.activate_tab(i, window, cx);
-                ws.set_bar_drag(Some(BarDrag {
-                    what: BarDragged::Task(i),
+                ws.set_bar_drag(ws.tab_id(i).map(|id| BarDrag {
+                    what: BarDragged::Task(id),
                     start: ev.position,
                     at: ev.position,
                     engaged: false,
@@ -29556,7 +29697,7 @@ impl Workspace {
                         |d, family| d.font_family(family),
                     )
                     .child(if sk.text_controls() {
-                        state.label().to_string()
+                        state.label_in(self.lang).to_string()
                     } else {
                         glyph.to_string()
                     })
@@ -30044,6 +30185,13 @@ impl Workspace {
         self.rail_keys = false;
         self.rail_over = None;
         self.rail_open = false;
+    }
+
+    /// The rows changed so lately that a press may have been meant for whatever
+    /// was in that place before.
+    fn rail_just_moved(&self) -> bool {
+        const HAND: Duration = Duration::from_millis(400);
+        self.rail_moved.get().is_some_and(|at| at.elapsed() < HAND)
     }
 
     /// Everything the painter last drew has been looked at.
@@ -31131,7 +31279,13 @@ impl Workspace {
         // — purely to read two `Copy` fields back out of the copy.
         self.rail_shown
             .lock()
-            .map(|mut s| *s = attention::shown_keys(waiting.iter().copied()))
+            .map(|mut s| {
+                let now = attention::shown_keys(waiting.iter().copied());
+                if *s != now {
+                    self.rail_moved.set(Some(Instant::now()));
+                }
+                *s = now;
+            })
             .ok();
         // Lit only while the keys are the queue's.
         let cursor = self
@@ -31524,10 +31678,16 @@ impl Workspace {
                                 })
                             })
                             .child(SharedString::from(label))
+                            .debug_selector(move || format!("rail-answer-{key}-{yes}"))
                             .on_mouse_down(
                                 MouseButton::Left,
                                 cx.listener(move |ws, _: &MouseDownEvent, _w, cx| {
                                     cx.stop_propagation();
+                                    // Rows came or went as the hand came down:
+                                    // this button was another agent's just now.
+                                    if ws.rail_just_moved() {
+                                        return;
+                                    }
                                     ws.rail_answer(key, answer, cx);
                                     cx.notify();
                                 }),
@@ -32312,8 +32472,8 @@ impl Workspace {
                         // select now; arm a reorder drag that engages only if the
                         // cursor travels far enough (else it stays a plain click)
                         ws.activate_tab(i, window, cx);
-                        ws.set_tab_drag(Some(TabDrag {
-                            from: i,
+                        ws.set_tab_drag(ws.tab_id(i).map(|tab| TabDrag {
+                            tab,
                             start: ev.position,
                             at: ev.position,
                             engaged: false,
@@ -42150,7 +42310,7 @@ impl Render for Workspace {
                     let target = if grouped {
                         gid.map(BarDragged::Initiative)
                     } else {
-                        Some(BarDragged::Task(i))
+                        self.tab_id(i).map(BarDragged::Task)
                     };
                     chips = chips.child(
                         div()
@@ -42180,7 +42340,11 @@ impl Render for Workspace {
                                         Some(BarDragged::Initiative(g)) => {
                                             ws.file_initiative(g, into)
                                         }
-                                        Some(BarDragged::Task(t)) => ws.file_task(t, into),
+                                        Some(BarDragged::Task(t)) => {
+                                            if let Some(t) = ws.tab_at(t) {
+                                                ws.file_task(t, into)
+                                            }
+                                        }
                                         Some(BarDragged::Project(_)) | None => {}
                                     }
                                     ws.save(cx);
@@ -42196,7 +42360,7 @@ impl Render for Workspace {
                             cx.stop_propagation();
                             let seed = match ws.tabs.get(i).and_then(|t| t.group) {
                                 Some(g) => Some(BarDragged::Initiative(g)),
-                                None => Some(BarDragged::Task(i)),
+                                None => ws.tab_id(i).map(BarDragged::Task),
                             };
                             let id = ws.new_project(seed, cx);
                             // a fresh project opens straight into its rename
@@ -45296,12 +45460,108 @@ mod tests {
 
             // Carried on down from the end of its project.
             ws.bar_carry = Some(BarCarry {
-                task: ws.active,
+                task: ids[0],
                 depth: CarryDepth::Task,
             });
             ws.bar_carry_move(true, cx);
             assert_eq!(under(ws, a), [ids[2]]);
             assert!(under(ws, b).contains(&ids[0]), "into the next project");
+        });
+    }
+
+    /// An agent opens or closes a tab while a person is dragging another. The
+    /// one in their hand is still the one that moves; only when it is the one
+    /// that went is there nothing to move.
+    #[gpui::test]
+    fn a_tab_in_hand_stays_the_same_tab_when_the_others_change(cx: &mut gpui::TestAppContext) {
+        let _warp = crate::warp::WARP_SERIAL
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let (ws, cx) = window_of_tabs(4, cx);
+        ws.update_in(cx, |ws, window, cx| {
+            let ids: Vec<TabId> = ws.tabs.iter().map(|t| t.id).collect();
+            let hold = |ws: &mut Workspace, tab: TabId| {
+                ws.set_tab_drag(Some(TabDrag {
+                    tab,
+                    start: point(px(0.), px(0.)),
+                    at: point(px(50.), px(0.)),
+                    engaged: true,
+                }));
+                ws.tab_drop = Some(0);
+                ws.bar_carry = Some(BarCarry {
+                    task: tab,
+                    depth: CarryDepth::Task,
+                });
+            };
+            hold(ws, ids[3]);
+            ws.trash_tab(0, window, cx);
+            ws.drop_carried_tabs();
+            assert_eq!(ws.tab_drag().map(|d| d.tab), Some(ids[3]));
+            assert_eq!(ws.tab_drop, None, "a place among the old tabs");
+            assert_eq!(ws.bar_carry.map(|c| c.task), Some(ids[3]));
+            ws.bar_carry_move(false, cx);
+            let now: Vec<TabId> = ws.tabs.iter().map(|t| t.id).collect();
+            assert_eq!(now, [ids[1], ids[3], ids[2]], "that tab, one place up");
+
+            hold(ws, ids[2]);
+            ws.trash_tab(2, window, cx);
+            ws.drop_carried_tabs();
+            assert!(ws.tab_drag().is_none() && ws.bar_carry.is_none());
+        });
+    }
+
+    /// A pane put back into a tab that filled up meanwhile gets a tab of its own:
+    /// four is the most a tab holds, whichever way the fifth comes.
+    #[gpui::test]
+    fn a_pane_put_back_never_makes_a_fifth(cx: &mut gpui::TestAppContext) {
+        let _warp = crate::warp::WARP_SERIAL
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let (ws, cx) = window_of_tabs(1, cx);
+        cx.update(|w, cx| {
+            ws.update(cx, |ws, cx| {
+                let grow = |ws: &mut Workspace, w: &mut Window, cx: &mut Context<Workspace>| {
+                    let cat = session::PaneRestore {
+                        program: Some((
+                            "/bin/sh".into(),
+                            vec!["-c".into(), "exec /bin/cat".into()],
+                        )),
+                        ..Default::default()
+                    };
+                    let new = ws.make_pane_in_mode(cat, w, cx);
+                    let mut leaves = vec![];
+                    ws.tabs[0].root.leaves(&mut leaves);
+                    let id = leaves[0].entity_id();
+                    ws.tabs[0].root.split_leaf(
+                        &|p| p.entity_id() == id,
+                        SplitDir::Row,
+                        new.clone(),
+                    );
+                    new.entity_id()
+                };
+                let gone = grow(ws, w, cx);
+                ws.close_pane(gone, w, cx);
+                while ws.tab_pane_count(0) < MAX_PANES {
+                    grow(ws, w, cx);
+                }
+                assert!(ws.reopen_newest(w, cx));
+                let counts: Vec<_> = (0..ws.tabs.len()).map(|i| ws.tab_pane_count(i)).collect();
+                assert_eq!(counts.iter().max(), Some(&MAX_PANES), "{counts:?}");
+                assert_eq!(counts.iter().sum::<usize>(), MAX_PANES + 1, "{counts:?}");
+
+                // One that went to a window of its own is not waiting here too,
+                // whether it was one of four or all there was of its tab.
+                for panes in [MAX_PANES, 1] {
+                    let tab = counts.iter().position(|&n| n == panes).unwrap();
+                    let mut leaves = vec![];
+                    ws.tabs[tab].root.leaves(&mut leaves);
+                    let popped = leaves[0].entity_id();
+                    ws.close_pane(popped, w, cx);
+                    assert_eq!(ws.trash.live_len(Instant::now()), 1);
+                    ws.end_popped_out(popped, cx);
+                    assert_eq!(ws.trash.live_len(Instant::now()), 0);
+                }
+            })
         });
     }
 
@@ -52687,6 +52947,53 @@ mod tests {
         }
     }
 
+    /// A press on Yes that lands as the rows change is nobody's answer: what is
+    /// under the pointer was another agent's a moment ago. Pressed again once
+    /// the row has stood still, it counts.
+    #[gpui::test]
+    fn a_yes_on_a_row_that_just_moved_answers_nobody(cx: &mut gpui::TestAppContext) {
+        let _warp = crate::warp::WARP_SERIAL
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let (ws, cx) = window_of_tabs(3, cx);
+        let settle = |cx: &mut gpui::VisualTestContext| {
+            for _ in 0..2 {
+                cx.update(|w, _| w.refresh());
+                cx.run_until_parked();
+            }
+        };
+        cx.simulate_resize(size(px(1600.), px(900.)));
+        let panes = ws.read_with(cx, |ws, _| ws.every_view());
+        for pane in &panes[1..] {
+            pane.update(cx, |v, _| v.access_ask = Some(idle_ask()));
+        }
+        cx.update(|_, cx| ws.update(cx, |ws, cx| ws.rail_toggle(cx)));
+        settle(cx);
+        let still = |cx: &mut gpui::VisualTestContext| {
+            ws.update(cx, |ws, _| {
+                ws.rail_moved
+                    .set(Instant::now().checked_sub(Duration::from_secs(1)))
+            })
+        };
+        still(cx);
+        let asks = |cx: &mut gpui::VisualTestContext| {
+            [1, 2].map(|i| panes[i].read_with(cx, |v, _| v.access_ask.is_some()))
+        };
+        let press_yes_of = |cx: &mut gpui::VisualTestContext, i: usize| {
+            let key = panes[i].entity_id().as_u64();
+            let name: &'static str = format!("rail-answer-{key}-true").leak();
+            let at = cx.debug_bounds(name).expect("its Yes is drawn").center();
+            cx.simulate_click(at, gpui::Modifiers::none());
+        };
+        panes[1].update(cx, |v, _| v.access_ask = None);
+        settle(cx);
+        press_yes_of(cx, 2);
+        assert_eq!(asks(cx), [false, true], "the row had only just moved");
+        still(cx);
+        press_yes_of(cx, 2);
+        assert_eq!(asks(cx), [false, false], "it stood still, and counts");
+    }
+
     /// Three agents ask; the person is on the second when the first withdraws.
     /// `y` is about the ask the cursor was on, wherever that row is now, and an
     /// ask that slid under the cursor by itself is not answered by a press
@@ -53970,6 +54277,42 @@ mod tests {
             eb.apply("a", &mods(false, false), Some("a"), 18);
         }
         assert_eq!(eb.chars.len(), 18);
+    }
+
+    /// The clipboard's keys in a one-line box: a paste is one line and no longer
+    /// than the box allows, a copy and a cut take what is selected, and neither
+    /// touches the clipboard when nothing is.
+    #[gpui::test]
+    fn a_one_line_box_pastes_copies_and_cuts(cx: &mut gpui::TestAppContext) {
+        let key = |spec: &str| gpui::Keystroke::parse(spec).unwrap();
+        let clip = |cx: &gpui::App| cx.read_from_clipboard().and_then(|c| c.text());
+        cx.update(|cx| {
+            cx.write_to_clipboard(gpui::ClipboardItem::new_string("one\ntwo\n".into()));
+            for chord in ["ctrl-v", "ctrl-shift-v", "shift-insert"] {
+                let mut eb = EditBuffer::at_end("a ");
+                eb.key(&key(chord), 80, cx);
+                assert_eq!(eb.text(), "a one two", "{chord}");
+                assert_eq!(eb.room(80), 71);
+            }
+            let mut eb = EditBuffer::at_end("abc");
+            eb.key(&key("ctrl-c"), 80, cx);
+            eb.key(&key("ctrl-x"), 80, cx);
+            assert_eq!(
+                (eb.text().as_str(), clip(cx).as_deref()),
+                ("abc", Some("one\ntwo\n"))
+            );
+            eb.key(&key("ctrl-a"), 80, cx);
+            assert_eq!(eb.room(80), 80, "what is selected makes way");
+            eb.key(&key("ctrl-c"), 80, cx);
+            assert_eq!(
+                (eb.text().as_str(), clip(cx).as_deref()),
+                ("abc", Some("abc"))
+            );
+            eb.key(&key("ctrl-x"), 80, cx);
+            assert_eq!(eb.text(), "");
+            eb.key(&key("ctrl-v"), 2, cx);
+            assert_eq!(eb.text(), "ab", "no longer than the box");
+        });
     }
 
     #[test]
@@ -56690,6 +57033,44 @@ node = "Leaf"
         );
     }
 
+    /// A session saved by a newer build opens with its tabs. The one value
+    /// this build has no word for is all that is left out.
+    #[test]
+    fn a_session_from_a_newer_build_keeps_its_tabs() {
+        let text = r##"active = 1
+scale = 1.0
+
+[[projects]]
+id = 1
+name = "one"
+color = "#ffffff"
+level = "Later"
+
+[[tabs]]
+name = "first"
+project = 1
+
+[tabs.node.Leaf]
+cwd = "/tmp"
+
+[[tabs]]
+name = "second"
+
+[tabs.node.Leaf]
+cwd = "/usr"
+"##;
+        assert!(toml::from_str::<StateFile>(text).is_err(), "the premise");
+        let (state, left_out) = read_state(text).expect("the rest is readable");
+        assert_eq!(left_out, 1);
+        assert_eq!((state.tabs.len(), state.active), (2, 1));
+        assert_eq!(state.projects[0].name.as_deref(), Some("one"));
+        assert!(state.projects[0].level.is_none());
+        // Nothing to leave out, and nothing that can be.
+        assert_eq!(read_state("active = 0\ntabs = []\n").unwrap().1, 0);
+        assert!(read_state("not valid [ toml").is_none());
+        assert!(read_state("active = 0").is_none(), "a session has tabs");
+    }
+
     /// The point of the whole change: no close path may end a shell itself.
     ///
     /// `hangup` is the one place a terminal dies, and it belongs to `end_held`,
@@ -57114,9 +57495,9 @@ fn window_title(scratch: bool, key: &str) -> String {
 /// and agent session. It is launched with TD_SCRATCH=1 so it boots as a scratch
 /// window (never contends for a workspace's session lock); the seed env tells it
 /// what to reopen.
-fn spawn_seeded_window(rt: &session::PaneRuntime) {
+fn spawn_seeded_window(rt: &session::PaneRuntime) -> bool {
     let Ok(exe) = std::env::current_exe() else {
-        return;
+        return false;
     };
     let mut cmd = std::process::Command::new(exe);
     cmd.env("TD_SCRATCH", "1");
@@ -57134,7 +57515,7 @@ fn spawn_seeded_window(rt: &session::PaneRuntime) {
             Ok(())
         });
     }
-    let _ = session::spawn_and_reap(&mut cmd);
+    session::spawn_and_reap(&mut cmd).is_ok()
 }
 
 /// `terminal-delight probe <pid>` — the td-send forensics verb (see main()).

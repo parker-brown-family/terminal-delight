@@ -1815,11 +1815,7 @@ pub fn outside_notes<'a>(bytes: &'a [u8], regions: &Regions) -> impl Iterator<It
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Backups {
     pub dir: std::path::PathBuf,
-    pub keep: usize,
 }
-
-/// The last eight copies of a brief as it was before each save.
-pub const KEEP_BACKUPS: usize = 8;
 
 /// `$XDG_STATE_HOME/terminal-delight/brief-backups/<hash of the path>/`,
 /// the state directory resolved as the surface feed resolves it: the
@@ -1842,7 +1838,6 @@ pub fn backups_for(path: &std::path::Path) -> Backups {
         dir: base
             .join("terminal-delight/brief-backups")
             .join(format!("{h:016x}")),
-        keep: KEEP_BACKUPS,
     }
 }
 
@@ -2015,8 +2010,12 @@ pub fn commit_with(
     })
 }
 
-/// Keep a copy of the bytes as they were, newest last by name, and only the
-/// last [`Backups::keep`] of them. The folder also names the brief it holds.
+/// Keep a copy of the bytes as they were, newest last by name. The folder also
+/// names the brief it holds.
+///
+/// Every copy is kept, for good: together they are the record of how a person
+/// and their agents worked a page out, which is read long after anyone would
+/// want one back. Nothing here or elsewhere deletes one (#1674).
 fn back_up(
     path: &std::path::Path,
     bytes: &[u8],
@@ -2037,7 +2036,7 @@ fn back_up(
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default();
     // Named `<ms>-<n>-<name>`, padded, and always after the newest already
-    // there: the ring's order is its names' order, whatever the clock does
+    // there: their order is their names' order, whatever the clock does
     // and however many saves land in one millisecond.
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -2065,16 +2064,6 @@ fn back_up(
         .open(&file)?;
     f.write_all(bytes)?;
     f.sync_all()?;
-    let mut kept: Vec<std::path::PathBuf> = std::fs::read_dir(&backups.dir)?
-        .flatten()
-        .map(|e| e.path())
-        .filter(|p| p.file_name().is_some_and(|n| n != "brief"))
-        .collect();
-    kept.sort();
-    let extra = kept.len().saturating_sub(backups.keep.max(1));
-    for old in &kept[..extra] {
-        let _ = std::fs::remove_file(old);
-    }
     Ok(file)
 }
 
@@ -3438,7 +3427,6 @@ mod tests {
         let inode = std::fs::metadata(&path).unwrap().ino();
         let backups = Backups {
             dir: dir.0.join("state/brief-backups/x"),
-            keep: KEEP_BACKUPS,
         };
         let w = commit(&path, &bytes, &plan, &backups).unwrap();
         assert_eq!(std::fs::read(&path).unwrap(), plan.out);
@@ -3477,17 +3465,16 @@ mod tests {
     }
 
     #[test]
-    fn a_backup_ring_keeps_the_last_eight() {
+    fn every_copy_of_a_brief_is_kept() {
         let dir = Dir::new("ring");
         let (path, _, _) = staged(&dir.0);
         let backups = Backups {
             dir: dir.0.join("ring"),
-            keep: KEEP_BACKUPS,
         };
         for i in 0..11u8 {
             back_up(&path, &[b'0' + i], &backups).unwrap();
         }
-        let mut kept: Vec<Vec<u8>> = std::fs::read_dir(&backups.dir)
+        let kept: Vec<Vec<u8>> = std::fs::read_dir(&backups.dir)
             .unwrap()
             .flatten()
             .filter(|e| e.file_name() != "brief")
@@ -3495,9 +3482,8 @@ mod tests {
             .collect::<std::collections::BTreeMap<_, _>>()
             .into_values()
             .collect();
-        assert_eq!(kept.len(), 8);
-        assert_eq!(kept.remove(0), b"3", "the three oldest went");
-        assert_eq!(kept.pop().unwrap(), b":", "the newest stayed");
+        let all: Vec<Vec<u8>> = (0..11u8).map(|i| vec![b'0' + i]).collect();
+        assert_eq!(kept, all, "the first to the last, in the order made");
         let b = backups_for(Path::new("/home/p/r/a.html"));
         assert!(b
             .dir
@@ -3512,7 +3498,6 @@ mod tests {
         let (path, bytes, plan) = staged(&dir.0);
         let backups = Backups {
             dir: dir.0.join("ring"),
-            keep: KEEP_BACKUPS,
         };
         // Between the read and the save.
         std::fs::write(&path, b"an agent rewrote it").unwrap();
@@ -3548,7 +3533,6 @@ mod tests {
         std::os::unix::fs::symlink(&path, &link).unwrap();
         let backups = Backups {
             dir: dir.0.join("ring"),
-            keep: KEEP_BACKUPS,
         };
         assert_eq!(
             commit(&link, &bytes, &plan, &backups),

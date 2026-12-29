@@ -213,6 +213,7 @@ fn mini_pane(
 /// The sample for one gauge group, `w` wide and `h` tall, drawn from the
 /// scope's resolved theme `th` (its colours as authored, its grade on it).
 pub(crate) fn gauge(th: &Theme, sk: &skin::Skin, which: Gauge, w: f32, h: f32) -> AnyElement {
+    let t = &crate::lang::current().strings().settings;
     let g = th.grade;
     let p = graded(th, &g);
     // The terminal's type in proportion to the picture: five lines fill a
@@ -273,9 +274,9 @@ pub(crate) fn gauge(th: &Theme, sk: &skin::Skin, which: Gauge, w: f32, h: f32) -
                 .border_color(th.text.alpha(0.22))
                 .bg(p.bg)
                 .overflow_hidden()
-                .child(row("terminal", g.text_size, 13., true))
-                .child(row("bench", g.bench_gauge(), 13., false))
-                .child(row("menu bar", g.scale, 11., false))
+                .child(row(t.pv_terminal, g.text_size, 13., true))
+                .child(row(t.pv_bench, g.bench_gauge(), 13., false))
+                .child(row(t.pv_menu_bar, g.scale, 11., false))
                 .into_any_element()
         }
         Gauge::Picture => frame
@@ -306,7 +307,7 @@ pub(crate) fn gauge(th: &Theme, sk: &skin::Skin, which: Gauge, w: f32, h: f32) -
                     0.
                 },
                 which == Gauge::Active,
-                Some("active"),
+                Some(t.pv_active),
                 sk,
                 move |c| lit(c, gain),
             );
@@ -325,7 +326,7 @@ pub(crate) fn gauge(th: &Theme, sk: &skin::Skin, which: Gauge, w: f32, h: f32) -
                     0.
                 },
                 which == Gauge::Inactive,
-                Some("inactive"),
+                Some(t.pv_inactive),
                 sk,
                 |c| c,
             );

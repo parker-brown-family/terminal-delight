@@ -87,8 +87,19 @@ impl FarSession {
     /// The key this window binds locally: its theme, its ctl socket and its
     /// shadow of the far layout are filed under it. Never a key a local host
     /// serves, because `far-` plus a machine is not a name a workspace gives.
+    ///
+    /// Two machines may not share one: `box a` and `box-a` read the same once
+    /// cleaned, and so do session `1-2` of `a` and session `2` of `a-1`. A pair
+    /// whose key does not say it back carries a mark of what it was.
     pub fn local_key(&self) -> String {
-        instance::sanitize_key(&format!("far-{}-{}", self.name, self.session))
+        let said = format!("far-{}-{}", self.name, self.session);
+        let key = instance::sanitize_key(&said);
+        if key == said && !self.session.contains('-') {
+            return key;
+        }
+        let mark = crate::askrecord::fingerprint(&format!("{}\n{}", self.name, self.session));
+        let short: String = key.chars().take(40).collect();
+        format!("{short}-{}", &mark[..8])
     }
 
     /// Where the forwarded socket lives here.

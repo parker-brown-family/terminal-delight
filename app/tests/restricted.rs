@@ -58,6 +58,21 @@ impl Fixture {
 }
 impl Drop for Fixture {
     fn drop(&mut self) {
+        // A test that failed halfway has not ended what it started. Everything
+        // it started names this folder, and nothing else on the machine does.
+        let ours = self.0.to_string_lossy().into_owned();
+        for entry in fs::read_dir("/proc").into_iter().flatten().flatten() {
+            let Ok(pid) = entry.file_name().to_string_lossy().parse::<i32>() else {
+                continue;
+            };
+            let line = fs::read(entry.path().join("cmdline")).unwrap_or_default();
+            let named = String::from_utf8_lossy(&line)
+                .split('\0')
+                .any(|arg| arg == ours || arg.starts_with(&format!("{ours}/")));
+            if named && pid != std::process::id() as i32 {
+                unsafe { libc::kill(pid, libc::SIGKILL) };
+            }
+        }
         let _ = fs::remove_dir_all(&self.0);
         let _ = fs::remove_dir_all(&self.1);
     }

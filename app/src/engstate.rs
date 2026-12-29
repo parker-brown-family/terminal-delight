@@ -381,18 +381,30 @@ pub(crate) fn run_bounded(
     limit: usize,
     err_limit: usize,
 ) -> Result<Ran, String> {
-    use std::os::unix::process::CommandExt;
     // Git's messages keep the words they always had.
-    let name = if program == "git" {
-        "Git".to_string()
-    } else {
-        program.to_string()
-    };
-    let started = Instant::now();
+    let name = if program == "git" { "Git" } else { program };
     let mut command = Command::new(program);
     command
         .args(args)
         .current_dir(dir)
+        .envs(env.iter().copied());
+    run_command(command, name, budget, limit, err_limit).map_err(|e| e.to_string())
+}
+
+/// [`run_bounded`] for a command already put together. `name` is what its
+/// errors call it. The error's kind says which: `NotFound` when there is no
+/// such program, `TimedOut` when it was ended at `budget`.
+pub(crate) fn run_command(
+    mut command: Command,
+    name: &str,
+    budget: Duration,
+    limit: usize,
+    err_limit: usize,
+) -> std::io::Result<Ran> {
+    use std::io::{Error, ErrorKind};
+    use std::os::unix::process::CommandExt;
+    let started = Instant::now();
+    command
         .process_group(0)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -401,24 +413,21 @@ pub(crate) fn run_bounded(
         } else {
             Stdio::null()
         });
-    for (k, v) in env {
-        command.env(k, v);
-    }
     let mut child = command
         .spawn()
-        .map_err(|e| format!("{name} could not start: {e}"))?;
+        .map_err(|e| Error::new(e.kind(), format!("{name} could not start: {e}")))?;
     let group = child.id() as i32;
     let pipe = child
         .stdout
         .take()
-        .ok_or_else(|| format!("{name} stdout unavailable"))?;
+        .ok_or_else(|| Error::other(format!("{name} stdout unavailable")))?;
     let errs = child.stderr.take();
     // A helper can detach from the process group while retaining stdout.
     // Nonblocking reads give the reader its own deadline even in that case.
     if !nonblocking(&pipe) || errs.as_ref().is_some_and(|e| !nonblocking(e)) {
         let _ = child.kill();
         let _ = child.wait();
-        return Err(format!("{name} stdout could not be bounded"));
+        return Err(Error::other(format!("{name} stdout could not be bounded")));
     }
     let (rx, reader) = drain(pipe, started, budget, limit, format!("{name} stdout"));
     let err_reader = errs.map(|e| drain(e, started, budget, err_limit, format!("{name} stderr")));
@@ -433,7 +442,7 @@ pub(crate) fn run_bounded(
             Ok(Some(status)) => break Some(status),
             Ok(None) if started.elapsed() < budget => {
                 std::thread::sleep(nap);
-                nap = (nap * 2).min(POLL_CEILING);
+                nap = (nap * 2).min(POLL_CEILING.max(budget / 2000));
             }
             _ => {
                 // The group belongs to this command; helpers retaining stdout
@@ -467,16 +476,22 @@ pub(crate) fn run_bounded(
             got.into_iter().take(err_limit).collect::<Vec<u8>>()
         })
         .unwrap_or_default();
-    let status = status.ok_or_else(|| format!("{name} scan deadline reached"))?;
+    let status = status
+        .ok_or_else(|| Error::new(ErrorKind::TimedOut, format!("{name} scan deadline reached")))?;
     let out = result
-        .map_err(|_| format!("{name} stdout deadline reached"))?
-        .map_err(|e| format!("{name} stdout failed: {e}"))?;
+        .map_err(|_| {
+            Error::new(
+                ErrorKind::TimedOut,
+                format!("{name} stdout deadline reached"),
+            )
+        })?
+        .map_err(|e| Error::new(e.kind(), format!("{name} stdout failed: {e}")))?;
     if out.len() > limit {
-        return Err(format!("{name} output limit reached"));
+        return Err(Error::other(format!("{name} output limit reached")));
     }
     let code = status
         .code()
-        .ok_or_else(|| format!("{name} was interrupted"))?;
+        .ok_or_else(|| Error::other(format!("{name} was interrupted")))?;
     Ok(Ran { code, out, err })
 }
 
@@ -521,7 +536,7 @@ where
                     out.extend_from_slice(&buffer[..keep]);
                 }
                 Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                    std::thread::sleep(Duration::from_millis(1))
+                    std::thread::sleep(Duration::from_millis(1).max(budget / 4000))
                 }
                 Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
                 Err(e) => break Err(e),
@@ -2273,6 +2288,26 @@ fn number(n: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A program that never ends is ended, with what it started, and what
+    /// stopped it can be told from a program that is not there.
+    #[test]
+    fn a_command_past_its_time_is_ended_and_says_so() {
+        let mut slow = Command::new("sh");
+        slow.args(["-c", "sleep 60 & wait"]);
+        let from = Instant::now();
+        let late = run_command(slow, "slow", Duration::from_millis(300), 100, 100);
+        assert_eq!(late.err().unwrap().kind(), std::io::ErrorKind::TimedOut);
+        assert!(from.elapsed() < Duration::from_secs(10));
+        let gone = run_command(
+            Command::new("/no/such/program"),
+            "it",
+            Duration::from_secs(5),
+            100,
+            0,
+        );
+        assert_eq!(gone.err().unwrap().kind(), std::io::ErrorKind::NotFound);
+    }
 
     fn w(tab: usize, label: &str, cwd: &Path) -> Writer {
         Writer {

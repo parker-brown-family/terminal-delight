@@ -411,6 +411,9 @@ mod tests {
     #[test]
     fn mutool_finds_a_picture_where_it_is_installed() {
         let Some(m) = mutool() else {
+            // CI installs it on Linux, so there its absence is a broken check.
+            let ci = cfg!(target_os = "linux") && std::env::var_os("CI").is_some();
+            assert!(!ci, "no mutool on PATH");
             eprintln!("no mutool on PATH; skipped");
             return;
         };

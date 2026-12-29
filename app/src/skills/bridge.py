@@ -157,19 +157,28 @@ def selected(config):
 
 def discover(root):
     root = Path(root).resolve()
-    found = []
+    found, broken = [], None
     for directory, dirs, files in os.walk(root, followlinks=False):
         relative = Path(directory).relative_to(root)
         dirs[:] = sorted(d for d in dirs if d not in (".git", "node_modules", "target", ".venv"))
         if len(relative.parts) >= 5:
             dirs[:] = []
         if "SKILL.md" in files:
-            found.append(manifest(directory))
+            try:
+                found.append(manifest(directory))
+            except (OSError, ValueError) as error:
+                # One skill that cannot be read is listed with its reason, and
+                # does not keep the others out.
+                broken = broken or error
+                found.append({"name": Path(directory).name, "description": str(error)[:400],
+                              "path": str(Path(directory).resolve()), "broken": True})
             dirs[:] = []
         if len(found) > 128:
             raise ValueError("select a smaller skill subfolder (at most 128 skills per import)")
     if not found:
         raise ValueError("no SKILL.md found in this folder")
+    if all([entry.pop("broken", False) for entry in found]):
+        raise broken
     return found
 
 
@@ -518,10 +527,30 @@ def wake_named_runs():
     return named
 
 
+def names_command(args, commands):
+    """Whether args run a subcommand. A word after the prompt is not one, and
+    neither is one inside it: `claude "fix the login" review` starts a session."""
+    value_may_follow = False
+    for arg in args:
+        if arg == "--":
+            return False
+        if arg.startswith("-"):
+            value_may_follow = "=" not in arg
+        elif arg in commands:
+            return True
+        elif value_may_follow:
+            value_may_follow = False
+        else:
+            return False
+    return False
+
+
 def prune_runs(runs):
-    keep = None
-    for index, path in enumerate(runs.iterdir()):
-        if index >= 256:
+    # Every run is looked at, so none is out of reach behind the others; one
+    # start clears 256 at most.
+    keep, cleared = None, 0
+    for path in runs.iterdir():
+        if cleared >= 256:
             break
         match = re.fullmatch(r"(\d+)-[A-Za-z0-9_]+", path.name)
         if match and start_tick(int(match[1])) is None:
@@ -529,6 +558,7 @@ def prune_runs(runs):
                 keep = wake_named_runs()
             if path.name not in keep:
                 clean_run(path)
+                cleared += 1
 
 
 def stage(entries, destination):
@@ -758,7 +788,7 @@ def run(provider, args):
         if provider == "codex":
             bypass += ("-p", "--profile")
         commands = {"exec", "e", "review", "mcp", "plugin", "plugins", "login", "logout", "auth", "install", "update", "app-server", "remote-control", "features", "doctor", "completion", "debug", "setup-token"}
-        if any(a.split("=", 1)[0] in bypass for a in args) or any(a in commands for a in args):
+        if any(a.split("=", 1)[0] in bypass for a in args) or names_command(args, commands):
             value["reason"] = "this agent invocation bypasses TD skill attachment"
             publish(value)
             os.execv(real, [real, *args])

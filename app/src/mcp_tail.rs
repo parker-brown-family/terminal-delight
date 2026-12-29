@@ -19,6 +19,9 @@ use std::path::PathBuf;
 /// be many MB, but the recent tool calls are always at the end.
 const TAIL_BYTES: u64 = 256 * 1024;
 
+/// How far back a read goes to find one whole line.
+const TAIL_MOST: u64 = 64 * TAIL_BYTES;
+
 // `transcript_for(mode, cwd, session, home)` used to live here — one pane in,
 // one transcript out. Deleted with the fallback it fronted: a pane's
 // conversation is not a fact about that pane alone, because two panes may not
@@ -50,25 +53,30 @@ pub fn read_tail_public(path: &Path) -> Option<String> {
 }
 
 /// Read only the final `TAIL_BYTES` of the file, dropping the leading partial
-/// line if we seeked into the middle of one.
+/// line if we seeked into the middle of one. When one line is longer than
+/// that (a picture an agent read, a large file it printed), nothing whole is
+/// left, so the read reaches further back, up to `TAIL_MOST`.
 fn read_tail(path: &Path) -> std::io::Result<String> {
     let mut f = std::fs::File::open(path)?;
     let len = f.metadata()?.len();
-    let (start, partial) = if len > TAIL_BYTES {
-        (len - TAIL_BYTES, true)
-    } else {
-        (0, false)
-    };
-    f.seek(SeekFrom::Start(start))?;
-    let mut buf = Vec::new();
-    f.read_to_end(&mut buf)?;
-    let mut s = String::from_utf8_lossy(&buf).into_owned();
-    if partial {
-        if let Some(nl) = s.find('\n') {
-            s.drain(0..=nl);
+    let mut want = TAIL_BYTES;
+    loop {
+        let start = len.saturating_sub(want);
+        f.seek(SeekFrom::Start(start))?;
+        let mut buf = Vec::new();
+        f.read_to_end(&mut buf)?;
+        if start == 0 {
+            return Ok(String::from_utf8_lossy(&buf).into_owned());
+        }
+        let whole = buf.iter().position(|&b| b == b'\n').map(|nl| nl + 1);
+        match whole {
+            Some(at) if at < buf.len() => {
+                return Ok(String::from_utf8_lossy(&buf[at..]).into_owned());
+            }
+            _ if want < TAIL_MOST => want *= 4,
+            _ => return Ok(String::new()),
         }
     }
-    Ok(s)
 }
 
 /// Parse one JSONL line into zero or more tool events. Handles both the Claude
@@ -201,6 +209,25 @@ fn clip(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// One picture an agent read is a line of several megabytes. The calls
+    /// before it are still the newest ones there are.
+    #[test]
+    fn a_last_line_longer_than_one_read_does_not_hide_the_calls_before_it() {
+        let dir = crate::testsync::Scratch::new("long-line");
+        let path = dir.join("t.jsonl");
+        let call = r#"{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Read","input":{}}]}}"#;
+        let long = "x".repeat(TAIL_BYTES as usize * 3);
+        for end in ["", "\n"] {
+            let body = format!("{call}\n{{\"type\":\"user\",\"data\":\"{long}\"}}{end}");
+            std::fs::write(&path, body).unwrap();
+            let names: Vec<_> = tail_tool_events(&path, 5)
+                .into_iter()
+                .map(|e| e.tool)
+                .collect();
+            assert_eq!(names, ["Read"], "ending {end:?}");
+        }
+    }
 
     fn write_tmp(name: &str, body: &str) -> PathBuf {
         let p = std::env::temp_dir().join(format!("td-tail-{}-{name}", std::process::id()));

@@ -3448,7 +3448,13 @@ fn on_the_bench_a_paste_and_a_cut_are_the_drafts_and_the_agent_hears_nothing(
         v.mode = super::PaneMode::Shell;
     });
     pane.redraw();
-    paste_each(&mut pane, &[("shift-insert", "pasted-behind")]);
+    paste_each(
+        &mut pane,
+        &[
+            ("shift-insert", "pasted-behind"),
+            ("ctrl-v", "pasted-behind"),
+        ],
+    );
     assert_eq!(draft(&mut pane), None);
 
     // Back on the terminal the same chord is the terminal's, and what it shows
@@ -3465,6 +3471,37 @@ fn on_the_bench_a_paste_and_a_cut_are_the_drafts_and_the_agent_hears_nothing(
             "{never} reached the program:\n{seen}"
         );
     }
+}
+
+/// Escape puts a draft away, and ctrl+z has it back: at once, and after
+/// something else was begun. A draft nobody put away is not brought back.
+#[gpui::test]
+fn a_draft_put_away_comes_back(cx: &mut TestAppContext) {
+    let mut pane = Pane::running(cx, "echo ready; exec cat");
+    pane.wait_for("ready");
+    pane.view.update(pane.cx, |v, cx| {
+        v.mode = super::PaneMode::Claude;
+        v.set_face(Face::Workbench, cx);
+    });
+    pane.redraw();
+    let draft =
+        |pane: &mut Pane| pane.read(|v| v.wb_compose.as_ref().map(|l| l.text().to_string()));
+    pane.keys("ctrl-z");
+    assert_eq!(draft(&mut pane), None, "nothing was put away");
+    pane.keys("o n e");
+    pane.keys("escape");
+    assert_eq!(draft(&mut pane), None);
+    pane.keys("ctrl-z");
+    assert_eq!(draft(&mut pane).as_deref(), Some("one"));
+    pane.keys("escape");
+    pane.keys("x");
+    assert_eq!(
+        draft(&mut pane).as_deref(),
+        Some("x"),
+        "a new one starts empty"
+    );
+    pane.keys("ctrl-z ctrl-z");
+    assert_eq!(draft(&mut pane).as_deref(), Some("one"));
 }
 
 /// The bench has one selection. Dragging over a card drops the draft's, and

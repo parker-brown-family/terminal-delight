@@ -6768,14 +6768,9 @@ impl Workspace {
         let target = self.leaf_by_shell_pid(req.target, cx);
         let from = caller.as_ref().and_then(|l| l.read(cx).seat);
         let to = target.as_ref().and_then(|l| l.read(cx).seat);
-        let line = from
-            .zip(to)
-            .and_then(|(f, t)| self.chart.line(f, t).cloned());
-        let via = match &line {
-            Some(l) if l.is_bypass() => "bypass",
-            Some(_) => "line",
-            None => "none",
-        };
+        let via = from.zip(to).map_or("none", |(f, t)| {
+            threshing_floor::ask_via(&self.chart, &self.floor_orgs, f, t)
+        });
         let mut entry = askrecord::Entry {
             id,
             at_ms: now_ms,

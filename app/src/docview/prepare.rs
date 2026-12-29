@@ -15,6 +15,8 @@ use gpui::{App, Global};
 
 const RECENT: usize = 9;
 const SETTLE: Duration = Duration::from_millis(400);
+/// How long before a page's file is looked at again.
+const LOOK: Duration = Duration::from_secs(2);
 
 #[derive(Clone, PartialEq)]
 struct Candidate {
@@ -51,6 +53,20 @@ impl Queue {
         });
         self.recent.truncate(RECENT);
         true
+    }
+
+    /// How long until the first of these pages is due a look.
+    fn until_due(&self) -> Duration {
+        self.recent
+            .iter()
+            .map(|p| {
+                let settled = SETTLE.saturating_sub(p.offered.elapsed());
+                let looked = p.checked.map(|at| LOOK.saturating_sub(at.elapsed()));
+                settled.max(looked.unwrap_or_default())
+            })
+            .min()
+            .unwrap_or(LOOK)
+            .max(Duration::from_millis(1))
     }
 }
 struct Shared {
@@ -160,9 +176,7 @@ fn run(shared: Arc<Shared>, engine: Arc<dyn PageEngine>) {
             q.recent
                 .iter_mut()
                 .find(|p| {
-                    p.offered.elapsed() >= SETTLE
-                        && p.checked
-                            .is_none_or(|at| at.elapsed() > Duration::from_secs(2))
+                    p.offered.elapsed() >= SETTLE && p.checked.is_none_or(|at| at.elapsed() >= LOOK)
                 })
                 .map(|p| {
                     p.checked = Some(Instant::now());
@@ -172,10 +186,13 @@ fn run(shared: Arc<Shared>, engine: Arc<dyn PageEngine>) {
             None
         };
         let Some((candidate, previous)) = next else {
+            // A page someone is opening ends with a wake, and so does an offer.
+            let busy = shared.foreground.load(Ordering::SeqCst) != 0;
+            let nap = if busy { LOOK } else { q.until_due() };
             drop(
                 shared
                     .wake
-                    .wait_timeout(q, SETTLE)
+                    .wait_timeout(q, nap)
                     .unwrap_or_else(|e| e.into_inner()),
             );
             continue;
@@ -316,6 +333,26 @@ mod tests {
                 scale: 1.6,
             },
         }
+    }
+
+    /// The worker sleeps until a page is due and not on a beat of its own.
+    #[test]
+    fn the_worker_sleeps_until_a_page_is_due() {
+        let mut q = Queue::default();
+        assert_eq!(q.until_due(), LOOK, "nothing to look at");
+        q.offer(candidate(1));
+        let nap = q.until_due();
+        assert!(
+            nap <= SETTLE && nap > SETTLE / 2,
+            "a new one settles: {nap:?}"
+        );
+        q.recent[0].offered = Instant::now() - SETTLE;
+        assert!(q.until_due() <= Duration::from_millis(1), "settled: now");
+        q.recent[0].checked = Some(Instant::now());
+        let nap = q.until_due();
+        assert!(nap > LOOK / 2 && nap <= LOOK, "looked at: {nap:?}");
+        q.offer(candidate(2));
+        assert!(q.until_due() <= SETTLE, "the first one due decides");
     }
 
     #[test]

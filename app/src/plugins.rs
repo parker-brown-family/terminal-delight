@@ -123,6 +123,25 @@ fn action_from_value(v: &Value) -> Option<PluginAction> {
     })
 }
 
+/// [`discover`] for a panel that is open, which draws many times a second: the
+/// folders are read again once a second at most, and at once when the language
+/// has changed, since the built-in entries are worded in it.
+pub fn discover_for_panel(home: &Path) -> Vec<PluginManifest> {
+    use std::time::{Duration, Instant};
+    type Seen = (Instant, crate::lang::Lang, PathBuf, Vec<PluginManifest>);
+    static SEEN: std::sync::Mutex<Option<Seen>> = std::sync::Mutex::new(None);
+    let lang = crate::lang::current();
+    let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((at, l, h, found)) = &*seen {
+        if at.elapsed() < Duration::from_secs(1) && *l == lang && h == home {
+            return found.clone();
+        }
+    }
+    let found = discover(home);
+    *seen = Some((Instant::now(), lang, home.to_path_buf(), found.clone()));
+    found
+}
+
 /// Discover installed plugins under `~/.config/terminal-delight/plugins/*/plugin.json`,
 /// then fold in the built-in context-delight default if a `cdx-mcp` binary is
 /// resolvable and the user hasn't already installed their own.

@@ -199,7 +199,7 @@ impl Workspace {
     /// Every window writes the same few files, so a page shows them as they are
     /// now. A press on the worktree rules or the launch defaults saves all of
     /// them, and would put back what another window has changed since.
-    fn settings_landed(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn settings_landed(&mut self, cx: &mut Context<Self>) {
         match self.settings.as_ref().map(|b| b.page) {
             Some(Page::Worktrees) => {
                 if self.wt_review.fixture.is_none() {

@@ -972,11 +972,15 @@ mod tests {
     /// themselves are certain, and only the silent ones fall back.
     #[test]
     fn a_ledger_entry_binds_a_pane_in_a_crowd() {
-        // This test's pane pid is the test process itself, and it depends on
-        // that process having no agent child — the sibling test below spawns
-        // one on purpose, and `agent_under` would then hand the ledger lookup
-        // that child's pid. Same lock, so the two can never overlap.
+        // The pane is a program of this test's own, which has no child. The test
+        // process has whatever any test running beside this one started, and an
+        // agent among them would be the pid the ledger is asked about.
         let _guard = crate::testsync::forks_and_locks();
+        let mut pane = std::process::Command::new("/bin/cat")
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
         let home = Home::new("ledger");
         let cwd = "/work/ledger";
         home.transcript(
@@ -991,7 +995,7 @@ mod tests {
             "2026-09-18T20:02:00.000Z",
             "2026-09-18T21:00:00.000Z",
         );
-        let me = std::process::id();
+        let me = pane.id();
         // The ledger is keyed by the AGENT pid; with no `claude` child under
         // this test process the resolver falls back to the pane pid itself,
         // which is the pid this entry is written for.
@@ -1008,6 +1012,8 @@ mod tests {
             .get(&(me + 1))
             .is_none_or(|b| b.path.ends_with("bbbb.jsonl")));
         assert!(certain(&panes, &home.0).contains_key(&me));
+        drop(pane.stdin.take());
+        pane.wait().unwrap();
     }
 
     /// The pane's own resume line may not bind a LIVE process. It is

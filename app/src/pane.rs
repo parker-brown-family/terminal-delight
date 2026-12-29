@@ -3605,6 +3605,8 @@ pub struct TerminalView {
     /// same as empty: a composer that is open and holding nothing is a person
     /// who has started answering, and closing it under them loses that.
     wb_compose: Option<crate::workbench::Line>,
+    /// The draft Escape closed, emptied, with its words in its undo.
+    wb_put_away: Option<crate::workbench::Line>,
     /// A NOTE being typed for the comments board.
     ///
     /// Deliberately a second field rather than a mode on `wb_compose`, because
@@ -6252,6 +6254,7 @@ impl TerminalView {
             tok_was_working: false,
             bench: crate::workbench::Bench::new(),
             wb_compose: None,
+            wb_put_away: None,
             wb_note: None,
             wb_slots: crate::benchdraw::Slots::default(),
             wb_quiet: 0,

@@ -583,7 +583,30 @@ impl Chart {
         for l in org_lines {
             chart.put_org(l);
         }
+        chart.settle_doubles();
         chart
+    }
+
+    /// One line between two seats, where an older build saved two: one drawn on
+    /// each map. Both counted, so the stronger won over whichever was drawn
+    /// last. Which that was is not written down, so the weaker stays: a person
+    /// who misses a grant sees it at once, and one who holds too much does not.
+    fn settle_doubles(&mut self) {
+        let rank = |r: &RungWord| r.known();
+        let mut weaker = Vec::new();
+        self.lines.retain(|l| {
+            let twin = self
+                .org_lines
+                .iter()
+                .find(|o| o.from == End::Seat(l.from) && o.to == End::Seat(l.to));
+            let Some(o) = twin else { return true };
+            let stays = rank(&l.rung) <= rank(&o.rung);
+            if stays {
+                weaker.push((o.from, o.to));
+            }
+            stays
+        });
+        self.org_lines.retain(|o| !weaker.contains(&(o.from, o.to)));
     }
 
     pub fn saved(&self) -> &[Line] {
@@ -1219,18 +1242,31 @@ pub fn decide_ask(
     if reach(cfg, chart, orgs, Some(caller), target, false) < Reach::Ask {
         return Err(Refusal::NoLine);
     }
-    // A direct seat-to-seat bypass spends its prompts; an ask that is permitted
-    // only through a whole-org line is a drawn, unlimited relationship, so it
-    // reads as a line — there is no per-pane bypass count to spend.
-    let line = caller
-        .seat
-        .zip(target.seat)
-        .and_then(|(f, t)| chart.line(f, t));
-    Ok(if line.is_some_and(Line::is_bypass) {
-        "bypass"
-    } else {
-        "line"
+    Ok(match caller.seat.zip(target.seat) {
+        Some((from, to)) if ask_via(chart, orgs, from, to) == "bypass" => "bypass",
+        _ => "line",
     })
+}
+
+/// What an ask between two seats goes along: `"line"`, `"bypass"`, or `"none"`
+/// when neither a line of their own nor an org's reaches.
+///
+/// A bypass has a count, and an ask spends one of it only when nothing without
+/// a count allows the ask: not the line the bypass was granted over, and not
+/// an org's line.
+pub fn ask_via(chart: &Chart, orgs: &Orgs, from: SeatId, to: SeatId) -> &'static str {
+    let line = chart.line(from, to);
+    let standing = line.and_then(Line::standing).and_then(RungWord::known);
+    let org = chart.org_rung(from, to, orgs);
+    if standing.max(org) >= Some(Rung::Ask) {
+        "line"
+    } else if line.is_some_and(Line::is_bypass) {
+        "bypass"
+    } else if line.is_some() || org.is_some() {
+        "line"
+    } else {
+        "none"
+    }
 }
 
 /// The longest question an ask carries.
@@ -1984,6 +2020,46 @@ mod tests {
         );
     }
 
+    /// An older build could save two lines between one pair, one from each map,
+    /// and the stronger counted. The weaker is the one that stays, whichever map
+    /// it was on; a word this build does not know grants nothing, so it is weaker
+    /// than any.
+    #[test]
+    fn two_saved_lines_between_one_pair_become_the_weaker_one() {
+        let seat = |n| End::Seat(SeatId(n));
+        let load = |direct: RungWord, org: RungWord| {
+            let mut one = Chart::default();
+            one.draw(SeatId(1), SeatId(2), Rung::See);
+            one.draw(SeatId(2), SeatId(1), Rung::Ask);
+            let mut lines = one.saved().to_vec();
+            lines[0].rung = direct;
+            let org = OrgLine {
+                from: seat(1),
+                to: seat(2),
+                rung: org,
+            };
+            let c = Chart::from_saved(lines, vec![org]);
+            assert!(
+                c.line(SeatId(2), SeatId(1)).is_some(),
+                "the other way stays"
+            );
+            let left = c.line(SeatId(1), SeatId(2)).map(|l| l.rung.clone());
+            let org_left = c.org_lines().first().map(|l| l.rung.clone());
+            (left, org_left)
+        };
+        let known = RungWord::Known;
+        assert_eq!(
+            load(known(Rung::Prompt), known(Rung::See)),
+            (None, Some(known(Rung::See)))
+        );
+        assert_eq!(
+            load(known(Rung::See), known(Rung::Prompt)),
+            (Some(known(Rung::See)), None)
+        );
+        let odd = RungWord::Unknown("command".into());
+        assert_eq!(load(known(Rung::See), odd.clone()), (None, Some(odd)));
+    }
+
     #[test]
     fn a_whole_org_ask_reaches_a_read_only_member_but_cannot_write_it() {
         // Read-only caps WRITES, not asks: ceiling(ReadOnly) is Ask, so a
@@ -2726,6 +2802,24 @@ mod tests {
             "a drawn line spends nothing"
         );
         assert!(chart.line(SeatId(1), SeatId(3)).is_some());
+    }
+
+    /// An org's line has no count. An agent whose org may already ask keeps
+    /// the asks a person granted it for when that line is gone.
+    #[test]
+    fn a_bypass_is_not_spent_where_an_org_line_already_reaches() {
+        let (a, b) = (SeatId(1), SeatId(2));
+        let mut orgs = Orgs::default();
+        let org = orgs.create("Red").unwrap();
+        assert!(orgs.assign(b, org));
+        let mut chart = Chart::default();
+        assert_eq!(ask_via(&chart, &orgs, a, b), "none");
+        chart.grant_bypass(a, b, 3);
+        assert_eq!(ask_via(&chart, &orgs, a, b), "bypass");
+        chart.draw_org(End::Seat(a), End::Org { org }, Rung::Read);
+        assert_eq!(ask_via(&chart, &orgs, a, b), "bypass", "read is not ask");
+        chart.draw_org(End::Seat(a), End::Org { org }, Rung::Ask);
+        assert_eq!(ask_via(&chart, &orgs, a, b), "line");
     }
 
     #[test]

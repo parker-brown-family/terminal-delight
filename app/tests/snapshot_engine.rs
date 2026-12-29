@@ -1298,7 +1298,6 @@ fn a_saved_note_is_read_back_as_written_and_moves_no_anchor() {
         notes::verify(&bytes, &plan).unwrap();
         let backups = notes::Backups {
             dir: dir.join("state/brief-backups/x"),
-            keep: notes::KEEP_BACKUPS,
         };
         let written = notes::commit(&brief, &bytes, &plan, &backups).unwrap();
         assert_eq!(std::fs::read(&written.backup).unwrap(), bytes);
@@ -1420,7 +1419,6 @@ fn a_saved_note_moves_no_anchor_across_the_report_archive() {
         };
         let backups = notes::Backups {
             dir: dir.join("backups"),
-            keep: notes::KEEP_BACKUPS,
         };
         notes::commit(&copy, &before_bytes, &plan, &backups).unwrap();
         let back = rig.engine.read_back(&copy, wide).unwrap();

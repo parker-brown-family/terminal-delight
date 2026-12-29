@@ -300,9 +300,18 @@ fn read(path: &Path) -> Option<Vec<Fav>> {
     )
 }
 
+/// A line this build has no word for stays: a newer one wrote it, or a person
+/// did with a slip in it.
 fn write(path: &Path, items: &[Fav]) {
+    let unknown = std::fs::read_to_string(path)
+        .ok()
+        .and_then(|body| toml::from_str::<File>(&body).ok())
+        .map(|file| file.favourites)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|s| Fav::parse(s).is_none());
     let file = File {
-        favourites: items.iter().map(|f| f.wire()).collect(),
+        favourites: items.iter().map(|f| f.wire()).chain(unknown).collect(),
     };
     if let Ok(body) = toml::to_string(&file) {
         let _ = crate::session::write_settings::<File>(path, &body);
@@ -333,6 +342,34 @@ pub fn init(cx: &mut App) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A star from a newer build, or a line with a slip in it, is not this
+    /// build's to throw away when the next star is pressed.
+    #[test]
+    fn a_line_this_build_cannot_read_stays_in_the_file() {
+        let dir = crate::testsync::Scratch::new("fav-unknown");
+        let path = dir.join("favourites.toml");
+        std::fs::write(
+            &path,
+            "favourites = [\"palette:nord\", \"skin:later\", \"palete:slip\"]\n",
+        )
+        .unwrap();
+        for _ in 0..2 {
+            let mut items = read(&path).unwrap();
+            items.push(Fav::Palette("kanagawa".into()));
+            items.dedup();
+            write(&path, &items);
+        }
+        let body = std::fs::read_to_string(&path).unwrap();
+        for line in [
+            "palette:nord",
+            "palette:kanagawa",
+            "skin:later",
+            "palete:slip",
+        ] {
+            assert_eq!(body.matches(line).count(), 1, "{line} in {body}");
+        }
+    }
 
     #[test]
     fn a_star_keeps_a_shelf_with_a_slip_in_it() {

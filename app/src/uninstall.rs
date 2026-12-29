@@ -395,6 +395,9 @@ pub(crate) fn spawn_worker(
     cmd.spawn().map(|_| ()).map_err(|e| e.to_string())
 }
 
+/// How long one of the clients' own programs may take over one step.
+const STEP_BUDGET: Duration = Duration::from_secs(60);
+
 /// The real effects: this machine's processes, its session hosts, the
 /// clients' own CLIs, and TD's existing undo for the default terminal.
 pub(crate) struct RealEffects<'a> {
@@ -477,19 +480,19 @@ impl Effects for RealEffects<'_> {
             return Err("nothing to run".into());
         };
         let mut c = std::process::Command::new(prog);
-        c.args(rest).stdin(std::process::Stdio::null());
+        c.args(rest);
         if let Some(d) = cwd {
             c.current_dir(d);
         }
-        match c.output() {
+        // A client that asks a question or waits for a network that is not
+        // there must not leave an uninstall half done.
+        match crate::engstate::run_command(c, prog, STEP_BUDGET, 1 << 20, 64 << 10) {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                 Err(format!("not installed: {prog}"))
             }
             Err(e) => Err(e.to_string()),
-            Ok(o) if o.status.success() => {
-                Ok(String::from_utf8_lossy(&o.stdout).trim().to_string())
-            }
-            Ok(o) => Err(String::from_utf8_lossy(&o.stderr).trim().to_string()),
+            Ok(o) if o.code == 0 => Ok(String::from_utf8_lossy(&o.out).trim().to_string()),
+            Ok(o) => Err(String::from_utf8_lossy(&o.err).trim().to_string()),
         }
     }
     fn default_terminal_off(&mut self, list: &Path, journal: &Path) -> Result<String, String> {

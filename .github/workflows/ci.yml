@@ -149,6 +149,7 @@ jobs:
             libxkbcommon-x11-dev \
             pkg-config \
             poppler-utils \
+            mupdf-tools \
             libcap-dev meson ninja-build jq
 
       - name: Uninstall integration fixtures (no live desktop)
@@ -237,6 +238,7 @@ jobs:
             libxkbcommon-x11-dev \
             pkg-config \
             poppler-utils \
+            mupdf-tools \
             libcap-dev meson ninja-build jq
 
       # The distro helper lacks descriptor mounts. Use a fixed upstream release

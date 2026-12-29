@@ -110,6 +110,13 @@ impl TextEdit {
         self.changed = false;
     }
 
+    /// All of the text at once, as a change that can be taken back.
+    pub fn rewrite(&mut self, text: &str) {
+        self.remember(false);
+        self.lines = Arc::new(text.split('\n').map(str::to_string).collect());
+        self.place(self.line, self.col);
+    }
+
     /// Put the caret at a place, clamped to the text.
     pub fn place(&mut self, line: usize, col: usize) {
         self.line = line.min(self.lines.len().saturating_sub(1));
@@ -326,27 +333,35 @@ impl TextEdit {
     }
 }
 
-/// How many columns the first `col` characters of `line` take when a tab is
-/// drawn as four, as the side panel draws it.
-pub fn shown_col(line: &str, col: usize) -> usize {
-    line.chars()
+/// A line as the side panel draws it: a tab as four spaces, and no CR.
+pub fn shown(line: &str) -> String {
+    drawn(line).replace('\t', "    ")
+}
+
+/// Where column `col` of `line` begins in [`shown`], in bytes.
+pub fn shown_byte(line: &str, col: usize) -> usize {
+    drawn(line)
+        .chars()
         .take(col)
-        .map(|c| if c == '\t' { 4 } else { 1 })
+        .map(|c| if c == '\t' { 4 } else { c.len_utf8() })
         .sum()
 }
 
-/// The caret column for a click `shown` columns into `line`: the nearest
-/// gap between characters, a tab counting four.
-pub fn col_at_shown(line: &str, shown: f32) -> usize {
-    let mut x = 0.0;
-    for (i, c) in line.chars().enumerate() {
-        let w = if c == '\t' { 4.0 } else { 1.0 };
-        if shown < x + w / 2.0 {
+/// The caret column for a click `at` from where `line` starts: the nearest gap
+/// between characters. `x_of` says where a byte of [`shown`] is drawn, which
+/// only the font knows: a letter it has no cell for is wider than one.
+pub fn col_near(line: &str, at: f32, x_of: impl Fn(usize) -> f32) -> usize {
+    let mut byte = 0;
+    let mut left = 0.0;
+    for (i, c) in drawn(line).chars().enumerate() {
+        byte += if c == '\t' { 4 } else { c.len_utf8() };
+        let right = x_of(byte);
+        if at < (left + right) / 2.0 {
             return i;
         }
-        x += w;
+        left = right;
     }
-    line.chars().count()
+    chars(line)
 }
 
 #[cfg(test)]
@@ -512,18 +527,31 @@ mod tests {
         assert_eq!(e.text(), "hello ");
     }
 
-    /// A click lands in the nearer gap, and a tab is four columns wide, as
-    /// drawn. Mutation-tested: counting a tab as one puts the caret a
-    /// character late after a tab.
+    /// A click lands in the nearer gap, where the font drew it. Here a letter
+    /// is one wide, `日` and `本` two, and a tab the four spaces it is drawn as.
     #[test]
-    fn a_click_lands_in_the_nearer_gap_with_a_tab_four_wide() {
-        assert_eq!(col_at_shown("abc", 0.4), 0);
-        assert_eq!(col_at_shown("abc", 0.6), 1);
-        assert_eq!(col_at_shown("abc", 9.0), 3);
-        assert_eq!(col_at_shown("\tb", 3.0), 1);
-        assert_eq!(col_at_shown("\tb", 4.4), 1);
-        assert_eq!(col_at_shown("\tb", 4.6), 2);
-        assert_eq!(shown_col("\tb", 2), 5);
-        assert_eq!(shown_col("é\t", 1), 1);
+    fn a_click_lands_in_the_nearer_gap_as_drawn() {
+        let near = |line: &str, at: f32| {
+            let text = shown(line);
+            col_near(line, at, |b| {
+                text[..b]
+                    .chars()
+                    .map(|c| if c.is_ascii() { 1.0 } else { 2.0 })
+                    .sum()
+            })
+        };
+        assert_eq!(near("abc", 0.4), 0);
+        assert_eq!(near("abc", 0.6), 1);
+        assert_eq!(near("abc", 9.0), 3);
+        assert_eq!(near("abc\r", 9.0), 3, "never after the CR");
+        assert_eq!(near("\tb", 1.9), 0);
+        assert_eq!(near("\tb", 3.0), 1);
+        assert_eq!(near("\tb", 4.6), 2);
+        assert_eq!(near("日本x", 2.9), 1);
+        assert_eq!(near("日本x", 3.1), 2);
+        assert_eq!(near("日本x", 4.6), 3);
+        assert_eq!(shown_byte("\tb", 2), 5);
+        assert_eq!(shown_byte("日\tb", 2), 7);
+        assert_eq!(&shown("日\tb\r")[shown_byte("日\tb", 1)..], "    b");
     }
 }

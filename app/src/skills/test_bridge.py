@@ -17,6 +17,7 @@ import threading
 import time
 import termios
 import unittest
+from unittest import mock
 
 
 HERE = Path(__file__).resolve().parent
@@ -542,6 +543,44 @@ requires_openai_auth = false
         self.assertIn("td-extra", json.dumps(requests[-1]))
         self.assertIn("td-person", json.dumps(requests[-1]))
         self.assertEqual(self.receipt()["status"], "attached")
+
+    def test_one_unreadable_skill_does_not_keep_the_others_out(self):
+        for name, text in (("good", "---\nname: good\ndescription: Works\n---\n"), ("bad", "no frontmatter\n")):
+            (self.root / "repo" / name).mkdir(parents=True)
+            (self.root / "repo" / name / "SKILL.md").write_text(text)
+        found = {e["name"]: e for e in bridge.discover(self.root / "repo")}
+        self.assertEqual(set(found), {"good", "bad"})
+        self.assertIn("no frontmatter", found["bad"]["description"])
+        self.assertFalse(any("broken" in e for e in found.values()))
+        # Attaching says which one is missing, and why.
+        good, missing = bridge.selected({"briefing": False, "factory": False, "sources": list(found.values())})
+        self.assertEqual([e["name"] for e in good], ["good"])
+        self.assertIn("no frontmatter", missing[0]["reason"])
+        with self.assertRaisesRegex(ValueError, "no frontmatter"):
+            bridge.discover(self.root / "repo" / "bad")
+
+    def test_a_word_in_the_prompt_is_not_a_subcommand(self):
+        commands = {"exec", "review"}
+        for args in (["exec", "do it"], ["--full-auto", "exec"], ["-m", "opus", "review"], ["--model=x", "exec"]):
+            self.assertTrue(bridge.names_command(args, commands), args)
+        for args in ([], ["fix it", "review"], ["-m", "opus", "fix it", "review"], ["--", "review"], ["review the login"]):
+            self.assertFalse(bridge.names_command(args, commands), args)
+
+    def test_a_dead_run_is_cleared_wherever_it_lies(self):
+        # Never the person's own runs: the test clears what it finds.
+        patch = mock.patch.dict(os.environ, XDG_STATE_HOME=str(self.root / "state"))
+        patch.start()
+        self.addCleanup(patch.stop)
+        runs = bridge.state_root() / "runs"
+        self.assertTrue(runs.is_relative_to(self.root))
+        runs.mkdir(parents=True)
+        for n in range(300):
+            (runs / f"{os.getpid()}-live{n}").mkdir()
+        for n in range(3):
+            (runs / f"{2 ** 22 + 5 + n}-dead{n}").mkdir()
+        bridge.prune_runs(runs)
+        self.assertEqual([p.name for p in runs.iterdir() if "dead" in p.name], [])
+        self.assertEqual(len(list(runs.iterdir())), 300)
 
 
 class Frames(unittest.TestCase):

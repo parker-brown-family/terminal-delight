@@ -131,8 +131,8 @@ page is what is specific to TD.
   every zone with its flat rectangle and hit, plus the text runs that carry links;
   `bench click|hover X Y [alt|ctrl|ctrl-alt]` sends a real pointer event through the pane's own
   handlers, with X and Y flat as the probe prints them (the verb bends them through the tube).
-  `scripts/bench-doc-check.sh` runs the click, Alt-hover, Alt-click and Ctrl+Alt set on a hidden
-  window. Before saying a bench gesture works, run it live: unit tests and source scans had passed
+  `scripts/bench-doc-check.sh` runs the click, Alt-hover, Alt-click and Ctrl+Alt set in a window
+  on a private display. Before saying a bench gesture works, run it live: unit tests and source scans had passed
   for three changes Parker could not see. `bench hover … alt` is also how to hold Alt over a
   hidden window, which `send_key_state` cannot reach.
 

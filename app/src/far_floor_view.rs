@@ -64,6 +64,8 @@ pub(crate) struct FarFloor {
     /// The machines in `machines.toml`, as last read.
     pub(crate) machines: Vec<entry::Machine>,
     pub(super) clock_armed: bool,
+    /// The far prompts whose standing has been asked after and not answered.
+    pub(super) following: std::collections::HashSet<u64>,
     pub(crate) machines_trouble: Option<String>,
     pub(crate) census: std::collections::HashMap<String, MachineView>,
     /// Machines being asked right now, so one is never asked twice at once.
@@ -810,113 +812,124 @@ impl Workspace {
             }) else {
                 break;
             };
-            // Every machine is asked at once, and each answer is applied when
-            // it lands: an unreachable machine costs its own wait, never the
-            // others'. Prompt statuses start with the censuses rather than
-            // behind them. The pass still ends when the last one is in, so a
-            // machine is never asked twice at once.
-            let mut statuses_in = Vec::new();
-            for (id, dest, far_window, far_id) in statuses {
-                let line = farfloor::request(
-                    farfloor::M_STATUS,
-                    serde_json::json!({ "from": farfloor::machine_name(), "prompt_id": far_id }),
-                );
-                let work = cx.background_executor().spawn(async move {
-                    far::ask_with(
-                        &dest,
-                        &farfloor::rpc_script(),
-                        &[&far_window.to_string()],
-                        Some(line.as_bytes()),
-                        far::ASK_BUDGET,
-                    )
-                });
-                let this = this.clone();
-                statuses_in.push(cx.spawn(async move |cx| {
-                    let answer = work.await;
-                    let _ = this.update(cx, |ws: &mut Workspace, cx| {
-                        // The machine could not be reached at all: nothing is
-                        // known, so nothing changes, and the next pass asks again.
-                        let Ok(out) = answer else { return };
-                        let changed = match out.lines().find_map(farfloor::parse_reply_line) {
-                            Some((_, Ok(result))) => {
-                                let (_, stage) = farfloor::stage_of(&result);
-                                ws.far_floor.book.heard(id, stage)
-                            }
-                            // The machine answered and that window did not.
-                            Some((_, Err(why))) => ws.far_floor.book.window_missed(id, &why),
-                            None => ws.far_floor.book.window_missed(id, "no answer"),
-                        };
-                        if changed {
-                            cx.notify();
-                        }
-                    });
-                }));
-            }
-            let mut censuses = Vec::new();
-            for (name, dest) in asks {
-                let line = farfloor::request(
-                    farfloor::M_CENSUS,
-                    serde_json::json!({ "from": farfloor::machine_name() }),
-                );
-                let work = cx.background_executor().spawn({
-                    let dest = dest.clone();
-                    async move {
-                        far::ask_with(
-                            &dest,
-                            &farfloor::rpc_script(),
-                            &["all"],
-                            Some(line.as_bytes()),
-                            far::ASK_BUDGET,
-                        )
-                    }
-                });
-                let this = this.clone();
-                censuses.push(cx.spawn(async move |cx| {
-                    let answer = work.await;
-                    let _ = this.update(cx, |ws: &mut Workspace, cx| {
-                        ws.far_census_arrived(&name, &dest, answer);
-                        cx.notify();
-                    });
-                }));
-            }
-            // Which machines' Settings to probe is read from what the
-            // censuses said, so the probes wait for them, and only them.
-            for c in censuses {
-                c.await;
-            }
-            let Ok(probes) = this.update(cx, |ws: &mut Workspace, _| ws.far_probes_due()) else {
+            // Every machine is asked at once, and each answer is applied when it
+            // lands. The clock waits for none of them: a machine that takes its
+            // whole budget to answer holds up only its own next question, which
+            // is not asked while the last one is out.
+            let started = this.update(cx, |ws: &mut Workspace, cx| {
+                for (id, dest, far_window, far_id) in statuses {
+                    ws.far_ask_status(id, dest, far_window, far_id, cx);
+                }
+                for (name, dest) in asks {
+                    ws.far_ask_census(name, dest, cx);
+                }
+                ws.far_start_probes(cx);
+                // This machine's own sessions, kept fresh while the page shows them.
+                ws.local_look(cx);
+            });
+            if started.is_err() {
                 break;
-            };
-            let mut probed = Vec::new();
-            for machine in probes {
-                let asked = machine.clone();
-                let work = cx
-                    .background_executor()
-                    .spawn(async move { far::probe(&asked) });
-                let this = this.clone();
-                probed.push(cx.spawn(async move |cx| {
-                    let result = work.await;
-                    let _ = this.update(cx, |ws: &mut Workspace, cx| {
-                        ws.far_probe_arrived(&machine.name, result);
-                        cx.notify();
-                    });
-                }));
-            }
-            for p in probed {
-                p.await;
-            }
-            // This machine's own sessions, kept fresh while the page shows them.
-            if this
-                .update(cx, |ws: &mut Workspace, cx| ws.local_look(cx))
-                .is_err()
-            {
-                break;
-            }
-            for s in statuses_in {
-                s.await;
             }
         })
         .detach();
+    }
+
+    /// Ask after one far prompt, unless the last time is still unanswered.
+    fn far_ask_status(
+        &mut self,
+        id: u64,
+        dest: String,
+        far_window: u32,
+        far_id: u64,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.far_floor.following.insert(id) {
+            return;
+        }
+        let line = farfloor::request(
+            farfloor::M_STATUS,
+            serde_json::json!({ "from": farfloor::machine_name(), "prompt_id": far_id }),
+        );
+        let work = cx.background_executor().spawn(async move {
+            far::ask_with(
+                &dest,
+                &farfloor::rpc_script(),
+                &[&far_window.to_string()],
+                Some(line.as_bytes()),
+                far::ASK_BUDGET,
+            )
+        });
+        cx.spawn(async move |this, cx| {
+            let answer = work.await;
+            let _ = this.update(cx, |ws: &mut Workspace, cx| {
+                ws.far_floor.following.remove(&id);
+                // The machine could not be reached at all: nothing is known, so
+                // nothing changes, and the next pass asks again.
+                let Ok(out) = answer else { return };
+                let changed = match out.lines().find_map(farfloor::parse_reply_line) {
+                    Some((_, Ok(result))) => {
+                        let (_, stage) = farfloor::stage_of(&result);
+                        ws.far_floor.book.heard(id, stage)
+                    }
+                    // The machine answered and that window did not.
+                    Some((_, Err(why))) => ws.far_floor.book.window_missed(id, &why),
+                    None => ws.far_floor.book.window_missed(id, "no answer"),
+                };
+                if changed {
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Ask a machine who is there. [`Self::far_due`] names one only when its
+    /// last answer is in.
+    fn far_ask_census(&mut self, name: String, dest: String, cx: &mut Context<Self>) {
+        let line = farfloor::request(
+            farfloor::M_CENSUS,
+            serde_json::json!({ "from": farfloor::machine_name() }),
+        );
+        let work = cx.background_executor().spawn({
+            let dest = dest.clone();
+            async move {
+                far::ask_with(
+                    &dest,
+                    &farfloor::rpc_script(),
+                    &["all"],
+                    Some(line.as_bytes()),
+                    far::ASK_BUDGET,
+                )
+            }
+        });
+        cx.spawn(async move |this, cx| {
+            let answer = work.await;
+            let _ = this.update(cx, |ws: &mut Workspace, cx| {
+                ws.far_census_arrived(&name, &dest, answer);
+                ws.far_start_probes(cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Probe the machines the open page shows and whose last probe is old. One
+    /// still being asked who is there is left until it has said.
+    fn far_start_probes(&mut self, cx: &mut Context<Self>) {
+        for machine in self.far_probes_due() {
+            let asked = machine.clone();
+            let work = cx
+                .background_executor()
+                .spawn(async move { far::probe(&asked) });
+            cx.spawn(async move |this, cx| {
+                let result = work.await;
+                let _ = this.update(cx, |ws: &mut Workspace, cx| {
+                    ws.far_probe_arrived(&machine.name, result);
+                    cx.notify();
+                });
+            })
+            .detach();
+        }
     }
 
     /// Drop far lines whose seat nobody holds any more: not worn by a pane
@@ -1534,7 +1547,8 @@ impl Workspace {
                 Some(ProbeView::Asking) => false,
                 Some(ProbeView::Done { at, .. }) => at.elapsed().as_secs() >= PROBE_SECS,
             };
-            if stale && self.far_floor.probing.insert(m.name.clone()) {
+            let busy = self.far_floor.asking.contains(&m.name);
+            if stale && !busy && self.far_floor.probing.insert(m.name.clone()) {
                 self.far_floor
                     .probes
                     .entry(m.name.clone())
@@ -1593,7 +1607,7 @@ impl Workspace {
                 Ok(())
             });
         }
-        match cmd.spawn() {
+        match session::spawn_and_reap(&mut cmd) {
             Ok(_) => {
                 self.far_floor.opening = Some((name.to_uppercase(), Instant::now()));
             }
@@ -2138,6 +2152,32 @@ impl Workspace {
 mod tests {
     use super::*;
     use crate::threshing_floor::{AgentAccess, Reach, Rung};
+
+    /// A machine still being asked who is there is not probed as well, and one
+    /// that is slow does not keep the others from being probed.
+    #[gpui::test]
+    fn a_slow_machine_holds_up_only_itself(cx: &mut gpui::TestAppContext) {
+        let (ws, cx, _) = crate::threshing_floor_view::floor_test_fixture(cx);
+        cx.update(|_, cx| {
+            ws.update(cx, |ws, cx| {
+                ws.open_settings(Some(settings::Page::Environments), cx);
+                ws.far_floor.machines = ["slow", "quick"]
+                    .map(|n| entry::Machine {
+                        name: n.into(),
+                        ssh: Some(n.into()),
+                    })
+                    .to_vec();
+                ws.far_floor.asking.insert("slow".into());
+                let due = |ws: &mut Workspace| -> Vec<String> {
+                    ws.far_probes_due().into_iter().map(|m| m.name).collect()
+                };
+                assert_eq!(due(ws), ["quick"]);
+                assert!(due(ws).is_empty(), "never twice at once");
+                ws.far_floor.asking.clear();
+                assert_eq!(due(ws), ["slow"], "asked once it has answered");
+            })
+        });
+    }
 
     /// What this window tells another machine about its agents is cut to the
     /// ceiling a person here set for that machine, as `farfloor::FarAgent`

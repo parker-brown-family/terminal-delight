@@ -1,7 +1,8 @@
 # shellcheck shell=bash
 # A display nobody can see, for the scripts that open a real window and need
 # nothing from the compositor: workbench-smoke.sh, td-left-bar-usecases.sh,
-# td-survival-test.sh, shift-select-manual.sh and program-mouse-check.sh.
+# td-survival-test.sh, shift-select-manual.sh, program-mouse-check.sh and
+# bench-doc-check.sh.
 # Sourced, never run. A script that has to run under Hyprland itself uses
 # lib/hidden-window.sh instead.
 #

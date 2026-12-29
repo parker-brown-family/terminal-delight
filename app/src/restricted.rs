@@ -21,6 +21,8 @@ mod seccomp;
 mod work;
 const MAX_REQUEST: usize = 2048;
 const TIMEOUT: Duration = Duration::from_millis(250);
+/// How long a caller waits for the answer to one request.
+const ANSWER_WAIT: Duration = Duration::from_secs(3);
 const HELP: &str =
     "terminal-delight restricted run --workdir PATH [--read-only] [--td-note] -- PROGRAM ARGS...\n\
 terminal-delight restricted status RUN\n\
@@ -500,6 +502,19 @@ fn read_frame(stream: &mut UnixStream) -> io::Result<Vec<u8>> {
     }
 }
 
+/// The longest mark a request may carry in front of it.
+const TAG_MAX: usize = 48;
+
+/// A request over the gateway may begin with a mark of its own and a newline,
+/// and its answer begins with the same. The channel keeps an answer nobody
+/// waited for, and the mark is how the next caller knows it is not theirs.
+fn split_tag(bytes: &[u8]) -> (&[u8], &[u8]) {
+    match bytes.iter().take(TAG_MAX).position(|&b| b == b'\n') {
+        Some(at) => bytes.split_at(at + 1),
+        None => (&[], bytes),
+    }
+}
+
 pub(crate) type Note = Arc<dyn Fn(&str) -> Result<(), String> + Send + Sync>;
 struct Broker {
     gateway: UnixDatagram,
@@ -528,12 +543,13 @@ impl Broker {
         {
             let (grants, stop, note) = (grants.clone(), stop.clone(), note.clone());
             threads.push(thread::spawn(move || {
-                let mut bytes = [0; MAX_REQUEST + 1];
+                let mut bytes = [0; TAG_MAX + MAX_REQUEST + 1];
                 while !stop.load(Ordering::Acquire) {
                     match server.recv(&mut bytes) {
                         Ok(n) => {
-                            let result = dispatch(&bytes[..n], &grants, false, &note);
-                            let _ = server.send(result.to_string().as_bytes());
+                            let (tag, request) = split_tag(&bytes[..n]);
+                            let result = dispatch(request, &grants, false, &note).to_string();
+                            let _ = server.send(&[tag, result.as_bytes()].concat());
                         }
                         Err(e)
                             if matches!(
@@ -792,7 +808,7 @@ fn exchange(path: &Path, frame: &str) -> Result<Value, String> {
     writeln!(stream, "{frame}").map_err(|e| e.to_string())?;
     // Status can include one bounded reason plus paths; cap the response too.
     stream
-        .set_read_timeout(Some(Duration::from_secs(3)))
+        .set_read_timeout(Some(ANSWER_WAIT))
         .map_err(|e| e.to_string())?;
     let mut bytes = Vec::new();
     let mut byte = [0];
@@ -806,16 +822,33 @@ fn exchange(path: &Path, frame: &str) -> Result<Value, String> {
 }
 
 fn packet_exchange(socket: &UnixDatagram, frame: &str) -> Result<Value, String> {
-    socket
-        .set_read_timeout(Some(Duration::from_secs(3)))
-        .map_err(|e| e.to_string())?;
+    static CALLS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos() as u64);
+    let tag = format!("{nanos:x}-{:x}\n", CALLS.fetch_add(1, Ordering::Relaxed));
     socket
         .set_write_timeout(Some(TIMEOUT))
         .map_err(|e| e.to_string())?;
-    socket.send(frame.as_bytes()).map_err(|e| e.to_string())?;
+    socket
+        .send(format!("{tag}{frame}").as_bytes())
+        .map_err(|e| e.to_string())?;
+    let deadline = Instant::now() + ANSWER_WAIT;
     let mut buf = [0; 8192];
-    let n = socket.recv(&mut buf).map_err(|e| e.to_string())?;
-    serde_json::from_slice(&buf[..n]).map_err(|e| e.to_string())
+    loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err("the gateway did not answer in time".into());
+        }
+        socket
+            .set_read_timeout(Some(left))
+            .map_err(|e| e.to_string())?;
+        let n = socket.recv(&mut buf).map_err(|e| e.to_string())?;
+        // An answer under another mark was for a call that stopped waiting.
+        if let Some(answer) = buf[..n].strip_prefix(tag.as_bytes()) {
+            return serde_json::from_slice(answer).map_err(|e| e.to_string());
+        }
+    }
 }
 fn gateway_call(frame: &str) -> Result<Value, String> {
     if frame.len() > MAX_REQUEST || frame.contains('\n') {
@@ -943,6 +976,26 @@ mod tests {
         }
     }
     use super::*;
+
+    /// A caller that stops waiting leaves its answer in the channel. The next
+    /// caller must get its own, not that one.
+    #[test]
+    fn an_answer_nobody_waited_for_is_not_given_to_the_next_caller() {
+        let temp = fixture();
+        let broker = Broker::start(&temp, grants(false), Arc::new(|_| Ok(()))).unwrap();
+        let socket = &broker.gateway;
+        socket.send(b"earlier\n{").unwrap();
+        let answer = packet_exchange(socket, r#"{"op":"status"}"#).unwrap();
+        assert_eq!(answer["ok"], true, "{answer}");
+        // A caller with no mark is answered with none.
+        socket.send(br#"{"op":"status"}"#).unwrap();
+        let mut buf = [0; 8192];
+        let n = socket.recv(&mut buf).unwrap();
+        assert_eq!(
+            serde_json::from_slice::<Value>(&buf[..n]).unwrap()["ok"],
+            true
+        );
+    }
     use std::os::unix::fs::symlink;
     use std::sync::atomic::AtomicUsize;
 
