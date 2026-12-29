@@ -2153,6 +2153,32 @@ mod tests {
     use super::*;
     use crate::threshing_floor::{AgentAccess, Reach, Rung};
 
+    /// A machine still being asked who is there is not probed as well, and one
+    /// that is slow does not keep the others from being probed.
+    #[gpui::test]
+    fn a_slow_machine_holds_up_only_itself(cx: &mut gpui::TestAppContext) {
+        let (ws, cx, _) = crate::threshing_floor_view::floor_test_fixture(cx);
+        cx.update(|w, cx| {
+            ws.update(cx, |ws, cx| {
+                ws.open_settings(Some(settings::Page::Environments), cx);
+                ws.far_floor.machines = ["slow", "quick"]
+                    .map(|n| entry::Machine {
+                        name: n.into(),
+                        ssh: Some(n.into()),
+                    })
+                    .to_vec();
+                ws.far_floor.asking.insert("slow".into());
+                let due = |ws: &mut Workspace| -> Vec<String> {
+                    ws.far_probes_due().into_iter().map(|m| m.name).collect()
+                };
+                assert_eq!(due(ws), ["quick"]);
+                assert!(due(ws).is_empty(), "never twice at once");
+                ws.far_floor.asking.clear();
+                assert_eq!(due(ws), ["slow"], "asked once it has answered");
+            })
+        });
+    }
+
     /// What this window tells another machine about its agents is cut to the
     /// ceiling a person here set for that machine, as `farfloor::FarAgent`
     /// promises: nothing below `see`, a name and a state at `see` and `read`,
