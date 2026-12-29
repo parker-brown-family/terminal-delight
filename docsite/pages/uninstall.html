@@ -2,8 +2,8 @@
 {
   "title": "Uninstall",
   "description": "CONFIG › ⚙ ADMIN exports your settings, removes old builds, and uninstalls Terminal Delight from a plan you read first, keeping your records unless you choose otherwise. The same plan from the command line with terminal-delight uninstall preview. What is removed, what is kept, when it refuses, and the manual steps on 0.4.0.",
-  "updated": "2026-11-01",
-  "trueOf": "dev/0.5.0 at d9aa472d",
+  "updated": "2026-12-28",
+  "trueOf": "dev/0.5.0 at d9aa472d; corrected against dev/0.5.7 at 8fca5357",
   "summary": "Remove it from a plan you read first"
 }
 </script>
@@ -17,7 +17,7 @@
 
 <section data-register="technical" data-headline="ADMIN and removal">
 <h3>Opening ADMIN</h3>
-<p><code>⚙ ADMIN</code> is in the CONFIG menu, beside <code>Report a bug</code> and <code>Plugins</code>. <code>CONFIG ▾</code> appears at the right end of the bottom bar whenever any of the controls there is hidden, which is true of Clean, the UI set a new window starts in, and of Standard. When nothing is hidden, as in the <code>all</code> set, those controls fold into <code>…</code> only in a window narrower than 720 pixels (1,000 under a skin that draws controls as words), and <code>…</code> opens the same menu. A wide window with every control showing has neither, so narrow it or hide one control in <a href="/ui-config">UI CONFIG</a>. The commands further down do the same jobs without a window.<sup><a href="#s1">1</a></sup></p>
+<p><code>⚙ ADMIN</code> is in the CONFIG menu, beside <code>Report a bug</code> and <code>Plugins</code>. <code>CONFIG ▾</code> appears at the right end of the bottom bar whenever any of the controls there is hidden, which is true of Standard, the UI set a new window starts in, and of Clean. When nothing is hidden, as in the <code>all</code> set, those controls fold into <code>…</code> only in a window narrower than 720 pixels (1,000 under a skin that draws controls as words), and <code>…</code> opens the same menu. A wide window with every control showing has neither, so narrow it or hide one control in <a href="/ui-config">UI CONFIG</a>. The commands further down do the same jobs without a window.<sup><a href="#s1">1</a></sup></p>
 <p>The panel is 500 pixels wide, centred over a dimmed window, and headed <code>⚙ ADMIN</code>: <q>Export your settings, clear out old builds, or remove Terminal Delight. Nothing is removed on a first click.</q> <kbd>Esc</kbd> or a click outside closes it, and closing it disarms any row waiting for its second click.</p>
 
 <h3>EXPORT</h3>
@@ -120,7 +120,7 @@ reason = "my development machine"</code></pre>
 <p>The GNOME installer, <code>install-hotkey.sh</code>, records the three shortcut values it set. Its <code>--uninstall</code> compares all three with what GNOME holds now and refuses if any changed; it puts back your old <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>T</kbd> choice only if nothing else has taken that key since. An install from before these records existed needs the review it prints.</p>
 
 <h3>What is not covered yet</h3>
-<p>The worker reports a GNOME shortcut and does not remove it. Each check runs just before its change, but the check and the change are separate steps, so a program swapping a path at that exact moment could get past it (<a href="https://github.com/parker-brown-family/terminal-delight/issues/1222">issue 1222</a>). An MCP entry registered by a bare command name, with no path, is resolved on the remover's own <code>PATH</code>. The plan says when either applies.</p>
+<p>The worker reports a GNOME shortcut and does not remove it. Each check runs just before its change, but the check and the change are separate steps, so a program swapping a path at that exact moment could get past it. That limit is known and accepted: <a href="https://github.com/parker-brown-family/terminal-delight/issues/1222">issue 1222</a> has the reasoning. An MCP entry registered by a bare command name, with no path, is resolved on the remover's own <code>PATH</code>. The plan says when either applies.</p>
 
 <h3>On 0.4.0</h3>
 <p>0.4.0 has no ADMIN panel and no <code>uninstall</code> verb. Remove it by hand, in this order, from another terminal.</p>

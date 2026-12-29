@@ -2,8 +2,8 @@
 {
   "title": "Usage and vitals",
   "description": "The foot of the left bar shows how much of each AI subscription is left, from records written by small per-vendor collectors, and tints each provider's mark by whether the week is on pace. With no reading, a rail is hatched and says —, never 0%. The usage card has the detail.",
-  "updated": "2026-11-01",
-  "trueOf": "main at dad844fa (0.4.0); 0.5.0 parts from dev/0.5.0 at d9aa472d",
+  "updated": "2026-12-28",
+  "trueOf": "main at dad844fa (0.4.0); 0.5.0 parts from dev/0.5.0 at d9aa472d; corrected against dev/0.5.7 at 8fca5357",
   "summary": "How much of each plan is left, and whether the week is on pace"
 }
 </script>
@@ -54,7 +54,7 @@
     <tr><td>unknown</td><td>no collector, the collector said it isn't ready, the vendor reported a problem such as an expired sign-in, or the vendor has no such window</td><td>hatched rail, <code>—</code></td></tr>
   </tbody>
 </table>
-<p>One gap: a limit that arrives with a label but no <code>percent</code> is currently read as 0% spent, so it draws as full rather than unknown (<a href="https://github.com/parker-brown-family/terminal-delight/issues/799">issue 799</a>).<sup><a href="#s1">1</a></sup></p>
+<p>A limit that arrives with a label but no <code>percent</code> is drawn as unknown.<sup><a href="#s1">1</a></sup></p>
 
 <h3>Pace</h3>
 <p>Pace compares two numbers for the weekly limit: how much of it is spent, and how far through the week the clock is. The week starts seven days before its <code>resetsAt</code>. Only a limit labelled with <code>7-day</code>, or exactly <code>Weekly</code>, gets a pace; a five-hour window resets too often for one to mean anything. With no such limit, or no <code>resetsAt</code>, there's no pace at all rather than a guessed one.<sup><a href="#s1">1</a></sup><sup><a href="#s3">3</a></sup></p>
@@ -86,7 +86,7 @@
 </ol>
 <p>With no records yet: <code>nothing collected yet — press refresh</code>, a line on where records come from, and the folders it looked in.</p>
 <div>
-<p>The rails are a switch, <code>allowance</code>, in <a href="/ui-config">UI CONFIG</a>. Clean, the design a first launch opens in, hides them along with the left bar. While they're hidden or the left bar is closed, the <code>…</code> menu (<code>CONFIG ▾</code> when the corner's glyphs are put away) carries a <code>▥ Allowance…</code> row that opens this card.<sup><a href="#s6">6</a></sup></p>
+<p>The rails are a switch, <code>allowance</code>, in <a href="/ui-config">UI CONFIG</a>. The Clean design hides them along with the left bar. While they're hidden or the left bar is closed, the <code>…</code> menu (<code>CONFIG ▾</code> when the corner's glyphs are put away) carries a <code>▥ Allowance…</code> row that opens this card.<sup><a href="#s6">6</a></sup></p>
 </div>
 
 <h3>The record</h3>
@@ -106,7 +106,7 @@
 <p>Earlier builds could type into idle agents on a timer to keep their prompt cache warm. That was removed, along with the AWAY screen that went with it.</p>
 
 <h3>What would prove this wrong</h3>
-<p>If a row ever draws a full or empty rail for a subscription whose record has no limits, or a pace for a limit with no <code>resetsAt</code>, the absence rule above has failed. Issue 799 is the one known case where it does.</p>
+<p>If a row ever draws a full or empty rail for a subscription whose record has no limits, or a pace for a limit with no <code>resetsAt</code>, the absence rule above has failed.</p>
 </section>
 
 <ol data-sources>

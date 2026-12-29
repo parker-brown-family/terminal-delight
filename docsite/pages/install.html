@@ -2,8 +2,8 @@
 {
   "title": "Install",
   "description": "Terminal Delight ships as one file, terminal-delight-x86_64.AppImage, for 64-bit Linux on X11 or Wayland. Download it, make it executable, run it. 0.5.0 is the stable release, with a SHA-256 file beside it. Optional: poppler, libmpv, Chromium and ffplay.",
-  "updated": "2026-11-11",
-  "trueOf": "release v0.5.6",
+  "updated": "2026-12-28",
+  "trueOf": "release v0.5.6; corrected against dev/0.5.7 at 8fca5357",
   "summary": "One AppImage, three commands"
 }
 </script>
@@ -89,10 +89,10 @@ chmod +x terminal-delight-x86_64.AppImage
 <div class="pair">
   <div class="term">
 <h3>The file</h3>
-<p>The address <code>releases/latest/download/terminal-delight-x86_64.AppImage</code> always redirects to the newest stable release, so the command in the Brief keeps working after the next one ships. A candidate is on its own release page, marked <em>Pre-release</em>. To update, download it again over the old file.<sup><a href="#s1">1</a></sup></p>
+<p>The address <code>releases/latest/download/terminal-delight-x86_64.AppImage</code> always redirects to the newest stable release, so the command in the Brief keeps working after the next one ships. A candidate is on its own release page, marked <em>Pre-release</em>. To update, run <code>terminal-delight update install</code> or press the button in CONFIG › Updates; downloading the file again over the old one works too.<sup><a href="#s1">1</a></sup></p>
 <p>From 0.4.0 on, each release attaches the file's SHA-256 as <code>terminal-delight-x86_64.AppImage.sha256</code>. Download it into the same folder as the AppImage and check the two against each other; it prints <code>OK</code> when they match. The 0.3.0 release has no checksum file.</p>
 <p>The AppImage's launcher passes every argument through to the program, so the subcommands work through it: <code>ctl</code>, <code>mcp</code>, <code>serve</code>, <code>skin</code>, <code>surface</code>, <code>conversation</code>, <code>probe</code>, <code>bindings</code>, <code>agent-usage</code>, <code>agent-vitals</code>, <code>default-terminal</code> and <code>briefing</code>. <a href="/cli">Command line</a> has each one.<sup><a href="#s3">3</a></sup></p>
-<p>0.5.0 adds <code>admin</code>, <code>uninstall</code>, <code>restricted</code> and <code>ui</code>.</p>
+<p>0.5.0 added <code>admin</code>, <code>uninstall</code>, <code>restricted</code> and <code>ui</code>; later releases added <code>update</code>, <code>machines</code>, <code>remote</code> and <code>skills</code>.</p>
 <p>The binary is MIT-licensed. The GPL crates that Zed's dependency graph would otherwise link are cut out at build time, <code>cargo deny check</code> passes with no GPL exceptions, and the licences of everything bundled are listed in <code>THIRD-PARTY-LICENSES.md</code>.</p>
   </div>
   <div class="bench">
@@ -105,9 +105,9 @@ sha256sum --check terminal-delight-x86_64.AppImage.sha256</code></pre>
 <div class="pair">
   <div class="term">
 <h3>Building from source</h3>
-<p><code>scripts/prepare-gpui.sh</code> sets up a sibling <code>zed-upstream/</code> directory at Zed commit <code>abbe85a</code>, the pin recorded in <code>app/Cargo.toml</code>, and applies nine patches from <code>docs/patches/</code>. Eight change what gpui draws: <code>0001-td-crt-pass</code> (the per-pane barrel warp), <code>0002-focus-blur</code>, <code>0003-text-crawl</code>, <code>0004-warp-tube-cap-32</code>, <code>0005-glyph-transform</code>, <code>0006-lazy-path-targets</code> and <code>0007-path-targets-fit-the-paths</code> (which hold back the GPU memory an idle window never needs), and <code>0008-glass-rim</code>. The ninth, <code>0002-sever-gpl-crates</code>, removes the GPL crates. Each applies once; running the script again changes nothing. CI builds the same way.<sup><a href="#s4">4</a></sup></p>
+<p><code>scripts/prepare-gpui.sh</code> sets up a sibling <code>zed-upstream/</code> directory at Zed commit <code>abbe85a</code>, the pin recorded in <code>app/Cargo.toml</code>, and applies the nineteen patches in <code>docs/patches/</code>, in order. One, <code>0002-sever-gpl-crates</code>, removes the GPL crates. The rest change what gpui draws and when: <code>0001-td-crt-pass</code> is the per-pane barrel warp, <code>0006-lazy-path-targets</code> and <code>0007-path-targets-fit-the-paths</code> hold back GPU memory an idle window never needs, and <code>0017-demand-driven-frames</code> draws a frame only when something changed. Each applies once; running the script again changes nothing. CI builds the same way.<sup><a href="#s4">4</a></sup></p>
 <p>For a release binary, run <code>cargo build --release</code> in <code>app/</code>; it lands in <code>app/target/release/terminal-delight</code>. <code>scripts/build-appimage.sh</code> builds the AppImage into <code>dist/</code>, and <code>scripts/release-smoke.sh</code> runs the checks a release goes through. <code>CONTRIBUTING.md</code> has the CI bar and the clean-room rule.</p>
-<p>0.5 applies five more, <code>0009-image-glow</code>, <code>0010-image-glow-taps</code>, <code>0011-desktop-cutout</code>, <code>0012-tube-blur</code> and <code>0013-doc-grade</code>, at the same Zed commit. Run <code>prepare-gpui.sh</code> again after switching branches.</p>
+<p>Run <code>prepare-gpui.sh</code> again after switching branches, because a branch can carry a patch another lacks.</p>
   </div>
   <div class="bench">
 <pre class="cmd"><code># on Ubuntu: Vulkan and the build libraries

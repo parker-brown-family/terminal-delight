@@ -2,8 +2,8 @@
 {
   "title": "Keys",
   "description": "Every key and chord in Terminal Delight: panes and tabs, the left bar, the terminal, your own messages in an agent pane, clipboard, find, panels, Git coordination, the workbench, documents, the paint overlay, the mouse and the desktop. How a keystroke decides where it goes.",
-  "updated": "2026-11-01",
-  "trueOf": "main at dad844fa (0.4.0); 0.5.0 parts from dev/0.5.0 at d9aa472d",
+  "updated": "2026-12-28",
+  "trueOf": "main at dad844fa (0.4.0); 0.5.0 parts from dev/0.5.0 at d9aa472d; corrected against dev/0.5.7 at 8fca5357",
   "summary": "Every chord, and where a keystroke goes"
 }
 </script>
@@ -21,13 +21,13 @@
     <tr><td><kbd>Alt</kbd>+<kbd>V</kbd> / <kbd>Alt</kbd>+<kbd>H</kbd></td><td>split beside / below</td></tr>
     <tr><td><kbd>Alt</kbd>+arrows</td><td>move between panes</td></tr>
     <tr><td><kbd>Ctrl</kbd>+<kbd>↑</kbd> / <kbd>↓</kbd></td><td>your previous / next message, in a Claude Code or Codex pane</td></tr>
-    <tr><td><kbd>Alt</kbd>+<kbd>W</kbd> / <kbd>Ctrl</kbd>+<kbd>W</kbd></td><td>close a pane / a tab</td></tr>
+    <tr><td><kbd>Alt</kbd>+<kbd>W</kbd> / <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>W</kbd></td><td>close a pane / a tab</td></tr>
     <tr><td><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Z</kbd></td><td>bring back what you closed</td></tr>
     <tr><td><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>C</kbd> / <kbd>V</kbd></td><td>copy / paste</td></tr>
     <tr><td><kbd>Alt</kbd>+<kbd>R</kbd></td><td>read this pane big</td></tr>
   </tbody>
 </table>
-<p>In 0.5.0, <kbd>Ctrl</kbd>+<kbd>W</kbd> closes the document floating over the pane, and <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>W</kbd> closes the tab.</p>
+<p><kbd>Ctrl</kbd>+<kbd>W</kbd> closes the document floating over the pane. With none up, it deletes a word.</p>
 <p>None of it can be rebound: there's no keymap file.</p>
 <p class="invite">Technical lists every key, surface by surface.</p>
 </section>
@@ -35,9 +35,9 @@
 <section data-register="technical" data-headline="Every key">
 <h3>Where a keystroke goes</h3>
 <p>A window-wide panel gets first look: <kbd>Esc</kbd> closes the popup on top, and while the Git coordination inspector or the attention queue is open it keeps the keys it uses. After that, a keystroke is checked in this order, and the first taker keeps it: <kbd>F1</kbd>, then <kbd>Alt</kbd>+<kbd>K</kbd>, then window chords, the paint overlay, open menus, the <a href="/focus-reader">focus reader</a>, pane chords, a sticky note being written, a rename box, a floating document, the document face, the workbench, and last the terminal.<sup><a href="#s1">1</a></sup></p>
-<p>Window chords are <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+anything, and <kbd>Alt</kbd> with an arrow or <kbd>R</kbd> <kbd>V</kbd> <kbd>H</kbd> <kbd>W</kbd> <kbd>K</kbd> <kbd>L</kbd> <kbd>G</kbd>. <kbd>Ctrl</kbd>+<kbd>↑</kbd> and <kbd>Ctrl</kbd>+<kbd>↓</kbd> are the window's too, but only on a Claude Code or Codex terminal with no box being written in and no document or workbench showing; everywhere else they reach the program. Pane chords are <kbd>Ctrl</kbd>+<kbd>Shift</kbd> with <kbd>T</kbd> <kbd>C</kbd> <kbd>V</kbd> <kbd>K</kbd> <kbd>A</kbd> <kbd>B</kbd> <kbd>N</kbd> <kbd>M</kbd> <kbd>Z</kbd> <kbd>U</kbd> <kbd>Y</kbd> <kbd>D</kbd> <kbd>G</kbd> <kbd>F</kbd>; <kbd>Ctrl</kbd>+<kbd>W</kbd>, <kbd>Ctrl</kbd>+<kbd>F</kbd> and <kbd>Ctrl</kbd>+<kbd>X</kbd>; <kbd>Ctrl</kbd>+<kbd>Insert</kbd> and <kbd>Shift</kbd>+<kbd>Insert</kbd>; the four size chords; and <kbd>Alt</kbd>+<kbd>A</kbd>, <kbd>Alt</kbd>+<kbd>S</kbd>, and <kbd>Alt</kbd>+<kbd>Backspace</kbd> while a note is stuck on the pane. <kbd>Alt</kbd>+<kbd>B</kbd> and <kbd>Alt</kbd>+<kbd>F</kbd> stay with readline. A box with a caret over the terminal (a note in a document, a sticky note, a rename) keeps the paste chords for itself.</p>
+<p>Window chords are <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+anything, and <kbd>Alt</kbd> with an arrow or <kbd>R</kbd> <kbd>V</kbd> <kbd>H</kbd> <kbd>W</kbd> <kbd>K</kbd> <kbd>L</kbd> <kbd>G</kbd>. <kbd>Ctrl</kbd>+<kbd>↑</kbd> and <kbd>Ctrl</kbd>+<kbd>↓</kbd> are the window's too, but only on a Claude Code or Codex terminal with no box being written in and no document or workbench showing; everywhere else they reach the program. Pane chords are <kbd>Ctrl</kbd>+<kbd>Shift</kbd> with <kbd>T</kbd> <kbd>C</kbd> <kbd>V</kbd> <kbd>K</kbd> <kbd>A</kbd> <kbd>B</kbd> <kbd>N</kbd> <kbd>M</kbd> <kbd>Z</kbd> <kbd>U</kbd> <kbd>Y</kbd> <kbd>D</kbd> <kbd>G</kbd> <kbd>F</kbd>; <kbd>Ctrl</kbd>+<kbd>F</kbd> and <kbd>Ctrl</kbd>+<kbd>X</kbd>; <kbd>Ctrl</kbd>+<kbd>Insert</kbd> and <kbd>Shift</kbd>+<kbd>Insert</kbd>; the four size chords; and <kbd>Alt</kbd>+<kbd>A</kbd>, <kbd>Alt</kbd>+<kbd>S</kbd>, and <kbd>Alt</kbd>+<kbd>Backspace</kbd> while a note is stuck on the pane. <kbd>Alt</kbd>+<kbd>B</kbd> and <kbd>Alt</kbd>+<kbd>F</kbd> stay with readline. A box with a caret over the terminal (a note in a document, a sticky note, a rename) keeps the paste and cut chords for itself, and so does an agent's workbench.</p>
 <div>
-<p>In 0.5.0, <kbd>Ctrl</kbd>+<kbd>W</kbd> is a pane chord only while a document floats over the pane, and <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>W</kbd> joins the pane chords. A floating document also claims <kbd>Ctrl</kbd>+<kbd>↑</kbd> <kbd>↓</kbd> and <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>↑</kbd> <kbd>↓</kbd>, so while one is up the shell doesn't get them. <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Alt</kbd>+<kbd>Backspace</kbd> is the one <kbd>Ctrl</kbd>+<kbd>Alt</kbd> chord the window leaves alone: it goes to the line you're typing.<sup><a href="#s2">2</a></sup></p>
+<p><kbd>Ctrl</kbd>+<kbd>W</kbd> is a pane chord only while a document floats over the pane; <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>W</kbd> is always one. A floating document also claims <kbd>Ctrl</kbd>+<kbd>↑</kbd> <kbd>↓</kbd> and <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>↑</kbd> <kbd>↓</kbd>, so while one is up the shell doesn't get them. <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Alt</kbd>+<kbd>Backspace</kbd> is the one <kbd>Ctrl</kbd>+<kbd>Alt</kbd> chord the window leaves alone: it goes to the line you're typing.<sup><a href="#s2">2</a></sup></p>
 </div>
 
 <h3>Panes and tabs</h3>
@@ -47,7 +47,6 @@
     <tr><td><kbd>Alt</kbd>+<kbd>V</kbd></td><td>split, new pane beside</td></tr>
     <tr><td><kbd>Alt</kbd>+<kbd>H</kbd>, <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>D</kbd></td><td>split, new pane below</td></tr>
     <tr><td><kbd>Alt</kbd>+<kbd>W</kbd></td><td>close the pane, into the bay</td></tr>
-    <tr><td><kbd>Ctrl</kbd>+<kbd>W</kbd></td><td>close the tab; always asks <code>CLOSE TAB?</code></td></tr>
     <tr><td><kbd>Ctrl</kbd>+<kbd>W</kbd>, with a document floating over the pane</td><td>close the document on top, one per press; with none up, the shell gets <code>^W</code> (delete a word)</td></tr>
     <tr><td><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>W</kbd></td><td>close the tab; always asks <code>CLOSE TAB?</code></td></tr>
     <tr><td><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>T</kbd></td><td>new tab, with its name box open</td></tr>
@@ -57,7 +56,6 @@
   </tbody>
 </table>
 <p>A tab holds up to four panes. Tab names are up to 18 characters, pane names up to 24.</p>
-<p>0.5.0 moves closing the tab from <kbd>Ctrl</kbd>+<kbd>W</kbd> to <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>W</kbd>, so a stray <kbd>Ctrl</kbd>+<kbd>W</kbd> deletes a word instead of offering to end a tab of live shells.</p>
 
 <h3>Getting around</h3>
 <table class="keys">
@@ -191,8 +189,8 @@
     <tr><td><kbd>Esc</kbd></td><td>close the popup on top</td></tr>
   </tbody>
 </table>
-<p>The attention queue and the focus reader have keys of their own, on their pages. The agent counter at the top right opens the agent wall too.</p>
-<p><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>A</kbd> is the only key for the agent wall in 0.5.0: the agent counter opens the <a href="/threshing-floor">Threshing Floor</a> instead, and the F1 sheet lists the counter where it listed <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>A</kbd>. The 📜 artifact rail is on <a href="/artifacts">Artifacts</a>.</p>
+<p>The attention queue and the focus reader have keys of their own, on their pages.</p>
+<p><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>A</kbd> is the only way to the agent wall: the agent counter opens the <a href="/threshing-floor">Threshing Floor</a>, and that is what the F1 sheet lists. The 📜 artifact rail is on <a href="/artifacts">Artifacts</a>.</p>
 
 <h3>Git coordination</h3>
 <p>While the inspector is open it keeps the keyboard, so nothing typed reaches a terminal.<sup><a href="#s3">3</a></sup></p>
@@ -223,20 +221,21 @@
 </table>
 
 <h3>Workbench, writing</h3>
-<p>Nothing you type reaches the agent until you send, with three exceptions today, because the pane takes these chords before the workbench does: <kbd>Shift</kbd>+<kbd>Insert</kbd> and <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>V</kbd> (and so Omarchy's <kbd>Super</kbd>+<kbd>V</kbd>) paste into the agent's terminal rather than the draft, and <kbd>Ctrl</kbd>+<kbd>X</kbd> with nothing selected in the terminal sends <code>^X</code> to the agent. Paste into the draft with <kbd>Ctrl</kbd>+<kbd>V</kbd> (<a href="https://github.com/parker-brown-family/terminal-delight/issues/1247">issue 1247</a>).<sup><a href="#s4">4</a></sup></p>
+<p>Nothing you type or paste reaches the agent until you send.<sup><a href="#s4">4</a></sup></p>
 <table class="keys">
   <tbody>
     <tr><td><kbd>Enter</kbd></td><td>send</td></tr>
     <tr><td><kbd>Shift</kbd>+<kbd>Enter</kbd>, <kbd>Alt</kbd>+<kbd>Enter</kbd></td><td>new line</td></tr>
     <tr><td><kbd>Ctrl</kbd>+<kbd>G</kbd></td><td>pause the agent's turn</td></tr>
-    <tr><td><kbd>Ctrl</kbd>+<kbd>C</kbd></td><td>copy the selection, or the whole draft</td></tr>
-    <tr><td><kbd>Ctrl</kbd>+<kbd>V</kbd></td><td>paste into the draft, images too</td></tr>
+    <tr><td><kbd>Ctrl</kbd>+<kbd>C</kbd>, <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>C</kbd>, <kbd>Ctrl</kbd>+<kbd>Insert</kbd></td><td>copy the selection, or the whole draft</td></tr>
+    <tr><td><kbd>Ctrl</kbd>+<kbd>V</kbd>, <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>V</kbd>, <kbd>Shift</kbd>+<kbd>Insert</kbd></td><td>paste into the draft, images too</td></tr>
+    <tr><td><kbd>Ctrl</kbd>+<kbd>X</kbd></td><td>cut the selection</td></tr>
     <tr><td><kbd>Ctrl</kbd>+<kbd>A</kbd></td><td>select the whole draft</td></tr>
     <tr><td><kbd>Shift</kbd>+arrows, <kbd>Shift</kbd>+<kbd>Home</kbd> / <kbd>End</kbd></td><td>select as you move</td></tr>
     <tr><td><kbd>Ctrl</kbd>+<kbd>Z</kbd></td><td>undo</td></tr>
     <tr><td><kbd>Ctrl</kbd>+<kbd>U</kbd> / <kbd>Ctrl</kbd>+<kbd>K</kbd></td><td>delete to the start / end</td></tr>
     <tr><td><kbd>Ctrl</kbd>+<kbd>Backspace</kbd> / <kbd>Alt</kbd>+<kbd>D</kbd>, <kbd>Ctrl</kbd>+<kbd>Delete</kbd></td><td>delete a word left / right</td></tr>
-    <tr><td><kbd>Ctrl</kbd>+<kbd>W</kbd></td><td>closes the tab, after asking, as it does on the terminal face; deletes a word left when no document box is up</td></tr>
+    <tr><td><kbd>Ctrl</kbd>+<kbd>W</kbd></td><td>delete a word left; with a document box up, close the box</td></tr>
     <tr><td><kbd>Shift</kbd>+<kbd>Backspace</kbd></td><td>delete a word left; undo brings it back</td></tr>
     <tr><td><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Backspace</kbd></td><td>delete the line the caret is on</td></tr>
     <tr><td><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Alt</kbd>+<kbd>Backspace</kbd></td><td>delete the whole draft</td></tr>
@@ -244,7 +243,7 @@
     <tr><td><kbd>Esc</kbd></td><td>close, dropping the draft</td></tr>
   </tbody>
 </table>
-<p>A comment note takes the same editing keys; <kbd>Enter</kbd> posts it and <kbd>Esc</kbd> discards it. Nothing typed there reaches the agent, with the same three exceptions as the draft.</p>
+<p>A comment note takes the same editing keys; <kbd>Enter</kbd> posts it and <kbd>Esc</kbd> discards it. Nothing typed or pasted there reaches the agent.</p>
 
 <h3>Documents</h3>
 <table class="keys">
@@ -265,7 +264,7 @@
     <tr><td><kbd>Ctrl</kbd>+<kbd>↑</kbd> <kbd>↓</kbd>, <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>↑</kbd> <kbd>↓</kbd>, <kbd>PgUp</kbd> <kbd>PgDn</kbd>, with the note box open</td><td>turn the notes instead</td></tr>
   </tbody>
 </table>
-<p>A floating document takes only <kbd>Esc</kbd> and ↪; every other key reaches the shell under it. The document face takes every key the window and pane chords leave, so nothing is typed into the shell it hides, except <kbd>Ctrl</kbd>+<kbd>X</kbd> with nothing selected in the terminal, which still sends <code>^X</code> to it (issue 1247). A video plays its keys only on the document face. Over a square, they belong to the prompt.<sup><a href="#s5">5</a></sup></p>
+<p>A web page or Markdown file you open is there to be read, so it takes every key the window and pane chords leave, wherever it is drawn: nothing you type reaches the shell until you close it. A floating picture, PDF or clip takes only <kbd>Esc</kbd>; every other key reaches the shell under it. The document face takes the keys too, whatever it shows. A video plays its keys only on the document face. Over a square, they belong to the prompt.<sup><a href="#s5">5</a></sup></p>
 
 <h3>Paint overlay</h3>
 <p>Raised by <code>terminal-delight ctl paint on</code> or <code>toggle</code>; on Omarchy, bind that to <kbd>Super</kbd>+<kbd>Alt</kbd>+<kbd>P</kbd>. Other letters are swallowed, and chords with a modifier pass through. <a href="/themes#technical-paint">Themes</a> has more.</p>

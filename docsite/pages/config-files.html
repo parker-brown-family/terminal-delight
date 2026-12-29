@@ -2,8 +2,8 @@
 {
   "title": "Config files",
   "description": "Every file Terminal Delight reads or writes: settings in ~/.config/terminal-delight, records in ~/.local/state/terminal-delight, rendered pages in ~/.cache, the brief kit in ~/.local/share, sockets in the runtime directory, and the few files it touches outside its own folders. What creates each one, and which reload while it runs.",
-  "updated": "2026-11-01",
-  "trueOf": "main at dad844fa (0.4.0); 0.5.0 parts from dev/0.5.0 at d9aa472d",
+  "updated": "2026-12-28",
+  "trueOf": "main at dad844fa (0.4.0); 0.5.0 parts from dev/0.5.0 at d9aa472d; corrected against dev/0.5.7 at 8fca5357",
   "summary": "Every file, and what reloads live"
 }
 </script>
@@ -41,14 +41,21 @@
     <tr><td><code>sessions/&lt;key&gt;.lock</code>, <code>.host.lock</code>, <code>.hostspawn.lock</code></td><td>Which window and which session host hold the session.</td><td>a window, or a session host, starting</td><td></td></tr>
     <tr><td><code>state.toml</code></td><td>The single session file older builds wrote.</td><td>older builds; moved into <code>sessions/</code> on upgrade</td><td></td></tr>
     <tr><td><code>hotkey-terminal-key.*</code></td><td>The GNOME <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>T</kbd> shortcut's undo record.</td><td><code>scripts/install-hotkey.sh</code></td><td>by that script</td></tr>
-    <tr><td><code>agents.toml</code></td><td>When idle agents <a href="/rest">rest and sleep</a>. Unset fields mean the defaults: rest after 10 minutes, sleep after 120 minutes of rest.</td><td>CONFIG › Agents</td><td>when that page opens</td></tr>
+    <tr><td><code>agents.toml</code></td><td>When idle agents <a href="/rest">rest and sleep</a>. Unset fields mean the defaults: rest after 10 minutes, sleep after 60 minutes of rest.</td><td>CONFIG › Agents</td><td>when that page opens</td></tr>
     <tr><td><code>ui/*.toml</code></td><td>Your own <a href="/ui-config">UI sets</a>.</td><td>you</td><td>when a window opens, and by <code>terminal-delight ui --list</code></td></tr>
-    <tr><td><code>new-window.toml</code></td><td>The look a brand-new window starts in: theme, skin and UI set. With no file, new windows open in Clean.</td><td>UI CONFIG; going back to Clean deletes it</td><td>when a new session is made</td></tr>
+    <tr><td><code>new-window.toml</code></td><td>The look a brand-new window starts in: theme, skin and UI set. With no file, new windows open in Deco.</td><td>UI CONFIG; its <code>deco</code> button deletes it</td><td>when a new session is made</td></tr>
+    <tr><td><code>machines.toml</code></td><td>Your other machines, by name and <code>ssh</code> address, for <a href="/cli"><code>machines</code> and <code>remote</code></a>.</td><td>you</td><td>when another machine is asked for</td></tr>
+    <tr><td><code>sharing.toml</code>, <code>sharing.toml.lock</code></td><td>Which other machines' agents may reach the ones here, and how far.</td><td>the Threshing Floor</td><td>when another machine asks</td></tr>
+    <tr><td><code>projects.toml</code></td><td>The folders <code>ADD PROJECT</code> has opened, so it can offer them again.</td><td>ADD PROJECT</td><td>when that panel opens</td></tr>
+    <tr><td><code>skills.json</code></td><td>The skills given to agents started here, and whether they are on.</td><td>the agents menu; <code>terminal-delight skills</code></td><td>when an agent starts</td></tr>
+    <tr><td><code>inbox/&lt;session&gt;.json</code></td><td>What the inbox holds and what you did with it.</td><td>the inbox</td><td>when a window opens</td></tr>
+    <tr><td><code>updates.toml</code></td><td>The update channel, and whether to look for a new build each day.</td><td>CONFIG › Updates; <code>terminal-delight update channel</code></td><td>when an update is looked for</td></tr>
+    <tr><td><code>worktrees.toml</code></td><td>Which finished Git worktrees may be cleared away. Every rule is off until you switch it on.</td><td>Settings</td><td>when that page opens</td></tr>
     <tr><td><code>protected</code></td><td>The marker that makes this machine refuse to <a href="/uninstall">uninstall</a>.</td><td><code>terminal-delight admin protect</code></td><td>by ADMIN and the removal worker</td></tr>
   </tbody>
 </table>
 <p>If a file you edited by hand has a mistake in it, Terminal Delight reads it as unset. In 0.5.7 the next save of <code>launch.toml</code>, <code>notifications.toml</code>, <code>dir-logos.toml</code>, <code>favourites.toml</code>, <code>agents.toml</code>, <code>updates.toml</code> or <code>worktrees.toml</code> first keeps yours beside it, as <code>&lt;file&gt;.unreadable</code>.</p>
-<p>On 0.4.0 the first <code>theme.toml</code> is a copy of the built-in <code>hacker</code> theme; on 0.5.0 it is a copy of Clean.<sup><a href="#s1">1</a></sup></p>
+<p>The first <code>theme.toml</code> is a copy of the built-in <code>hacker</code> theme.<sup><a href="#s1">1</a></sup></p>
 
 <h3>~/.local/state/terminal-delight/</h3>
 <table>
@@ -72,6 +79,9 @@
     <tr><td><code>threshing-floor/&lt;session&gt;/asks.jsonl</code>, <code>prompt-keys.jsonl</code></td><td>Every ask on the <a href="/threshing-floor">Threshing Floor</a> by stage, recording a question's length and hash and never its words; and receipts that stop a prompt being delivered twice.</td><td>each ask and each keyed prompt</td></tr>
     <tr><td><code>rest-&lt;session&gt;.toml</code></td><td>Which agents are asleep, and which panes are pinned awake.</td><td>when an agent rests, sleeps or wakes</td></tr>
     <tr><td><code>wake/&lt;conversation&gt;.sh</code></td><td>The exact line that wakes a sleeping agent, owner-only.</td><td>when an agent falls asleep</td></tr>
+    <tr><td><code>updates.toml</code></td><td>What the updater last found, installed and replaced.</td><td>each check and each install</td></tr>
+    <tr><td><code>reading-pending/</code></td><td>What you have read of a page, kept here until it is written into the page's own file.</td><td>as you read</td></tr>
+    <tr><td><code>skill-receipts/runs/</code></td><td>One folder for each agent running with skills, saying which it was given. Cleared once the agent has ended.</td><td>when an agent starts</td></tr>
     <tr><td><code>receipts/&lt;component&gt;.receipt</code>, <code>backups/</code></td><td>What each source installer put on disk, with hashes, and copies of shared files it edited.</td><td>by the installers in <code>scripts/</code></td></tr>
   </tbody>
 </table>
@@ -86,6 +96,8 @@
     <tr><td><code>~/.cache/terminal-delight/agent-usage/</code></td><td>The usage collector scripts, unpacked from the binary and run with <code>python3</code>.</td></tr>
     <tr><td><code>~/.cache/terminal-delight/admin/</code></td><td>Uninstall plans and the agent handoff, written for review.</td></tr>
     <tr><td><code>~/.local/share/terminal-delight/skills/decision-brief/</code></td><td>The kit agents use to write <a href="/briefs">decision briefs</a>. Rewritten, only where it differs, before each agent launch.</td></tr>
+    <tr><td><code>~/.local/share/terminal-delight/skill-manager/</code></td><td>The skills you added, one copy for each version.</td></tr>
+    <tr><td><code>~/.local/share/terminal-delight-backups/</code></td><td>A copy of your settings from before each update, the newest five. It sits outside the app's own folder, so an uninstall leaves it.</td></tr>
     <tr><td><code>~/.local/share/terminal-delight/keys.html</code></td><td>The key sheet, from <code>scripts/install-keys-hotkey.sh</code>.</td></tr>
     <tr><td><code>~/.local/share/terminal-delight/demo-logos/</code></td><td>Pictures for demo windows. Read only, and only in a demo.</td></tr>
     <tr><td><code>~/.local/share/context-delight/</code></td><td>Harvested sessions, as <code>.cdx</code>, written by the context-delight plugin.</td></tr>
@@ -100,6 +112,8 @@
     <tr><td><code>terminal-delight/session-&lt;key&gt;.sock</code>, <code>.window</code>, <code>.tag</code></td><td>Each session host's socket, the pid of the window attached to it, and the session's <code>TD_TAG</code>.</td></tr>
     <tr><td><code>terminal-delight/chromium-&lt;pid&gt;-&lt;n&gt;/</code></td><td>A profile for the headless browser that draws HTML documents. Removed after use.</td></tr>
     <tr><td><code>terminal-delight/restricted/&lt;id&gt;/</code></td><td>One per <a href="/restricted">Restricted</a> run, deleted when it ends.</td></tr>
+    <tr><td><code>terminal-delight/far/&lt;machine&gt;/</code></td><td>The connection to another machine: its sockets, and what <code>ssh</code> said, as <code>ssh-&lt;session&gt;.log</code>.</td></tr>
+    <tr><td><code>terminal-delight/deploy.lock</code></td><td>Held while a build is being installed, so two installs never overlap.</td></tr>
     <tr><td><code>terminal-delight-*.png</code>, <code>.svg</code>, <code>-ping.mp3</code></td><td>Built-in pictures and the finish bell, written out when first needed.</td></tr>
     <tr><td><code>terminal-delight-assets.manifest</code></td><td>A hash for each of those files, so an uninstall removes only what Terminal Delight wrote.</td></tr>
   </tbody>

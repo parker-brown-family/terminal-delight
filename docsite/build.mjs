@@ -526,6 +526,52 @@ for (const [, name] of (await readFile(join(ROOT, 'assets', 'kiosk-theme.js'), '
   if (!REEL.includes(name + '.mp4') || !REEL.includes(name + '.jpg')) fail('assets/reel', `no reel take and poster for the ${name} theme`);
 }
 
+/* A reference page that promises every one of something is held to the code: a
+   command, a variable, a tool or a ctl word the app has and the page does not
+   name refuses the build. It asks only that the name is there, so what the page
+   says about it is still a person's to keep true. */
+{
+  const APP = join(ROOT, 'app', 'src');
+  const read = (f) => readFile(join(APP, f), 'utf8');
+  const page = async (slug) => (await readFile(join(PAGES, slug + '.html'), 'utf8'))
+    .replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&');
+  const named = async (slug, what, names, least, before = '(?<![\\w-])') => {
+    const where = `pages/${slug}.html`;
+    if (names.length < least) { fail(where, `read only ${names.length} ${what} from the code, so its shape changed; update the check`); return; }
+    const has = await page(slug);
+    const word = (n) => new RegExp(`${before}${n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\w-]|\\.\\w)`);
+    for (const n of new Set(names)) if (!word(n).test(has)) fail(where, `does not name the ${what.replace(/s$/, '')} ${n}`);
+  };
+  const all = (text, re) => [...text.matchAll(re)].map((m) => m[1]);
+  const main = await read('main.rs');
+
+  const roster = main.match(/const VERBS: &\[VerbSpec\] = &\[([\s\S]*?)\n\];/);
+  await named('cli', 'commands', roster ? all(roster[1], /\bword: "([^"]+)"/g) : [], 20, '<code>(?:terminal-delight )?');
+
+  const vars = [];
+  for (const f of await readdir(APP, { recursive: true })) if (f.endsWith('.rs')) vars.push(...all(await read(f), /"(TD_[A-Z0-9_]+)"/g));
+  await named('environment', 'variables', vars, 100);
+
+  const tools = (await read('mcp.rs')).match(/\nfn tool_defs\(\) -> Value \{([\s\S]*?)\nfn tools_call</);
+  await named('mcp', 'tools', tools ? all(tools[1], /"name":\s*"([a-z_]+)"/g) : [], 25);
+
+  /* "doc press|hover <x> <y>" is two commands; what follows a word in <> or [] is its argument */
+  const usage = (await read('ctl.rs')).match(/const USAGE: &str = "([\s\S]*?)";\n/);
+  const words = [];
+  for (const cmd of (usage ? usage[1].replace(/\\\n\s*/g, '').split(/ \| |, /) : [])) {
+    const w = cmd.replace(/\(.*\)/, '').trim().split(/ (?=[<[{\\])/)[0].split(' ');
+    if (/^[a-z-]+$/.test(w[0])) words.push(...(w[1] || '').split('|').filter((x) => /^[a-z-]+$/.test(x)).map((x) => [w[0], x]), [w[0]]);
+  }
+  const ctl = await page('ctl');
+  if (words.length < 40) fail('pages/ctl.html', `read only ${words.length} commands from ctl.rs, so its usage line changed shape; update the check`);
+  for (const [verb, sub] of words) {
+    const code = [...ctl.matchAll(/<code>([^\n]*?)<\/code>/g)].map((m) => m[1]);
+    if (!code.some((c) => c.split(' ')[0] === verb && (!sub || (c.split(' ')[1] || '').split('|').includes(sub)))) {
+      fail('pages/ctl.html', `does not name the command ${[verb, sub].filter(Boolean).join(' ')}`);
+    }
+  }
+}
+
 if (warnings.length) console.warn('warnings:\n  ' + warnings.join('\n  '));
 if (problems.length) {
   console.error('build refused:\n  ' + problems.join('\n  '));
