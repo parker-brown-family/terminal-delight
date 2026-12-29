@@ -641,6 +641,7 @@ impl Backend for MarkdownDoc {
             }
             NotesCommand::Delete { nid, text } => {
                 layer.can_edit()?;
+                layer.holds_note(&nid, &text)?;
                 layer.delete_note(nid, text, None);
             }
             NotesCommand::Concur { nid } => {

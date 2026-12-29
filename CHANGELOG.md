@@ -107,6 +107,14 @@ reaches 1.0. Until then, `0.x` minor bumps may include breaking changes.
 - **A plugin's tool that says it failed is shown as failed**, with its own words, where the
   words of the failure used to be taken for the answer.
 - **Codex's token counts match its own total.** A turn it wrote twice was counted twice.
+- **Claude's token counts match its own records.** Claude writes a message once for each of
+  its blocks, and the first line can hold less than the last.
+- **A note you delete from a brief stays deleted.** If the page was being read or drawn again at
+  that moment, the note came back on screen until the page was next read, though the file no
+  longer had it. `ctl doc note delete` says so when there is no such note.
+- **`ctl bench on` turns a tab adopted just before it**, and not only the tabs already open.
+- **The screen keeps its curve while the queue is docked.** It went flat for as long as the
+  queue was up, as it still does under a floating one.
 - **A one-time permission is not used up where a line already allows the question.** It was,
   when the line ran to or from a whole org.
 - **One line between two agents is one line.** An older version could save two, one from each

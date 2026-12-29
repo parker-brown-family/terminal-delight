@@ -656,6 +656,11 @@ pub struct PageDoc {
     saving: Option<Task<()>>,
     /// The file read again after it changed on disk.
     rereading: Option<Task<()>>,
+    /// How many times this view has written the notes. What was read from the
+    /// file before the last of them does not have it.
+    saves: u64,
+    /// [`Self::saves`] when the drawing now being made was begun.
+    drawing_since: u64,
     hidden: bool,
     epoch: u64,
     exposure_clock: Option<reading::Clock>,
@@ -1288,6 +1293,8 @@ impl PageDoc {
             beside: None,
             saving: None,
             rereading: None,
+            saves: 0,
+            drawing_since: 0,
             hidden: false,
             epoch: 0,
             exposure_clock: None,
@@ -1465,6 +1472,7 @@ impl PageDoc {
     }
 
     fn start(&mut self, g: Geometry, zoom: f32, cx: &mut Context<DocumentView>) {
+        self.drawing_since = self.saves;
         self.starts = self.starts.wrapping_add(1);
         if self.hidden {
             return;
@@ -1927,6 +1935,10 @@ impl PageDoc {
             if let Some(id) = self.dialog.as_ref().map(|d| d.id.clone()) {
                 self.open_dialog(id, cx);
             }
+        }
+        if self.saves != self.drawing_since {
+            self.drawing_since = self.saves;
+            self.changed_on_disk(cx);
         }
         self.save_waiting(cx);
         cx.notify();
@@ -3006,6 +3018,7 @@ impl PageDoc {
         let picks = plan.notes.pick_hash();
         let repaint = picks != layer.saved_pick_hash() || picks != rendered.picks;
         layer.saved(made, plan.notes.clone(), plan.concurs.clone(), &file);
+        self.saves += 1;
         cx.notify();
         if repaint {
             if self.hold_redraw {
@@ -3104,12 +3117,22 @@ impl PageDoc {
         };
         let (rendered, tagged) = (r.layout.rendered, r.layout.capability.tagged);
         let path = self.path.clone();
+        let saves = self.saves;
         self.rereading = Some(cx.spawn(async move |this, cx| {
             let got = cx
                 .background_spawn(async move { std::fs::read(&path).map(|b| read_layout(&b)) })
                 .await;
             this.update(cx, |view, cx| {
                 let Some(p) = page_of(view) else { return };
+                if let Some(t) = p.rereading.take() {
+                    t.detach();
+                }
+                // A note was added or deleted while the file was being read:
+                // shown as it was read, the page would take that back.
+                if p.saves != saves {
+                    p.changed_on_disk(cx);
+                    return;
+                }
                 match got {
                     Ok((hash, read))
                         if hash == rendered
@@ -3128,9 +3151,6 @@ impl PageDoc {
                             l.set_gone(true);
                         }
                     }
-                }
-                if let Some(t) = p.rereading.take() {
-                    t.detach();
                 }
                 cx.notify();
             })
@@ -3176,6 +3196,7 @@ impl PageDoc {
             }
             NotesCommand::Delete { nid, text } => {
                 layer.can_edit()?;
+                layer.holds_note(&nid, &text)?;
                 layer.delete_note(nid, text, None);
             }
             NotesCommand::Concur { nid } => {
@@ -5069,6 +5090,65 @@ mod tests {
         });
         let now = std::fs::read_to_string(&path).unwrap();
         assert!(now.contains("second") && now.contains("Keep this"), "{now}");
+    }
+
+    /// The file is read again behind each save and the page drawn again when it
+    /// changes. Whichever step of that a delete falls between, the note deleted
+    /// does not come back.
+    #[gpui::test(iterations = 10)]
+    fn a_deleted_note_does_not_come_back_with_an_older_reading(cx: &mut gpui::TestAppContext) {
+        let dir = crate::testsync::Scratch::new("page-note-back");
+        let engine = Arc::new(Stand::default());
+        for redrawn in [false, true] {
+            for steps in 0..12 {
+                let path = dir.join(format!("brief-{redrawn}-{steps}.html"));
+                std::fs::write(&path, a_brief("words")).unwrap();
+                let backups = notes::backups_for(&path).dir;
+                let view = opened_on(&path, &engine, cx);
+                cx.run_until_parked();
+                let (nid, text) = ("a".to_string(), "One".to_string());
+                // The first save marks the page as one that holds notes, which
+                // draws it again. The race is on a page already so marked.
+                view.update(cx, |v, cx| {
+                    let p = page_of(v).unwrap();
+                    let (nid, text) = (nid.clone(), "Zero".to_string());
+                    p.notes_command(super::super::NotesCommand::Add { nid, text }, cx)
+                        .unwrap();
+                    p.file_changed(&path, false, cx);
+                });
+                cx.run_until_parked();
+                view.update(cx, |v, cx| {
+                    let p = page_of(v).unwrap();
+                    let add = super::super::NotesCommand::Add {
+                        nid: nid.clone(),
+                        text: text.clone(),
+                    };
+                    p.notes_command(add, cx).unwrap();
+                    if redrawn {
+                        let (g, zoom) = p.asked.unwrap();
+                        p.start(g, zoom, cx);
+                    } else {
+                        p.file_changed(&path, false, cx);
+                    }
+                });
+                for _ in 0..steps {
+                    cx.executor().tick();
+                }
+                view.update(cx, |v, cx| {
+                    let p = page_of(v).unwrap();
+                    p.notes_command(super::super::NotesCommand::Delete { nid, text }, cx)
+                        .unwrap();
+                    assert_eq!(p.notes.as_ref().unwrap().unsaved(), 0, "written at once");
+                });
+                cx.run_until_parked();
+                let back = view.update(cx, |v, _| {
+                    let layer = page_of(v).unwrap().notes.as_ref().unwrap();
+                    layer.holds_note("a", "One").is_ok()
+                });
+                let _ = std::fs::remove_dir_all(backups);
+                assert!(!back, "drawn again: {redrawn}, after {steps} steps");
+            }
+        }
     }
 
     /// A page is a tab in the hidden browser. One opened ahead for presses is
