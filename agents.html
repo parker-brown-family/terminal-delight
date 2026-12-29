@@ -739,10 +739,17 @@ function render(){
 }
 
 // ---- live simulation ----
+// A redraw replaces every card, and a press whose card is replaced before the
+// release is no click at all. So the wall waits for the button to come up.
+let pressing=false, owed=false;
+function redraw(){ if(pressing) owed=true; else render(); }
+addEventListener('pointerdown',()=>{ pressing=true; },true);
+for(const up of ['pointerup','pointercancel','blur'])
+  addEventListener(up,()=>{ pressing=false; if(owed){ owed=false; setTimeout(redraw); } },true);
 function tick(){
   for(const a of A){ if(a.state==='working'){ a.t+=1; a.tok+=Math.round(20+Math.random()*180); a.sess+=Math.round(8+Math.random()*40); } }
   toolPhase=(toolPhase+1)%(TOOL_TICKS*12);
-  render();
+  redraw();
   if(openId!=null && A[openId] && A[openId].state==='working') refreshModal();
 }
 function churn(){
@@ -751,7 +758,7 @@ function churn(){
     if(a){ a.state='working'; a.t=0; a.tok=Math.round(40+Math.random()*120); } }
   else { const a=working[Math.floor(Math.random()*working.length)]; const r=Math.random();
     a.sess+=a.tok; a.tok=0; a.t=0; a.state=r<0.55?'done':r<0.82?'blocked':'idle'; }
-  render(); if(openId!=null) refreshModal();
+  redraw(); if(openId!=null) refreshModal();
 }
 
 // ---- knobs ----
