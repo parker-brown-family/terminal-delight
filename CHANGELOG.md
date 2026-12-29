@@ -83,6 +83,20 @@ reaches 1.0. Until then, `0.x` minor bumps may include breaking changes.
   used to do nothing.
 - **Two agents started together each read their own briefing.** A local program and a
   Claude or Codex started in one team shared a file, and both read the last one written.
+- **An agent that writes about an error is not shown as failing.** Words such as "rate
+  limit" or "overloaded" anywhere in a reply turned the agent's state to an error, and an
+  error it had already got past kept it there. Only a line that begins as an error, in the
+  newest turn, counts now.
+- **A question put to a copy of a Codex agent survives a dropped connection.** Codex
+  reconnects by itself, and the first drop was taken for the end of the answer.
+- **A plugin's tool that says it failed is shown as failed**, with its own words, where the
+  words of the failure used to be taken for the answer.
+- **A model can be chosen while its list is being refreshed.** The list is asked for again
+  every minute, and for about two seconds each time Enter said the model was unavailable.
+- **Skills can be imported from a branch of a repository.** `URL#branch` failed for every
+  branch but the default one.
+- **`td-agent-vitals` finds agents in folders with a dot or an underscore in the name**, and
+  no longer waits for ever on a window that hangs up without answering.
 
 ### Files and history
 
@@ -136,6 +150,8 @@ reaches 1.0. Until then, `0.x` minor bumps may include breaking changes.
   to throw it away. Closing the page says so once first.
 - **Notes held back because the page changed are saved once it is drawn again**, as
   the bar said they would be.
+- **No note button stands over a closed drawer that holds another.** The inner drawer's
+  heading was taken for something on the page, and its button sat on the text below.
 - **A picture follows its file**, on its own and inside a Markdown page, and a page
   that could not be drawn is tried again when its file changes.
 - **A press is answered by the page as it is now.** One made just before the page was
