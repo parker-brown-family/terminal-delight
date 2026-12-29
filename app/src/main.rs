@@ -1082,6 +1082,11 @@ impl<'de> Deserialize<'de> for SavedNode {
             team: bool,
             #[serde(default)]
             mark: Option<u8>,
+            /// The host's word that a person quit the agent `resume` names
+            /// (`host::mark_quit`). Absent from every older file, which reads
+            /// back as an agent to start again, as it always was.
+            #[serde(default)]
+            agent_quit: bool,
         }
         // A leaf's appearance: the new per-group form if present, else migrate a
         // legacy `theme` override, else pristine (follows outer for everything).
@@ -1139,7 +1144,7 @@ impl<'de> Deserialize<'de> for SavedNode {
                         Ok(SavedNode::Leaf {
                             appearance: leaf_appearance(&mut f),
                             cwd: f.cwd.take(),
-                            resume: f.resume.take(),
+                            resume: f.resume.take().filter(|_| !f.agent_quit),
                             name: f.name.take(),
                             logo: f.logo.take(),
                             note: f.note.take(),
@@ -55554,6 +55559,21 @@ node = "Leaf"
         // What gets written is what the pane says it shows.
         let saved = live_fn("fn to_saved(&self, cx: &App)");
         assert!(saved.contains(".saved_document(cx)"));
+    }
+
+    #[test]
+    fn a_pane_whose_agent_was_quit_comes_back_as_its_shell() {
+        let line = |extra: &str| {
+            let leaf = format!("[Leaf]\ncwd = \"/w\"\nresume = \"claude --resume x\"\n{extra}");
+            match toml::from_str::<SavedNode>(&leaf).expect("reads back") {
+                SavedNode::Leaf { cwd, resume, .. } => (cwd.unwrap(), resume),
+                _ => unreachable!(),
+            }
+        };
+        let resumed = Some("claude --resume x".to_string());
+        assert_eq!(line(""), ("/w".into(), resumed.clone()), "an older file");
+        assert_eq!(line("agent_quit = false"), ("/w".into(), resumed));
+        assert_eq!(line("agent_quit = true"), ("/w".into(), None));
     }
 
     #[test]

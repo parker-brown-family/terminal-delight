@@ -198,7 +198,7 @@ pub(crate) fn spawn_and_reap(cmd: &mut std::process::Command) -> io::Result<u32>
 
 // ---- kernel-side plumbing ----
 
-fn fg_pgid(master: &File) -> Option<u32> {
+pub(crate) fn fg_pgid(master: &File) -> Option<u32> {
     use std::os::fd::AsRawFd;
     let pgid = unsafe { libc::tcgetpgrp(master.as_raw_fd()) };
     (pgid > 0).then_some(pgid as u32)
