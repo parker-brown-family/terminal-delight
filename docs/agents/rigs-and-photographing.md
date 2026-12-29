@@ -47,9 +47,17 @@ page is what is specific to TD.
   measurements inform rather than decide.
 - **A throwaway window needs its own `TD_SESSION`.** Without one it attaches to session 1's
   running host and spawns a real pane inside Parker's live session. Copy the shape of
-  `scripts/workbench-smoke.sh`: `setsid env TD_SESSION="wbsmoke$$" … "$TD" > log 2>&1 &`,
-  find the window by its title, kill it by pid, stop `serve --session $SESSION`, and remove
-  its surfaces directory.
+  `scripts/workbench-smoke.sh`: `scripts/lib/private-display.sh` gives the run a display
+  nobody can see and homes of its own, and `private_end` stops everything the run started,
+  known by its runtime folder and never by a program's name. A script that needs the
+  compositor itself uses `scripts/lib/hidden-window.sh`.
+- **A rig's picture must be checked for being a picture.** A window on a display with no
+  window manager is not drawn until something gives it a size, so `workbench-smoke.sh` said
+  "ok" five times over five black photographs on 2026-12-28. `private_window` sizes it and
+  `private_shot` fails on one flat colour.
+- **A window on a new cache starts the usage collector, and that reads every transcript on
+  the machine.** Seven staged windows left twenty of them running after they were closed.
+  `private_homes` puts a stand-in on the window's `PATH`; a rig of your own does the same.
 - **Launching a TD instance to see your own work is allowed.** Parker (2026-09-18): "the rule
   is basically always allow". Launch it cleanly: its own `TD_SESSION`, and, under the
   machine rule that no test opens a window on his desktop, on a private display or a

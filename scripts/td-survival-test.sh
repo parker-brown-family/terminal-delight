@@ -40,15 +40,13 @@
 #
 # Isolation, because this runs on the machine Terminal Delight is developed on:
 #
-#   * a private XDG_CONFIG_HOME, so it cannot see, adopt, write or delete any
-#     session of yours;
+#   * private XDG folders for settings, state, data and cache, so it cannot see,
+#     adopt, write or delete any session or record of yours;
 #   * a private XDG_RUNTIME_DIR, so its host sockets cannot land beside your
-#     real ones — with the Wayland socket symlinked in, because a window still
-#     has to reach the compositor;
-#   * the debug binary from this worktree, never whatever is on your PATH.
-#
-# What it cannot isolate is the screen. A window opens and is killed once per
-# cycle, on your display, and it will take focus while it is up.
+#     real ones;
+#   * the debug binary from this worktree, never whatever is on your PATH;
+#   * a display of its own (lib/private-display.sh). A window opens and is
+#     killed once per cycle, and none of them is on your desktop.
 
 set -uo pipefail
 
@@ -74,6 +72,7 @@ esac
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO="$(dirname "$HERE")"
+. "$HERE/lib/private-display.sh"
 BIN="${TD_BIN:-$REPO/app/target/debug/terminal-delight}"
 if [ ! -x "$BIN" ]; then
   echo "td-survival-test: no binary at $BIN — run: cd app && cargo build" >&2
@@ -101,7 +100,9 @@ fi
 
 MARK="td-survival-$$"
 RUN="$(mktemp -d "/tmp/${MARK}-XXXXXX")"
-SESSION="survival"
+# Its own name, because the host is stopped by it: two runs at once must not
+# stop each other's.
+SESSION="survival$$"
 # The sandbox below is for terminal-delight's own files. The shells this test
 # opens inherit it too, which is not what we meant — mise reads its global
 # configuration out of XDG_CONFIG_HOME and its trust database out of
@@ -116,18 +117,8 @@ export MISE_STATE_DIR="${MISE_STATE_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/m
 export MISE_DATA_DIR="${MISE_DATA_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/mise}"
 export MISE_CACHE_DIR="${MISE_CACHE_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/mise}"
 
-export XDG_CONFIG_HOME="$RUN/config"
-REAL_RUNTIME="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
-export XDG_RUNTIME_DIR="$RUN/run"
+private_homes "$RUN"
 mkdir -p "$XDG_CONFIG_HOME/terminal-delight/sessions" "$XDG_RUNTIME_DIR/terminal-delight"
-chmod 700 "$XDG_RUNTIME_DIR"
-# A window still has to reach the compositor, and Wayland finds its socket
-# relative to the runtime directory we have just replaced.
-if [ -n "${WAYLAND_DISPLAY:-}" ] && [ -e "$REAL_RUNTIME/$WAYLAND_DISPLAY" ]; then
-  ln -sf "$REAL_RUNTIME/$WAYLAND_DISPLAY" "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY"
-  [ -e "$REAL_RUNTIME/$WAYLAND_DISPLAY.lock" ] &&
-    ln -sf "$REAL_RUNTIME/$WAYLAND_DISPLAY.lock" "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY.lock"
-fi
 
 SOCKET="$XDG_RUNTIME_DIR/terminal-delight/session-$SESSION.sock"
 STATE="$XDG_CONFIG_HOME/terminal-delight/sessions/$SESSION.toml"
@@ -136,21 +127,15 @@ GUI_LOG="$RUN/gui.log"
 HOST_LOG="$XDG_RUNTIME_DIR/terminal-delight/session-$SESSION.log"
 
 cleanup() {
-  [ -n "${GUI_PID:-}" ] && kill -9 "$GUI_PID" 2>/dev/null
-  type kill_scene >/dev/null 2>&1 && kill_scene
-  # the host, if one is running: ask, then insist
-  if [ -S "$SOCKET" ]; then
-    printf '{"verb":"hello","proto":1,"kind":"tool"}\n{"verb":"shutdown"}\n' |
-      timeout 2 node "$RUN/say.mjs" "$SOCKET" >/dev/null 2>&1
-  fi
-  pkill -9 -f "serve --session $SESSION" 2>/dev/null
   if [ "$KEEP" = "1" ]; then
+    private_end
     echo "td-survival-test: kept $RUN" >&2
   else
-    rm -rf "$RUN"
+    private_end "$RUN"
   fi
 }
 trap cleanup EXIT INT TERM
+private_display
 
 # ---------------------------------------------------------------- the client --
 # One control conversation per invocation: connect, greet, send the verbs on
@@ -299,12 +284,9 @@ alive() { kill -0 "$1" 2>/dev/null; }
 #
 # The editor carries the run's own sentinel path in its arguments, so it names
 # itself. The monitor takes no argument that could carry a marker, so it is
-# identified by exclusion: every one of them running before this started is
-# remembered, and the one that appears afterwards is the one this harness
-# staged. Matching it by name alone would have this script report that a
-# person's own btop survived a window it was never in.
-PRE_MONITORS=" $(pgrep -x "$MONITOR_BIN" 2>/dev/null | tr '\n' ' ') "
-
+# known by the runtime folder it was started with, which only this run has.
+# Matching it by name would have this script report that a person's own btop
+# survived a window it was never in, and then kill it.
 vim_pid() { pgrep -f -- "$EDITOR_BIN $SENTINEL" 2>/dev/null | head -1; }
 
 agent_pid() { pgrep -f -- "$RUN/bin/claude" 2>/dev/null | head -1; }
@@ -312,16 +294,7 @@ agent_pid() { pgrep -f -- "$RUN/bin/claude" 2>/dev/null | head -1; }
 # The note the layout staged, as it stands in the file the window writes back.
 note_survives() { grep -q "$MARK note" "$STATE" 2>/dev/null; }
 
-htop_pid() {
-  local p
-  for p in $(pgrep -x "$MONITOR_BIN" 2>/dev/null); do
-    case "$PRE_MONITORS" in
-      *" $p "*) ;;
-      *) echo "$p"; return 0 ;;
-    esac
-  done
-  return 1
-}
+htop_pid() { private_pid "$MONITOR_BIN"; }
 
 scene_is_up() {
   [ -n "$(vim_pid)" ] && [ -n "$(htop_pid)" ] && [ -n "$(agent_pid)" ]
