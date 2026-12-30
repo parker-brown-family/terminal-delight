@@ -495,14 +495,23 @@ fn empty_claude_composer_at(rows: &[String]) -> Option<usize> {
 }
 
 /// The first row a question to the person can be on. Claude Code draws its
-/// empty input box only while nothing is asking: a permission prompt, a
-/// question or a plan to approve takes the box's place. So the words of a
-/// question above an empty box are the agent's own prose, scrolled up into
-/// history. A writer that ended its turn with "I'm waiting for your findings
-/// or the request to commit" read as blocked, and its director's prompt
-/// waited ten minutes and failed (#1527).
+/// input box only while nothing is asking: a permission prompt, a question or
+/// a plan to approve takes the box's place. So the words of a question above
+/// the box are the agent's own prose, scrolled up into history. A writer that
+/// ended its turn with "I'm waiting for your findings or the request to
+/// commit" read as blocked, and its director's prompt waited ten minutes and
+/// failed (#1527).
+///
+/// The box need not be empty. At rest Claude Code fills it with a grey guess
+/// at the person's next words, which reads here as text like any other. Two
+/// agents whose last message said the wait "for your notes" had been stopped
+/// read as blocked over such a guess (2026-12-30), and notes sent to them
+/// would have waited up to twelve hours.
 fn asking_from(rows: &[String]) -> usize {
-    empty_claude_composer_at(rows).map_or(0, |i| i + 1)
+    claude_box_at(rows)
+        .map(|(_, end)| end + 1)
+        .max(empty_claude_composer_at(rows).map(|i| i + 1))
+        .unwrap_or(0)
 }
 
 /// Claude Code's input box, words in it or not: a rule of `─`, a `❯` row that
@@ -1246,6 +1255,59 @@ mod tests {
         let mut stale = finished[..9].to_vec();
         stale.extend_from_slice(&dialog[1..]);
         assert_eq!(parse_status_line(&rows(&stale)).state, AgentState::Blocked);
+    }
+
+    /// The Stephanie agent's last screen on 2026-12-30: a reply that says a
+    /// wait "for your notes" was stopped, and Claude Code's own grey guess at
+    /// the next message in the box. That is an agent at rest, to the badge and
+    /// to a prompt waiting to be typed. A dialog drawn below such a box, or in
+    /// place of it, still asks.
+    ///
+    /// Mutation-tested: looking past an empty box only (the old rule) fails it
+    /// at its first assertion.
+    #[test]
+    fn a_question_in_prose_above_a_suggested_prompt_is_not_blocked() {
+        use crate::prompt::Seen;
+        let rule = "\u{2500}".repeat(40);
+        let finished = [
+            "  This computer ran low on memory, so Claude Code stopped the background job that was waiting for your notes. I haven't",
+            "  restarted it.",
+            "",
+            "\u{273b} Worked for 19s \u{b7} done 10:30 PM",
+            "",
+            rule.as_str(),
+            "\u{276f} January 2, make the iPhone fix and open the pull request",
+            rule.as_str(),
+            "  \u{23f5}\u{23f5} auto mode on (shift+tab to cycle)",
+        ];
+        let read = |screen: &[&str]| {
+            let screen = rows(screen);
+            let state = parse_status_line(&screen).state;
+            (state, Seen::of_screen(state, &screen))
+        };
+        assert_eq!(read(&finished), (AgentState::Idle, Seen::Ready));
+        for prose in [
+            "  Do you want to keep the 16 recordings?",
+            "  Would you like to see it first? (y/n)",
+        ] {
+            let mut screen = finished.to_vec();
+            screen[0] = prose;
+            assert_eq!(read(&screen), (AgentState::Idle, Seen::Ready), "{prose:?}");
+        }
+        let dialog = [
+            rule.as_str(),
+            " Bash command",
+            " Do you want to proceed?",
+            " \u{276f} 1. Yes",
+            "   2. No",
+        ];
+        let mut below = finished[..8].to_vec();
+        below.extend_from_slice(&dialog);
+        let mut instead = finished[..5].to_vec();
+        instead.extend_from_slice(&dialog);
+        for screen in [below, instead] {
+            assert_eq!(read(&screen), (AgentState::Blocked, Seen::Blocked));
+        }
     }
 
     #[test]
