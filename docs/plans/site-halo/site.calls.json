@@ -27,8 +27,15 @@
         "outcome": "carry-on",
         "reasons": []
       },
-      "status": "open",
-      "verdict": null
+      "status": "concurred",
+      "verdict": {
+        "at": "2026-12-30T00:04Z",
+        "via": "reported",
+        "note": "CONCUR ALL FULL SEND! <3 (one note, written on \"Where it is\")",
+        "follow_up": null,
+        "superseded_by": null,
+        "seen": []
+      }
     },
     {
       "id": "call-halo-s-glass-terminal-delight-s-own-typefaces",
@@ -55,8 +62,15 @@
         "outcome": "carry-on",
         "reasons": []
       },
-      "status": "open",
-      "verdict": null
+      "status": "concurred",
+      "verdict": {
+        "at": "2026-12-30T00:04Z",
+        "via": "reported",
+        "note": "CONCUR ALL FULL SEND! <3 (one note, written on \"Where it is\")",
+        "follow_up": null,
+        "superseded_by": null,
+        "seen": []
+      }
     },
     {
       "id": "call-the-omarchy-page-s-floating-theme-dock-goes",
@@ -83,8 +97,15 @@
         "outcome": "carry-on",
         "reasons": []
       },
-      "status": "open",
-      "verdict": null
+      "status": "concurred",
+      "verdict": {
+        "at": "2026-12-30T00:04Z",
+        "via": "reported",
+        "note": "CONCUR ALL FULL SEND! <3 (one note, written on \"Where it is\")",
+        "follow_up": null,
+        "superseded_by": null,
+        "seen": []
+      }
     },
     {
       "id": "call-a-photograph-of-the-app-leads",
@@ -111,8 +132,15 @@
         "outcome": "carry-on",
         "reasons": []
       },
-      "status": "open",
-      "verdict": null
+      "status": "concurred",
+      "verdict": {
+        "at": "2026-12-30T00:04Z",
+        "via": "reported",
+        "note": "CONCUR ALL FULL SEND! <3 (one note, written on \"Where it is\")",
+        "follow_up": null,
+        "superseded_by": null,
+        "seen": []
+      }
     }
   ]
 }
