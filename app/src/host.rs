@@ -608,6 +608,9 @@ pub struct Host {
     last_written: Mutex<Option<String>>,
     /// Control connections that asked to be told when something changes.
     watchers: Mutex<Vec<Arc<Conn>>>,
+    /// The windows connected now, by connection. One is here from its hello,
+    /// before it has attached a single pane.
+    windows: Mutex<std::collections::HashSet<u64>>,
     next_conn: AtomicU64,
     /// How many times each clock has come round. Nothing in production reads
     /// them; they are how a test tells a host that has backed off from one that
@@ -648,6 +651,7 @@ impl Host {
             layout: Mutex::new(None),
             last_written: Mutex::new(None),
             watchers: Mutex::new(Vec::new()),
+            windows: Mutex::default(),
             next_conn: AtomicU64::new(1),
             watches: AtomicU64::new(0),
             checkpoints: AtomicU64::new(0),
@@ -889,6 +893,14 @@ impl Host {
     /// Whether any client currently holds a pane's stream.
     pub fn attended(&self) -> bool {
         self.panes.held().values().any(|p| p.sink.held().is_some())
+    }
+
+    /// Whether a window has this session: one holds a pane's stream, or one
+    /// other than `asking` has said hello and not gone. Without the second, a
+    /// launch in the moment between a window's hello and its first pane read
+    /// the session as free and took its panes (issue 1651).
+    fn has_a_window(&self, asking: Option<u64>) -> bool {
+        self.attended() || self.windows.held().iter().any(|id| Some(*id) != asking)
     }
 
     /// Type into a pane.
@@ -1922,8 +1934,10 @@ fn serve_connection(host: &Arc<Host>, stream: UnixStream) {
         pid,
     ));
     control_loop(host, &conn, first, reader);
-    // However this connection ended, it is no longer anybody to push to.
+    // However this connection ended, it is no longer anybody to push to, and no
+    // longer a window.
     host.unwatch(conn.id);
+    host.windows.held().remove(&conn.id);
 }
 
 /// One control conversation: a verb in, a line out, until somebody hangs up.
@@ -2010,12 +2024,13 @@ fn handle_control_line(host: &Arc<Host>, line: &str, conn: Option<&Arc<Conn>>) -
                     if let Some(pid) = conn.and_then(|c| c.peer_pid) {
                         crate::hostproto::write_window_pid(&host.key, pid);
                     }
+                    host.windows.held().extend(conn.map(|c| c.id));
                 }
                 Reply::Hello {
                     proto: PROTO_VERSION,
                     session: host.key.clone(),
                     panes: host.pane_count(),
-                    attended: host.attended(),
+                    attended: host.has_a_window(conn.map(|c| c.id)),
                     // Read live rather than stored: a pid that came out of
                     // `getpid` cannot be stale, and the whole point of the
                     // field is that a caller compares it against its own
@@ -3507,6 +3522,25 @@ mod owning {
             host.list_panes()[0].attached,
             "a tool saying hello took the window's stream"
         );
+    }
+
+    /// A window has its session from its hello, before its first pane, and
+    /// until it goes. A tool's hello never counts as one.
+    #[test]
+    fn a_window_has_the_session_before_it_has_attached_a_pane() {
+        let dir = crate::testsync::Scratch::new("host-hello");
+        let path = dir.join("session-test.sock");
+        let host = cat_host(&path, 1);
+        let taken = || {
+            let (_client, tool) = connection(&host);
+            let said = say(&host, &tool, &hello_of(ClientKind::Tool));
+            matches!(said, Reply::Hello { attended: true, .. })
+        };
+        assert!(!taken() && !taken(), "only tools have asked");
+        let window = crate::hostctl::HostLink::attach_at(&path).expect("attach");
+        assert!(taken(), "a second window would take this one's panes");
+        drop(window);
+        assert!(crate::testsync::soon(|| !taken()), "it has gone");
     }
 
     /// A save of `layout`, as a client would send it.
