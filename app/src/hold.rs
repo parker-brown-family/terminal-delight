@@ -16,8 +16,9 @@
 
 use std::time::{Duration, Instant};
 
-/// Holdings kept at once. The eleventh evicts the oldest, whose payload is
-/// returned so the caller can drop it — which is what ends those shells.
+/// Holdings kept at once for a person, and as many again for the agents. The
+/// eleventh evicts the oldest, whose payload is returned so the caller can drop
+/// it — which is what ends those shells.
 ///
 /// A cap as well as a timer, because ordinary churn would otherwise hold a
 /// hundred process groups against a four-hour clock.
@@ -62,6 +63,8 @@ pub struct Holding<T> {
     pub panes: usize,
     pub taken: Instant,
     pub window: Duration,
+    /// Whose place it takes.
+    pub by: By,
     /// The tabs themselves. Never inspected here.
     pub payload: T,
 }
@@ -94,11 +97,25 @@ pub enum Recovered<T> {
     Unknown,
 }
 
+/// Who closed it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum By {
+    Person,
+    /// An agent, closing the team it started (`close_team`).
+    Agent,
+}
+
 /// Everything deleted and not yet gone, newest first.
+///
+/// **What an agent closes never ends what a person closed.** A person and the
+/// agents each have [`CAP`] places, and an eviction takes the oldest holding of
+/// whoever is over, so an orchestrator closing a large team can push out only
+/// its own (issue 1611).
 #[derive(Debug)]
 pub struct Trash<T> {
     items: Vec<Holding<T>>,
     next_id: u64,
+    closing: By,
 }
 
 /// Written out rather than derived, because a derived `Default` starts
@@ -116,7 +133,13 @@ impl<T> Trash<T> {
         Trash {
             items: Vec::new(),
             next_id: 1,
+            closing: By::Person,
         }
+    }
+
+    /// Whose closes the next ones are, until told otherwise.
+    pub fn closing_for(&mut self, by: By) {
+        self.closing = by;
     }
 
     /// Put a branch in, and hand back whatever had to be evicted to make room.
@@ -146,11 +169,14 @@ impl<T> Trash<T> {
                 panes,
                 taken: now,
                 window: window_for(panes),
+                by: self.closing,
                 payload,
             },
         );
-        while self.items.len() > CAP {
-            dropped.push(self.items.pop().expect("over cap").payload);
+        let theirs = |h: &Holding<T>| h.by == self.closing;
+        if self.items.iter().filter(|h| theirs(h)).count() > CAP {
+            let oldest = self.items.iter().rposition(theirs).expect("over cap");
+            dropped.push(self.items.remove(oldest).payload);
         }
         (id, dropped)
     }
@@ -385,6 +411,71 @@ mod tests {
         }
         let order: Vec<&str> = trash.live_items(now).map(|h| h.label.as_str()).collect();
         assert_eq!(order, vec!["third", "second", "first"]);
+    }
+
+    /// Over 20,000 random runs of closes by either, recoveries and waits: an
+    /// agent's close never ends a person's holding that still had time, a
+    /// person always has their ten newest, and every payload comes out once.
+    #[test]
+    fn an_agents_closes_never_end_what_a_person_closed() {
+        let mut full = 0;
+        for seed in 1..=20_000 {
+            let mut rng = crate::fuzz::Rng::new(seed);
+            let (mut trash, mut now) = (Trash::<(By, usize)>::new(), t0());
+            let mut held: Vec<(u64, By, usize, Instant)> = vec![];
+            let mut gone = std::collections::HashSet::new();
+            for n in 0..60 {
+                match rng.below(12) {
+                    0 => now += Duration::from_secs(60 * rng.below(40) as u64),
+                    1 if !held.is_empty() => {
+                        let at = rng.below(held.len());
+                        // One whose time is up is not handed back, and comes
+                        // out with a later close.
+                        if let Recovered::Ok(h) = trash.recover(held[at].0, now) {
+                            assert!(gone.insert(h.payload.1), "seed {seed}");
+                            held.swap_remove(at);
+                        }
+                    }
+                    k => {
+                        let by = if k < 6 { By::Person } else { By::Agent };
+                        let panes = 1 + rng.below(4);
+                        full += usize::from(
+                            trash.live_items(now).filter(|h| h.by == By::Person).count() == CAP
+                                && by == By::Agent,
+                        );
+                        trash.closing_for(by);
+                        let (id, out) =
+                            trash.take(Kind::Task, n.to_string(), 1, panes, (by, n), now);
+                        held.push((id, by, n, now + window_for(panes)));
+                        for (whose, ended) in out {
+                            assert!(gone.insert(ended), "seed {seed}: {ended} came out twice");
+                            let until = held.iter().find(|h| h.2 == ended).expect("held").3;
+                            assert!(
+                                whose == by || until < now,
+                                "seed {seed}: {by:?} ended {ended}, closed by {whose:?}"
+                            );
+                            held.retain(|h| h.2 != ended);
+                        }
+                    }
+                }
+                for by in [By::Person, By::Agent] {
+                    let mut due: Vec<_> = held
+                        .iter()
+                        .filter(|h| h.1 == by && h.3 >= now)
+                        .map(|h| h.2)
+                        .collect();
+                    due.sort_unstable_by(|a, b| b.cmp(a));
+                    let offered: Vec<_> = trash
+                        .live_items(now)
+                        .filter(|h| h.by == by)
+                        .map(|h| h.payload.1)
+                        .collect();
+                    assert!(offered.len() <= CAP, "seed {seed}");
+                    assert_eq!(offered, due, "seed {seed} step {n}: {by:?}");
+                }
+            }
+        }
+        assert!(full > 1_000, "a full trash must be reached: {full}");
     }
 
     /// The eleventh deletion ends the oldest one's shells, and hands them back
