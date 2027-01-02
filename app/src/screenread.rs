@@ -562,7 +562,10 @@ pub fn row_is_working(text: &str) -> bool {
 pub(crate) fn codex_working_row(text: &str) -> bool {
     let t = text.trim_start();
     let bulleted = t.strip_prefix(['\u{2022}', '\u{25e6}']);
-    let Some((words, inner)) = bulleted.unwrap_or(t).trim_start().split_once(" (") else {
+    // The last bracket: `Starting MCP servers (1/3): gmail (3s • esc to interrupt)`.
+    let said = bulleted.unwrap_or(t).trim_start();
+    let said = said.split_once(" \u{b7} ").map_or(said, |(row, _note)| row);
+    let Some((words, inner)) = said.rsplit_once(" (") else {
         return false;
     };
     let clock = inner
@@ -587,10 +590,12 @@ pub(crate) fn codex_working_row(text: &str) -> bool {
     let one_word = words.len() >= 4
         && words.ends_with("ing")
         && words.chars().all(|c| c.is_ascii_alphabetic());
-    // A title, not a sentence that ends in a quotation of this row.
+    // A heading, not a sentence that ends in a quotation of this row. Codex takes
+    // headings from the model and from its own notices, so they hold file names
+    // and colons: `Booting MCP server: {name}`.
     let title = words.starts_with(char::is_uppercase)
-        && words.chars().count() <= 60
-        && !words.contains(['.', '"', '\u{2022}', ':', ';']);
+        && !words.contains(['"', '\u{2022}'])
+        && !words.contains(". ");
     elapsed && noted && title && (hint || (one_word && bulleted.is_some()))
 }
 

@@ -194,7 +194,13 @@ fn claude_box(r: &mut Rng, width: usize) -> Vec<String> {
     vec![rule.clone(), cut(pick(r, &words), width), rule]
 }
 
-fn claude(r: &mut Rng, truth: AgentState, width: usize, rows: &mut Vec<String>) {
+fn claude(
+    r: &mut Rng,
+    truth: AgentState,
+    width: usize,
+    rows: &mut Vec<String>,
+    doubtful: &mut bool,
+) {
     let rule = "\u{2500}".repeat(width);
     let frame = pick(
         r,
@@ -244,7 +250,17 @@ fn claude(r: &mut Rng, truth: AgentState, width: usize, rows: &mut Vec<String>) 
                     "Thinking\u{2026} (esc to interrupt)",
                 ],
             );
-            rows.push(cut(&format!("{frame} {doing}"), width));
+            let line = format!("{frame} {doing}");
+            rows.push(if line.chars().count() <= width {
+                line
+            } else {
+                format!("{}\u{2026}", cut(&line, width - 1))
+            });
+            if r.below(12) == 0 {
+                *doubtful = true;
+                rows.push(String::new());
+                rows.push(cut("\u{276f} and then the docs", width));
+            }
             if r.below(2) == 0 {
                 rows.push(cut(
                     "  \u{23bf}  Tip: Use /btw to ask a side question",
@@ -315,7 +331,13 @@ fn claude(r: &mut Rng, truth: AgentState, width: usize, rows: &mut Vec<String>) 
     }
 }
 
-fn codex(r: &mut Rng, truth: AgentState, width: usize, rows: &mut Vec<String>) {
+fn codex(
+    r: &mut Rng,
+    truth: AgentState,
+    width: usize,
+    rows: &mut Vec<String>,
+    doubtful: &mut bool,
+) {
     let composer = |r: &mut Rng| {
         let hint = [
             "\u{203a} Ask Codex to do anything",
@@ -343,10 +365,39 @@ fn codex(r: &mut Rng, truth: AgentState, width: usize, rows: &mut Vec<String>) {
                     "\u{2022} Working (0s \u{2022} esc to interrupt)",
                     "\u{25e6} Working (1h 04m 07s \u{2022} esc to interrupt) \u{b7} 1 background terminal running",
                     "\u{2022} Mapping it (1m 04s \u{2022} esc to interrupt)",
+                    "\u{2022} Booting MCP server: lean-ctx (3s \u{2022} esc to interrupt)",
+                    "\u{2022} Starting MCP servers (1/3): gmail, easel (3s \u{2022} esc to interrupt)",
+                    "\u{2022} Inspecting how hud.rs reads the rows a narrow pane cuts (1m 04s \u{2022} esc to interrupt)",
+                    "\u{2022} Undoing the last change (3s)",
                 ],
             );
-            rows.push(cut(doing, width));
+            let odd = r.below(12) == 0;
+            let doing = if odd {
+                pick(
+                    r,
+                    &[
+                        "\u{2022} Fixing the \"esc\" hint. Then the docs (1m 04s \u{2022} esc to interrupt)",
+                        "\u{2022} inspecting it (3s \u{2022} esc to interrupt)",
+                    ],
+                )
+            } else {
+                doing
+            };
+            // Codex ends a row it cut with a `\u{2026}`, and then it may not say.
+            let fits = doing.chars().count() <= width;
+            *doubtful |= !fits || odd || doing.ends_with("(3s)");
+            rows.push(if fits {
+                doing.to_string()
+            } else {
+                format!("{}\u{2026}", cut(doing, width - 1))
+            });
             rows.push(String::new());
+            if r.below(12) == 0 {
+                *doubtful = true;
+                rows.push(cut("\u{2022} Queued follow-up inputs", width));
+                rows.push(cut("  \u{21b3} and then the docs", width));
+                rows.push(String::new());
+            }
             rows.extend(composer(r));
         }
         AgentState::Blocked => {
@@ -420,8 +471,8 @@ fn screen(r: &mut Rng) -> Screen {
     let (mut rows, opens) = history(r, who, width, &mut doubtful);
     let above = rows.len();
     match who {
-        Who::Claude => claude(r, truth, width, &mut rows),
-        Who::Codex => codex(r, truth, width, &mut rows),
+        Who::Claude => claude(r, truth, width, &mut rows, &mut doubtful),
+        Who::Codex => codex(r, truth, width, &mut rows, &mut doubtful),
     }
     // A short pane shows the bottom of this, its furniture whole.
     let gone = r.below(above + 1);

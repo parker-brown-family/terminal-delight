@@ -310,9 +310,18 @@ pub fn turn_on_screen(rows: &[String]) -> Turn {
                 Turn::Unsure
             }
         }
+        // Codex cuts its status row with a `…` where the pane ends, which can be
+        // before the clock, and in some turns leaves out the interrupt hint. And
+        // it lists queued messages only while there is a turn for them to wait on.
+        Some(_) if !claude && may_be_codex_status(above) => Turn::Unsure,
         // Only a row at the left edge, where the program draws its own, leaves
         // a doubt. An indented one is inside a reply or a tool's output.
-        _ if above.iter().any(|r| is_program_turn_row(r)) => Turn::Unsure,
+        _ if above
+            .iter()
+            .any(|r| is_program_turn_row(r) || is_cut_spinner(r)) =>
+        {
+            Turn::Unsure
+        }
         _ => Turn::Stopped,
     }
 }
@@ -363,6 +372,49 @@ fn opens_an_agents_row(row: &str) -> bool {
 fn is_program_turn_row(row: &str) -> bool {
     !row.starts_with(char::is_whitespace)
         && (is_live_spinner(row) || crate::screenread::codex_working_row(row))
+}
+
+/// A spinner line a narrow pane cut before its clock: a frame at the left edge
+/// and a `…`. A finished turn's line has none.
+fn is_cut_spinner(row: &str) -> bool {
+    row.starts_with(is_spinner_frame) && row.contains('\u{2026}')
+}
+
+/// The last row above Codex's composer, where it could be a turn in flight and
+/// does not say so outright. A row with a wrapped line under it is a reply: what
+/// Codex hangs under its status row opens with a `└`.
+fn may_be_codex_status(above: &[String]) -> bool {
+    let Some(at) = above
+        .iter()
+        .rposition(|r| r.starts_with(|c: char| !c.is_whitespace()))
+    else {
+        return false;
+    };
+    let queue = [
+        "\u{2022} Queued follow-up",
+        "\u{2022} Messages to be submitted",
+    ];
+    let t = above[at].trim_end();
+    if queue.iter().any(|q| t.starts_with(q)) {
+        return true;
+    }
+    let under = above.get(at + 1).map_or("", |r| r.trim());
+    if !(under.is_empty() || under.starts_with('\u{2514}')) {
+        return false;
+    }
+    if !t.starts_with(['\u{2022}', '\u{25e6}']) {
+        return false;
+    }
+    let bare_clock = t
+        .strip_suffix(')')
+        .and_then(|r| r.rsplit_once(" ("))
+        .is_some_and(|(_, c)| {
+            c.split(' ').all(|p| {
+                let n = p.trim_end_matches(['h', 'm', 's']);
+                n.len() + 1 == p.len() && n.chars().all(|c| c.is_ascii_digit())
+            })
+        });
+    t.ends_with('\u{2026}') || bare_clock || t.ends_with(" \u{2022} esc to interrupt)")
 }
 
 fn says_interrupt(row: &str) -> bool {
@@ -1229,6 +1281,40 @@ mod tests {
             None,
             "nothing in flight at the prompt"
         );
+    }
+
+    /// Codex puts the model's own headings and its own notices on its status
+    /// row, and cuts the row where the pane ends. None of these is an agent at
+    /// rest. A reply that ends by quoting the row is not a turn either.
+    #[test]
+    fn a_codex_status_row_is_never_an_agent_at_rest() {
+        let says = |row: &str| {
+            let r = [
+                row,
+                "",
+                "\u{203a} Ask Codex to do anything",
+                "",
+                "  gpt-6.2-astra high \u{b7} ~/work",
+            ];
+            turn_on_screen(&r.map(String::from))
+        };
+        for row in [
+            "\u{2022} Booting MCP server: lean-ctx (3s \u{2022} esc to interrupt)",
+            "\u{2022} Starting MCP servers (1/3): gmail, easel (3s \u{2022} esc to interrupt)",
+            "\u{2022} Inspecting hud.rs parsing (1m 04s \u{2022} esc to interrupt)",
+        ] {
+            assert_eq!(says(row), Turn::Running, "{row}");
+        }
+        for row in [
+            "\u{2022} Undoing changes (3s)",
+            "\u{2022} Investigating rendering co\u{2026}",
+            "\u{2022} Investigating rendering (1m\u{2026}",
+            "\u{2022} fixing the \"esc\" hint (3s \u{2022} esc to interrupt)",
+            "\u{2022} It is fixed. The row reads Working (3s \u{2022} esc to interrupt)",
+        ] {
+            assert_eq!(says(row), Turn::Unsure, "{row}");
+        }
+        assert_eq!(says("\u{2022} It is fixed (see above)."), Turn::Stopped);
     }
 
     /// The same screen at a width that keeps the footer whole. Both halves of
