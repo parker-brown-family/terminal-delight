@@ -80,6 +80,8 @@ reaches 1.0. Until then, `0.x` minor bumps may include breaking changes.
   to answer that it was done.
 - **A window that has gone no longer counts as a second window** when an agent's call
   names none.
+- **An agent that closes its team leaves your trash alone.** What agents close has ten
+  places of its own, so it no longer ends the oldest thing you closed (#1611).
 - **Two Codex agents in one folder are marked uncertain** when they are in different
   windows, too. Each window used to be sure, and one was wrong.
 - **An answer with quotation marks in it is recorded whole.**

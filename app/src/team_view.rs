@@ -382,6 +382,9 @@ impl Workspace {
         let held_closed = doomed
             .iter()
             .any(|m| m.focus_handle(cx).contains_focused(window, cx));
+        // In the agents' own places, so a large team pushes out nothing a
+        // person closed and may still want back (issue 1611).
+        self.trash.closing_for(crate::hold::By::Agent);
         while let Some(member) = doomed.pop() {
             let Some(ti) = self.tab_with_leaf(member.entity_id()) else {
                 continue;
@@ -399,6 +402,7 @@ impl Workspace {
                 self.close_pane(member.entity_id(), window, cx);
             }
         }
+        self.trash.closing_for(crate::hold::By::Person);
         if let Some(h) = held.filter(|_| !held_closed) {
             window.focus(&h, cx);
             window.defer(cx, move |w, cx| w.focus(&h, cx));
@@ -1124,10 +1128,41 @@ mod tests {
             assert!(!err && text.contains("Closing 1"), "{text}");
             assert_eq!(ws.team.closing.len(), 1);
         });
-        // The window's own pass may already have closed it; this is that
+        // A person's own closes fill the trash, and the team's goes in beside
+        // them. The window's own pass may already have closed it; this is that
         // pass, run once more for certain.
-        cx.update(|w, cx| ws.update(cx, |ws, cx| ws.team_close_drain(w, cx)));
+        let mut persons = vec![];
+        cx.update(|w, cx| {
+            ws.update(cx, |ws, cx| {
+                for n in 0..crate::hold::CAP {
+                    let held = Retired::Branch(crate::Deleted {
+                        tabs: vec![],
+                        groups: vec![],
+                        project: None,
+                        held_active: None,
+                    });
+                    let (id, out) = ws.trash.take(
+                        crate::hold::Kind::Task,
+                        n.to_string(),
+                        1,
+                        1,
+                        held,
+                        Instant::now(),
+                    );
+                    assert!(out.is_empty(), "the person's own ten fit");
+                    persons.push(id);
+                }
+                ws.team_close_drain(w, cx)
+            })
+        });
         ws.update(cx, |ws, cx| {
+            let now = Instant::now();
+            let held: Vec<u64> = ws.trash.live_items(now).map(|h| h.id).collect();
+            assert!(
+                persons.iter().all(|id| held.contains(id)),
+                "close_team pushed out a person's close: {persons:?} of {held:?}"
+            );
+            assert_eq!(held.len(), persons.len() + 1, "and the team's is held too");
             assert_eq!(ws.tabs.len(), tabs_before - 1, "its tab went to the trash");
             assert!(ws.tab_with_leaf(worker.entity_id()).is_none());
             assert_eq!(ws.team_live(cx), 0, "and it stopped counting");
