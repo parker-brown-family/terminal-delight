@@ -422,6 +422,14 @@ impl Workspace {
         let Some(attach) = &self.attach else {
             return Ok(());
         };
+        // The host writes the session from the layout it has been given, so
+        // the newest must be there before it is asked to stop.
+        if !self.let_saves_land() {
+            return Err(
+                "the session host is busy and has not taken the latest layout; try again in a moment"
+                    .into(),
+            );
+        }
         attach
             .link
             .shutdown()

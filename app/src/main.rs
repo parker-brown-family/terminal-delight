@@ -125,6 +125,7 @@ mod readrows;
 mod recover;
 mod relate_view;
 mod restricted;
+mod savelane;
 mod screenread;
 mod session;
 mod settings;
@@ -3631,6 +3632,10 @@ struct SlowSave {
     ticks: u32,
 }
 
+/// How long a closing window waits for its saves: one the host is still busy
+/// with, and the newest behind it, at an exchange's budget each.
+const SAVES_LAND_BUDGET: Duration = Duration::from_secs(10);
+
 /// Whether a failed exchange was the host being slow rather than saying no or
 /// being gone: the answer did not come within the budget. A socket read
 /// timeout on Linux is EAGAIN (`os error 11`), which std calls `WouldBlock`.
@@ -3659,6 +3664,39 @@ fn slow_save_asked(
             ticks: 0,
         }),
         None => None,
+    }
+}
+
+/// Note the host's answer to one save: what it means for the slow-save
+/// episode, and the line the log gets for it now, if any. `asked` is when the
+/// save was asked for.
+fn save_answered(
+    slow: &mut Option<SlowSave>,
+    answer: &std::io::Result<hostproto::Persisted>,
+    asked: std::time::SystemTime,
+    now: std::time::SystemTime,
+) -> Option<String> {
+    let was_slow = answer.as_ref().is_err_and(host_was_slow);
+    *slow = slow_save_asked(*slow, was_slow, asked);
+    match answer {
+        // Said out loud in the same words the local guard uses, because it
+        // means the same thing: what you just did to this session did not
+        // stick.
+        Ok(hostproto::Persisted::RefusedShrink {
+            had_leaves,
+            had_tabs,
+            offered_leaves,
+            offered_tabs,
+        }) => Some(format!(
+            "terminal-delight: REFUSED a session shrink \
+             ({had_leaves}->{offered_leaves} panes, {had_tabs}->{offered_tabs} tabs) \
+             — the session host kept what was on disk"
+        )),
+        Ok(hostproto::Persisted::Written { .. }) => None,
+        // Slow, not refused: the host has the layout queued, and the save
+        // watch says once what became of it (`slow_save_tick`).
+        Err(_) if was_slow => None,
+        Err(err) => Some(save_refused_line(err, now)),
     }
 }
 
@@ -5931,9 +5969,6 @@ struct Workspace {
     /// resurrect them via the 🪦 dead-agents tool). Cleared by any real user
     /// save (which supersedes the staleness with intent).
     degraded: std::cell::Cell<bool>,
-    /// A save the session host has not answered in time, until the session
-    /// file says what became of it (`SlowSave`, issue 1579).
-    slow_save: std::cell::Cell<Option<SlowSave>>,
 }
 
 fn make_pane(window: &mut Window, cx: &mut Context<Workspace>) -> Entity<TerminalView> {
@@ -6311,6 +6346,18 @@ fn far_relink(link: &hostctl::HostLink) -> FarRelink {
 #[derive(Clone)]
 struct AttachCtx {
     link: Arc<hostctl::HostLink>,
+    /// The way layouts go to the host, off the thread that draws.
+    saves: Arc<savelane::SaveLane>,
+}
+
+impl AttachCtx {
+    fn new(link: Arc<hostctl::HostLink>) -> Self {
+        let to = link.clone();
+        let saves = savelane::SaveLane::new(move |ask: &savelane::Ask| {
+            to.save(LAYOUT_SCHEMA, ask.body.clone(), ask.allow_shrink)
+        });
+        Self { link, saves }
+    }
 }
 
 /// How often the rest-and-sleep policy looks at every pane.
@@ -7460,7 +7507,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Self {
         let (attach, live) = match host {
-            Some(hostctl::Reached { link, panes }) => (Some(AttachCtx { link }), panes),
+            Some(hostctl::Reached { link, panes }) => (Some(AttachCtx::new(link)), panes),
             None => (None, vec![]),
         };
         // A demo window restores its cloned layout from the throwaway demo state,
@@ -7860,7 +7907,6 @@ impl Workspace {
             next_ghost_id: 0,
             permit_shrink: std::cell::Cell::new(false),
             degraded: std::cell::Cell::new(false),
-            slow_save: std::cell::Cell::new(None),
         };
         // The collectors' cached JSON, off disk, before the first frame. Small
         // files that are already written; the numbers in them may be old, which
@@ -8330,6 +8376,18 @@ impl Workspace {
             async {}
         })
         .detach();
+        // The last layout is still on its way to the host when a close is that
+        // quick, and it goes with this process. Waited for here, where the wait
+        // holds up nobody.
+        cx.on_release(|ws, _| {
+            ws.let_saves_land();
+        })
+        .detach();
+        cx.on_app_quit(|ws, _| {
+            ws.let_saves_land();
+            async {}
+        })
+        .detach();
         // WORKBENCH: retention.
         //
         // Ten minutes, with the first pass immediate. The growth this bounds is
@@ -8647,12 +8705,13 @@ impl Workspace {
     ) {
         let why = self.save_blocked();
         // Before this tick's own save, so a resave counts toward the episode.
-        if let Some(slow) = self.slow_save.get() {
+        let saves = self.attach.as_ref().map(|ctx| &ctx.saves);
+        if let Some((saves, slow)) = saves.and_then(|s| Some((s, s.slow()?))) {
             match slow_save_tick(slow, unsaved.len(), why, std::time::SystemTime::now()) {
-                Ok(next) => self.slow_save.set(Some(next)),
+                Ok(next) => saves.set_slow(Some(next)),
                 Err(line) => {
                     eprintln!("{line}");
-                    self.slow_save.set(None);
+                    saves.set_slow(None);
                 }
             }
         }
@@ -10199,9 +10258,13 @@ impl Workspace {
     fn save(&self, cx: &App) {
         #[cfg(test)]
         self.saves_asked.set(self.saves_asked.get() + 1);
-        if self.save_blocked().is_some() {
-            return;
+        if self.save_blocked().is_none() {
+            self.hand_over_the_layout(cx);
         }
+    }
+
+    /// [`Workspace::save`], once nothing stands in the way of it.
+    fn hand_over_the_layout(&self, cx: &App) {
         // A real (user-driven) save supersedes any reap staleness: the user has
         // engaged with the current tree, so it becomes the new truth.
         self.degraded.set(false);
@@ -10220,39 +10283,29 @@ impl Workspace {
             // turns overwriting each other. Measured before it was believed: a
             // window and a host both writing left the window's tab rename gone
             // thirty seconds later.
-            Some(ctx) => {
-                let answer = ctx.link.save(LAYOUT_SCHEMA, body, allow_shrink);
-                let now = std::time::SystemTime::now();
-                let was_slow = answer.as_ref().is_err_and(host_was_slow);
-                self.slow_save
-                    .set(slow_save_asked(self.slow_save.get(), was_slow, now));
-                match answer {
-                    Ok(hostproto::Persisted::RefusedShrink {
-                        had_leaves,
-                        had_tabs,
-                        offered_leaves,
-                        offered_tabs,
-                    }) => {
-                        // Said out loud in the same words the local guard uses,
-                        // because it means the same thing: what you just did to
-                        // this session did not stick.
-                        eprintln!(
-                            "terminal-delight: REFUSED a session shrink \
-                         ({had_leaves}->{offered_leaves} panes, {had_tabs}->{offered_tabs} tabs) \
-                         — the session host kept what was on disk"
-                        );
-                    }
-                    Ok(hostproto::Persisted::Written { .. }) => {}
-                    // Slow, not refused: the host has the layout queued, and the
-                    // save watch says once what became of it (`slow_save_tick`).
-                    Err(_) if was_slow => {}
-                    Err(err) => eprintln!("{}", save_refused_line(&err, now)),
-                }
-            }
+            //
+            // Handed over and not waited for: this is the thread that draws,
+            // and a busy host takes seconds (`savelane`, issue 1623).
+            Some(ctx) => ctx.saves.ask(body, allow_shrink),
             None => {
                 persist_primary_state(&body, self.pane_count(), self.tabs.len(), allow_shrink);
             }
         }
+    }
+
+    /// Wait for the host to have every layout this window has asked it to
+    /// write. For a window that is about to close, or to stop its host: nothing
+    /// after that can save again. `false` when the host did not answer in time.
+    fn let_saves_land(&self) -> bool {
+        let Some(ctx) = &self.attach else { return true };
+        let landed = ctx.saves.flush(SAVES_LAND_BUDGET);
+        if !landed {
+            eprintln!(
+                "terminal-delight: the session host did not answer this window's last save \
+                 within {SAVES_LAND_BUDGET:?}"
+            );
+        }
+        landed
     }
 
     /// "Share a demo of this layout": clone the CURRENT live layout + appearance
@@ -55771,21 +55824,64 @@ cwd = "/z"
         assert_eq!((first, save_watch_step(0, n).0), (Resave, Fine));
     }
 
-    /// What `save` does with one answer from the host, as far as the log and
-    /// the slow-save episode go: the same two calls, in the same order.
+    /// The thread that draws hands a layout over and has its time back, however
+    /// busy the host; and a window that closes with a layout still on its way
+    /// waits for it (issue 1623).
+    #[gpui::test]
+    fn a_save_to_a_busy_host_does_not_hold_the_window(cx: &mut gpui::TestAppContext) {
+        let _warp = crate::warp::WARP_SERIAL
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let dir = crate::testsync::Scratch::new("busy-save");
+        let (ws, _host, cx) = attached_window(&dir, cx);
+        let got = Arc::new(Mutex::new(vec![]));
+        let log = got.clone();
+        let busy = savelane::SaveLane::new(move |ask: &savelane::Ask| {
+            std::thread::sleep(Duration::from_secs(1));
+            log.lock().unwrap().push(ask.allow_shrink);
+            Ok(hostproto::Persisted::Written {
+                leaves: 1,
+                tabs: 1,
+                merged: true,
+            })
+        });
+        ws.update(cx, |ws, cx| {
+            // Past `save_blocked`: another test hands this process's session
+            // over, and from then on it refuses every save.
+            ws.attach.as_mut().unwrap().saves = busy;
+            ws.hand_over_the_layout(cx);
+            let began = Instant::now();
+            ws.permit_shrink.set(true);
+            for _ in 0..5 {
+                ws.hand_over_the_layout(cx);
+            }
+            let held = began.elapsed();
+            assert!(held < Duration::from_millis(700), "held for {held:?}");
+            assert!(got.lock().unwrap().is_empty(), "the host was not busy");
+        });
+        cx.update(|w, _| w.remove_window());
+        drop(ws);
+        // The last window closing ends the app, and that is where it waits.
+        gpui::TestAppContext::quit(cx);
+        let got = got.lock().unwrap();
+        assert_eq!(got.last(), Some(&true), "the close went with the last save");
+        assert!(got.len() <= 2, "six saves went as {}", got.len());
+    }
+
+    /// What one answer from the host does to the log and the slow-save
+    /// episode.
     fn answer_a_save(
         slow: &mut Option<SlowSave>,
         log: &mut Vec<String>,
         answer: Result<(), std::io::Error>,
         now: std::time::SystemTime,
     ) {
-        let was_slow = answer.as_ref().is_err_and(host_was_slow);
-        *slow = slow_save_asked(*slow, was_slow, now);
-        if let Err(err) = answer {
-            if !was_slow {
-                log.push(save_refused_line(&err, now));
-            }
-        }
+        let answer = answer.map(|()| hostproto::Persisted::Written {
+            leaves: 1,
+            tabs: 1,
+            merged: true,
+        });
+        log.extend(save_answered(slow, &answer, now, now));
     }
 
     /// A real timed-out read on a Unix socket, the way the window's link to
@@ -55905,16 +56001,7 @@ cwd = "/z"
     }
 
     #[test]
-    fn the_window_saves_and_watches_through_the_slow_save_episode() {
-        let save = live_fn("fn save(");
-        assert!(
-            save.contains("slow_save_asked(") && save.contains("save_refused_line("),
-            "save must record a slow answer and time a refusal"
-        );
-        assert!(
-            !save.contains("eprintln!(\"terminal-delight: the session host would not save"),
-            "the untimed line is back"
-        );
+    fn the_window_watches_through_the_slow_save_episode() {
         assert!(
             live_fn("fn act_on_save_watch(").contains("slow_save_tick("),
             "without the watch, a slow save's outcome is never logged"
