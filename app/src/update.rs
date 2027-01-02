@@ -2285,6 +2285,7 @@ pub(crate) fn refusal(i: &Install) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testsync::Scratch;
 
     /// GitHub gives the newest 250 of a long comparison; the mark may be on
     /// an older commit than those.
@@ -2324,11 +2325,11 @@ mod tests {
         .unwrap()
     }
 
-    fn tmp(name: &str) -> PathBuf {
-        let d = std::env::temp_dir().join(format!("td-update-{name}-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&d);
-        fs::create_dir_all(&d).unwrap();
-        d
+    /// A home for one test. [`Scratch`] names it by thread as well as by word,
+    /// so two tests that pick the same word never share a folder, and it goes
+    /// when the test ends, passed or failed.
+    fn tmp(name: &str) -> Scratch {
+        Scratch::new(&format!("update-{name}"))
     }
 
     #[test]
@@ -2513,7 +2514,6 @@ mod tests {
             detect(&r, &loose, None, None),
             Install::Unknown { .. }
         ));
-        let _ = fs::remove_dir_all(&home);
     }
 
     /// The launcher is repointed in one rename and the old target is kept, so
@@ -2573,7 +2573,6 @@ mod tests {
         };
         let err = activate(&r, &stale, &new_bin, &new_bin, &o, None).unwrap_err();
         assert!(err.contains("changed"), "{err}");
-        let _ = fs::remove_dir_all(&home);
     }
 
     #[test]
@@ -2629,7 +2628,6 @@ mod tests {
         rollback(&r, &inst, &BuildInfo::this(), &Sessions::default()).unwrap();
         assert_eq!(fs::read(&image).unwrap(), b"old image");
         assert_eq!(fs::read(&kept).unwrap(), b"new image");
-        let _ = fs::remove_dir_all(&home);
     }
 
     /// An AppImage another window already updated is not the build this window
@@ -2685,7 +2683,6 @@ mod tests {
         let back = rollback(&r, &inst, &this, &Sessions::default()).unwrap();
         assert_eq!(fs::read(&image).unwrap(), b"put here by another window");
         assert_eq!(back.previous.expect("a way forward again").wire, None);
-        let _ = fs::remove_dir_all(&home);
     }
 
     /// The backup carries settings and the small records, never the bulky
@@ -2713,7 +2710,6 @@ mod tests {
             b"orgs"
         );
         assert!(!dir.join("state/conversations").exists());
-        let _ = fs::remove_dir_all(&home);
     }
 
     /// The backup of the last install is usually the previous build's too.
@@ -2739,7 +2735,6 @@ mod tests {
         }
         let left = fs::read_dir(backups_dir(&r)).unwrap().count();
         assert_eq!(left, KEEP_BACKUPS);
-        let _ = fs::remove_dir_all(&home);
     }
 
     /// `updates.toml` is written like every other settings file: through a
@@ -2757,7 +2752,6 @@ mod tests {
         assert_eq!(load_choices(&r).channel, Channel::Dev);
         let kept = r.config.join("updates.toml.unreadable");
         assert_eq!(fs::read_to_string(kept).unwrap(), "channel = dev");
-        let _ = fs::remove_dir_all(&home);
     }
 
     #[test]
@@ -2814,7 +2808,6 @@ mod tests {
             load_record(&r).pending.is_none(),
             "a changed file is dropped"
         );
-        let _ = fs::remove_dir_all(&home);
     }
 
     /// The cold-start path end to end on a launcher install: the staged image
@@ -2873,7 +2866,6 @@ mod tests {
         assert_eq!(rec.previous.unwrap().path, old);
         assert!(rec.last_backup.unwrap().join("config/theme.toml").is_file());
         assert!(!stage_dir.exists(), "the staged download is cleared");
-        let _ = fs::remove_dir_all(&home);
     }
 
     fn kept_of(a: Activated) -> PathBuf {
@@ -3081,7 +3073,6 @@ mod tests {
         assert_eq!(fs::read_link(&launcher).unwrap(), new);
         rollback(&r, &inst, &BuildInfo::this(), &Sessions::default()).unwrap();
         assert_eq!(fs::read_link(&launcher).unwrap(), old);
-        let _ = fs::remove_dir_all(&home);
     }
 
     /// A staged build is cancelled by everything that says the person moved
@@ -3152,7 +3143,6 @@ mod tests {
         rollback(&r, &inst_b, &BuildInfo::this(), &Sessions::default()).unwrap();
         assert!(load_record(&r).pending.is_none());
         assert!(!dir.exists());
-        let _ = fs::remove_dir_all(&home);
     }
 
     #[test]
@@ -3175,6 +3165,5 @@ mod tests {
         )
         .unwrap();
         assert_eq!(load_choices(&r).channel, Channel::Dev);
-        let _ = fs::remove_dir_all(&home);
     }
 }
