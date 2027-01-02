@@ -801,6 +801,12 @@ fn codex_rollouts_open(home: &std::path::Path) -> impl Iterator<Item = (i32, std
 pub struct Store {
     #[serde(default)]
     pub asleep: std::collections::BTreeMap<String, Asleep>,
+    /// Sleepers whose pane has no host number, by conversation: the session
+    /// host refused the pane while a window was restoring, so its shell is the
+    /// window's own (issue 1656). The saved leaf finds its record here by the
+    /// conversation its resume line names.
+    #[serde(default)]
+    pub unhosted: std::collections::BTreeMap<String, Asleep>,
     #[serde(default)]
     pub keep_awake: std::collections::BTreeSet<u64>,
     /// Keep warm, by pane: what a person chose and until when (`keepwarm.rs`).
@@ -816,26 +822,52 @@ pub struct Store {
     pub woke: Vec<WakeRecord>,
 }
 
+/// One pane a restore put in a saved leaf's place without the terminal that
+/// leaf had.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Restored {
+    /// The saved pane it stands in for, if any.
+    pub was: Option<u64>,
+    /// The number the host gave it. `None` when the host refused it and its
+    /// shell is the window's own.
+    pub now: Option<u64>,
+    /// Its agent's sleep, when the restore left it asleep.
+    pub asleep: Option<Asleep>,
+}
+
 impl Store {
     /// The same records under the numbers a restore just gave out.
     ///
-    /// `fresh` is every pane that restore started: the saved pane it stands in
-    /// for, if any, and its number now. A new host counts from 1, so an old
-    /// number can be another pane's new one; what was filed under either is
-    /// cleared before anything is filed again. A pane that was not started
-    /// fresh keeps its number and its records.
-    pub fn refiled(&self, fresh: &[(Option<u64>, u64)]) -> Store {
+    /// **A sleep this is told of is in the store it returns**, under the pane's
+    /// number if it has one and under its conversation if it has none. Losing
+    /// it would leave an agent nothing offers to wake.
+    ///
+    /// `fresh` is every pane that restore started. A new host counts from 1, so
+    /// an old number can be another pane's new one; what was filed under either
+    /// is cleared before anything is filed again. Which of them sleep is the
+    /// restore's to say, never read off an old number here. A pane that was not
+    /// started fresh keeps its number and its records.
+    pub fn refiled(&self, fresh: &[Restored]) -> Store {
         let mut next = self.clone();
-        for pane in fresh.iter().flat_map(|(was, now)| was.iter().chain([now])) {
+        // Only a pane of the window that has just opened can be without a
+        // number, and this restore has named every one of those.
+        next.unhosted.clear();
+        for pane in fresh.iter().flat_map(|r| r.was.iter().chain(&r.now)) {
             next.asleep.remove(&pane.to_string());
             next.keep_warm.remove(&pane.to_string());
             next.keep_awake.remove(pane);
         }
-        for (was, now) in fresh {
-            let Some(was) = was else { continue };
-            if let Some(asleep) = self.asleep.get(&was.to_string()) {
+        for Restored { was, now, asleep } in fresh {
+            let Some(now) = now else {
+                if let Some(asleep) = asleep {
+                    next.unhosted.insert(asleep.session.clone(), asleep.clone());
+                }
+                continue;
+            };
+            if let Some(asleep) = asleep {
                 next.asleep.insert(now.to_string(), asleep.clone());
             }
+            let Some(was) = was else { continue };
             if let Some(warm) = self.keep_warm.get(&was.to_string()) {
                 next.keep_warm.insert(now.to_string(), warm.clone());
             }
@@ -844,6 +876,26 @@ impl Store {
             }
         }
         next
+    }
+
+    /// The sleep of a saved leaf: the one filed under its pane's number if that
+    /// is its conversation's, else the one filed for its conversation anywhere.
+    ///
+    /// The second look is for a leaf whose number says nothing. A host refused
+    /// its pane, so it has none; or the window died between writing these
+    /// records under new numbers and writing the layout that names them, so it
+    /// still has an old one. `conversation` is `None` when the leaf's line names
+    /// none, and then the number is all there is to go by.
+    pub fn sleep_of(&self, pane: Option<u64>, conversation: Option<&str>) -> Option<&Asleep> {
+        pane.and_then(|pane| self.asleep.get(&pane.to_string()))
+            .filter(|a| conversation.is_none_or(|c| c == a.session))
+            .or_else(|| {
+                let conversation = conversation?;
+                self.unhosted
+                    .values()
+                    .chain(self.asleep.values())
+                    .find(|a| a.session == conversation)
+            })
     }
 }
 
@@ -1057,7 +1109,18 @@ mod tests {
             store.asleep.insert(pane.to_string(), asleep(session));
         }
         store.keep_awake.insert(9);
-        let next = store.refiled(&[(Some(2), 1), (Some(3), 2), (Some(9), 3), (None, 4)]);
+        let started = |was: Option<u64>, now| Restored {
+            was,
+            now: Some(now),
+            asleep: was.and_then(|was| store.sleep_of(Some(was), None).cloned()),
+        };
+        let fresh = [
+            started(Some(2), 1),
+            started(Some(3), 2),
+            started(Some(9), 3),
+            started(None, 4),
+        ];
+        let next = store.refiled(&fresh);
         let filed: Vec<(&str, &str)> = next
             .asleep
             .iter()

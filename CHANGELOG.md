@@ -73,6 +73,9 @@ reaches 1.0. Until then, `0.x` minor bumps may include breaking changes.
   repeating or one-time job says it is idle between runs, so it was put to rest
   and then to sleep, and the job never ran. It now stays awake until the job is
   cancelled, has run its one time or has expired (#1670).
+- **A sleeping agent stays asleep when the session host has no room for its tab.** The
+  window used to open a local terminal there and start the agent in it. It now comes
+  back asleep, and a key wakes it once there is room (#1656).
 - **A tab operation with a misspelled key is refused, with the key's name.** It used
   to answer that it was done.
 - **A window that has gone no longer counts as a second window** when an agent's call

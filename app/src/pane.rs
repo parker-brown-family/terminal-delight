@@ -5032,10 +5032,12 @@ impl TerminalView {
     /// captured from the kernel for the workspace snapshot.
     pub fn runtime(&self) -> crate::session::PaneRuntime {
         let live = self.live_runtime();
-        if self.pane_id.is_none() {
+        if self.pane_id.is_none() && self.rest.dormancy.asleep().is_none() {
             // A terminal of our own: today's answer, unchanged. A recipe that
             // has stopped being true here stops being written, which is what
-            // the dead-agent reaping downstream expects.
+            // the dead-agent reaping downstream expects. A sleeper's has not:
+            // its agent is not running because it is asleep, and the line is
+            // how the next window finds the sleep again (`hold_sleeper`).
             return live;
         }
         // A terminal a host owns. The reading is taken through /proc from
@@ -5065,6 +5067,27 @@ impl TerminalView {
             // the root directory running nothing.
             (_, None) => crate::session::PaneRuntime::default(),
         }
+    }
+
+    /// Show a sleeping agent in this pane, whose shell is the window's own and
+    /// has been told nothing: the session host refused the pane it would have
+    /// slept in (issue 1656). `line` is the resume line the session file held.
+    ///
+    /// The line must name the conversation, because that is all the next window
+    /// has to find the sleep by; one that names none is replaced.
+    pub(crate) fn hold_sleeper(&mut self, asleep: crate::agentrest::Asleep, line: Option<String>) {
+        let names_it = |line: &String| {
+            crate::session::resume_session_id(line).as_deref() == Some(asleep.session.as_str())
+        };
+        let resume = line
+            .filter(names_it)
+            .unwrap_or_else(|| match asleep.program.as_deref() {
+                Some("CODEX") => format!("codex resume {}", asleep.session),
+                _ => format!("claude --resume {}", asleep.session),
+            });
+        self.staged.resume = Some(resume);
+        self.rest.gate.set_blocked(true);
+        self.rest.dormancy = crate::agentrest::Dormancy::Asleep(asleep);
     }
 
     /// Explicit user close for a terminal this window owns. Dropping a replica
