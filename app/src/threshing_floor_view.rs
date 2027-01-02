@@ -7679,7 +7679,8 @@ fn model_line(program: &str, model: Option<&str>, effort: Option<&str>, unknown:
 /// before `mod` hid the module from them.
 #[cfg(test)]
 pub(crate) use tests::{
-    fixture as floor_test_fixture, prompt_scratch, prompt_ticks_until, prompt_worker,
+    fixture as floor_test_fixture, prompt_scratch, prompt_ticks_until, prompt_worked_through,
+    prompt_worker,
 };
 
 #[cfg(test)]
@@ -12657,9 +12658,13 @@ mod tests {
 
     /// A stand-in agent for the prompt tests: it asks for bracketed paste,
     /// draws Claude Code's idle footer, writes every line it is handed to
-    /// `log`, and for a line carrying GO shows a working turn for a second and
-    /// comes back to rest. `first` is what it draws instead of the footer, to
-    /// stand in for a screen that must not be typed into.
+    /// `log`, and for a line carrying GO shows a working turn for as long as
+    /// `log` has a `.hold` file beside it, then comes back to rest. It keeps no
+    /// clock: a window under load can look less often than any turn a test
+    /// would care to wait for, and a turn nobody saw leaves the prompt open.
+    /// A test that needs the turn seen holds it, or uses
+    /// [`prompt_worked_through`]. `first` is what it draws instead of the
+    /// footer, to stand in for a screen that must not be typed into.
     pub(crate) fn prompt_worker(
         ws: &Entity<Workspace>,
         cx: &mut gpui::VisualTestContext,
@@ -12669,7 +12674,7 @@ mod tests {
         let script = format!(
             "printf '\\033[?2004h\\033[2J\\033[H{first}\\n'; \
              while IFS= read -r l; do printf '%s\\n' \"$l\" >> '{log}'; \
-             case \"$l\" in *GO*) printf '\\033[2J\\033[Hesc to interrupt\\n'; if [ -e '{log}.hold' ]; then while [ -e '{log}.hold' ]; do sleep 0.05; done; else sleep 1; fi; \
+             case \"$l\" in *GO*) printf '\\033[2J\\033[Hesc to interrupt\\n'; while [ -e '{log}.hold' ]; do sleep 0.05; done; \
              printf '\\033[2J\\033[HFAKE_DONE\\n? for shortcuts\\n';; esac; done",
             log = log.display()
         );
@@ -12738,6 +12743,29 @@ mod tests {
             }
             std::thread::sleep(std::time::Duration::from_millis(100));
         }
+    }
+
+    /// Tick a prompt to its end, keeping the stand-in agent of `log` at work
+    /// until the window has seen it working. Call it before the prompt's Enter
+    /// and with the agent at rest: only these ticks type, so the hold is down
+    /// before the turn can begin.
+    pub(crate) fn prompt_worked_through(
+        ws: &Entity<Workspace>,
+        cx: &mut gpui::VisualTestContext,
+        log: &std::path::Path,
+        id: threshing_floor::AskId,
+    ) -> crate::prompt::PromptStage {
+        let hold = log.with_extension("log.hold");
+        std::fs::write(&hold, b"").unwrap();
+        let working = prompt_ticks_until(ws, cx, id, 45, |s| {
+            matches!(s, crate::prompt::PromptStage::Working { .. }) || !s.is_open()
+        });
+        std::fs::remove_file(&hold).unwrap();
+        assert!(
+            matches!(working, crate::prompt::PromptStage::Working { .. }),
+            "the agent was never seen taking the prompt: {working:?}"
+        );
+        prompt_ticks_until(ws, cx, id, 45, |s| !s.is_open())
     }
 
     fn send_prompt(
