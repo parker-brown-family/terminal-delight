@@ -7093,7 +7093,19 @@ impl TerminalView {
                 }
             }
             TermEvent::Title(title) => {
-                self.title = title;
+                // A terminal reset reports an empty title, and so does a program
+                // that takes its own away. Neither names the pane (#1616).
+                self.title = if title.trim().is_empty() {
+                    DEFAULT_TITLE.into()
+                } else {
+                    title
+                };
+                cx.notify();
+            }
+            // The core reports a reset as an empty title, so this arm is for one that
+            // says so outright.
+            TermEvent::ResetTitle => {
+                self.title = DEFAULT_TITLE.into();
                 cx.notify();
             }
             // An agent rang the bell — raise the alert and play this pane's sound.
@@ -21150,6 +21162,36 @@ mod default_legibility {
     /// them, so a dial that suits one palette can bury another: a brightness of
     /// 0.135 left Tokyo Night at 1.5:1. Parker, 2026-11-04: *"Default for all
     /// designs and skins settings should be sane"*.
+    /// Issue #1616: once its title is taken away a pane is unnamed again, so its
+    /// header says what a window attaching now would say, and never nothing. A
+    /// name a person gave it stays.
+    #[gpui::test]
+    fn a_pane_whose_title_is_taken_away_is_unnamed_again(cx: &mut gpui::TestAppContext) {
+        let (ws, cx, _) = crate::threshing_floor_view::floor_test_fixture(cx);
+        let pane = ws.read_with(cx, |ws, _| ws.every_view())[0].clone();
+        pane.update(cx, |v, cx| {
+            v.name = None;
+            v.title = DEFAULT_TITLE.into();
+            let unnamed = v.header_title();
+            assert!(!unnamed.trim().is_empty());
+            for gone in [
+                TermEvent::Title(String::new()),
+                TermEvent::Title("  ".into()),
+                TermEvent::ResetTitle,
+            ] {
+                let what = format!("{gone:?}");
+                v.handle_term_event(TermEvent::Title("stale".into()), cx);
+                assert_eq!(v.header_title(), "stale");
+                v.handle_term_event(gone, cx);
+                assert_eq!(v.title, DEFAULT_TITLE, "{what}");
+                assert_eq!(v.header_title(), unnamed, "{what}");
+            }
+            v.name = Some("mine".into());
+            v.handle_term_event(TermEvent::Title(String::new()), cx);
+            assert_eq!(v.header_title(), "mine");
+        });
+    }
+
     #[gpui::test]
     fn the_house_dials_read_in_every_design_skin_and_palette(cx: &mut gpui::TestAppContext) {
         let _warp = crate::warp::WARP_SERIAL

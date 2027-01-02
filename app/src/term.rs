@@ -1884,6 +1884,29 @@ mod correctness {
         assert!(titled, "OSC 0 should emit a Title event");
     }
 
+    /// What the pane's header is told when a terminal is reset (#1616): the title
+    /// is empty now. The core has no separate event for it. The reference core
+    /// reports a reset its own way, and no shipped build has it.
+    #[cfg(not(feature = "core-alacritty"))]
+    #[test]
+    fn a_reset_empties_the_title() {
+        for reset in [&b"\x1bc"[..], b"\x1b]2;\x07"] {
+            let (mut term, rec) = term80();
+            feed(&mut term, b"\x1b]2;stale\x07");
+            feed(&mut term, reset);
+            let titles: Vec<String> = rec
+                .events()
+                .into_iter()
+                .filter_map(|e| match e {
+                    TermEvent::Title(t) => Some(t),
+                    TermEvent::ResetTitle => Some("ResetTitle".into()),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(titles, ["stale", ""], "{reset:?}");
+        }
+    }
+
     // ----------------------------------------------------------------------
     // Cursor movement / erase — the geometry the warp hit-test relies on.
     // ----------------------------------------------------------------------
