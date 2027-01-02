@@ -55836,7 +55836,19 @@ cwd = "/z"
         let (ws, _host, cx) = attached_window(&dir, cx);
         let got = Arc::new(Mutex::new(vec![]));
         let log = got.clone();
+        // Busy for as long as the test says: the first save is with the host
+        // until `answer` is given, and `taken` says when it got there. Without
+        // that the sender can start late and take the first two layouts as one.
+        let (took, taken) = std::sync::mpsc::channel();
+        let (answer, answered) = std::sync::mpsc::channel::<()>();
+        let answered = Mutex::new(answered);
         let busy = savelane::SaveLane::new(move |ask: &savelane::Ask| {
+            let _ = took.send(());
+            let _ = answered
+                .lock()
+                .unwrap()
+                .recv_timeout(Duration::from_secs(20));
+            // Slow even then, so a close that did not wait would be seen.
             std::thread::sleep(Duration::from_secs(1));
             log.lock().unwrap().push(ask.allow_shrink);
             Ok(hostproto::Persisted::Written {
@@ -55850,22 +55862,23 @@ cwd = "/z"
             // over, and from then on it refuses every save.
             ws.attach.as_mut().unwrap().saves = busy;
             ws.hand_over_the_layout(cx);
-            let began = Instant::now();
+            taken.recv().expect("the first save reaches the host");
             ws.permit_shrink.set(true);
             for _ in 0..5 {
                 ws.hand_over_the_layout(cx);
             }
-            let held = began.elapsed();
-            assert!(held < Duration::from_millis(700), "held for {held:?}");
-            assert!(got.lock().unwrap().is_empty(), "the host was not busy");
+            // Had any of them waited for the host, its answer would be here.
+            assert!(got.lock().unwrap().is_empty(), "a save held the window");
         });
+        // The host is free again: this answer, and every later one, comes.
+        drop(answer);
         cx.update(|w, _| w.remove_window());
         drop(ws);
         // The last window closing ends the app, and that is where it waits.
         gpui::TestAppContext::quit(cx);
-        let got = got.lock().unwrap();
-        assert_eq!(got.last(), Some(&true), "the close went with the last save");
-        assert!(got.len() <= 2, "six saves went as {}", got.len());
+        // The first as it was asked, and the five behind it as one, with the
+        // leave to shrink the first of them carried.
+        assert_eq!(*got.lock().unwrap(), [false, true]);
     }
 
     /// What one answer from the host does to the log and the slow-save
