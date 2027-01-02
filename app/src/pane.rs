@@ -7540,7 +7540,8 @@ impl TerminalView {
             return None;
         }
         let whole = self.whole_link(&rows, at);
-        if whole.is_none() && !drawn.contains("://") {
+        // Text below a cut link that no link holds may be any other words.
+        if whole.is_none() && (rows[at].on_piece || !drawn.contains("://")) {
             return None;
         }
         Some((whole.unwrap_or(drawn), vrow))

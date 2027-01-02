@@ -20,6 +20,15 @@
 //! the rows cut beside it. Where that leaves two different answers there is no
 //! answer: opening the wrong file is worse than saying the link is cut.
 //!
+//! A cell too narrow for its link wraps it, and then the rows below the first
+//! hold later pieces of it (#1662). A click on a piece opens the link of the row
+//! the piece belongs to, and only a link that holds every piece drawn, in order:
+//!
+//! ```text
+//!   │ X copy │ file:///home/you/project/a-long-na…   the start
+//!   │        │ me-that-wrapped/film.mp4          …   its end: the row had room
+//! ```
+//!
 //! Pure, as [`crate::handover`] is: the pane reads the grid and the file.
 
 use serde_json::Value;
@@ -40,9 +49,130 @@ pub struct CutRow {
     table: bool,
     /// The link as far as it was drawn, without its `…`.
     pub prefix: String,
+    /// The pieces of it the rows below hold, where its cell wrapped it. What
+    /// stands below can also be the next words of the cell.
+    later: Vec<Piece>,
+    /// Whether the click was on one of those pieces. Then only a link that holds
+    /// them answers.
+    pub on_piece: bool,
     /// Columns of the drawn link, its `…` included.
     start: usize,
     end: usize,
+}
+
+/// A later piece of a link its cell wrapped.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Piece {
+    text: String,
+    /// Whether the row was cut inside it. One that was not had room to spare, so
+    /// it is the link's end.
+    cut: bool,
+}
+
+impl CutRow {
+    /// Whether this is the first row of its link. A piece can open with a `/` and
+    /// look like a path, but the cells beside it are empty.
+    fn begins_a_row(&self) -> bool {
+        !self.label.is_empty() || self.prefix.contains("://")
+    }
+
+    fn held_by(&self, link: &str) -> bool {
+        holds(link, self.prefix.len(), &self.later)
+    }
+}
+
+/// Whether `link` holds the pieces after its first `from` letters, in order. A
+/// `…` can stand over nothing but the space beside the cell's edge.
+fn holds(link: &str, from: usize, pieces: &[Piece]) -> bool {
+    let mut rest = link.get(from..).unwrap_or("");
+    for piece in pieces {
+        if !piece.cut {
+            return rest.ends_with(&piece.text);
+        }
+        match rest.find(&piece.text) {
+            Some(at) => rest = &rest[at + piece.text.len()..],
+            None => return false,
+        }
+    }
+    true
+}
+
+/// The piece of a wrapped link that opens at `start` on a table's row, and the
+/// column it ends before. `None` where that row holds something else there.
+fn piece_at(row: &[char], start: usize) -> Option<(Piece, usize)> {
+    let opens = row
+        .get(start)
+        .is_some_and(|c| !c.is_whitespace() && *c != CUT)
+        && row[..start].last().is_some_and(|c| c.is_whitespace());
+    if !opens || !is_cell_row(row) {
+        return None;
+    }
+    let end = (start..row.len())
+        .find(|i| row[*i].is_whitespace())
+        .unwrap_or(row.len());
+    let cut = row[end - 1] == CUT;
+    // A word after it on the row, or a cell rule, is a cell that was not cut here.
+    let alone = row[end..].iter().all(|c| c.is_whitespace() || *c == CUT);
+    let text: String = row[start..end - usize::from(cut)]
+        .iter()
+        .filter(|c| **c != '\0')
+        .collect();
+    (alone && !text.contains(CUT)).then_some((Piece { text, cut }, end))
+}
+
+/// The pieces of the link at `start` on grid row `at` that the rows below hold.
+fn pieces_below(grid: &[Vec<char>], at: usize, start: usize) -> Vec<Piece> {
+    let mut pieces = Vec::new();
+    for row in &grid[at + 1..] {
+        let Some((piece, _)) = piece_at(row, start) else {
+            break;
+        };
+        let last = !piece.cut;
+        if cut_row(row).is_some_and(|c| c.begins_a_row()) {
+            break;
+        }
+        pieces.push(piece);
+        if last {
+            break;
+        }
+    }
+    pieces
+}
+
+/// The row a clicked piece belongs to: the nearest above whose cut link opens in
+/// the same column, with nothing but its pieces between.
+fn start_of(grid: &[Vec<char>], vrow: usize, vcol: usize) -> Option<usize> {
+    let row = grid.get(vrow)?;
+    let at = vcol.min(row.len().checked_sub(1)?);
+    if row[at].is_whitespace() {
+        return None;
+    }
+    let start = (0..=at)
+        .rev()
+        .find(|i| *i == 0 || row[i - 1].is_whitespace())?;
+    let (_, end) = piece_at(row, start)?;
+    if vcol >= end {
+        return None;
+    }
+    for above in (0..vrow).rev() {
+        if let Some(c) = cut_row(&grid[above]) {
+            if c.start == start
+                && (c.begins_a_row() || above == 0 || !is_cell_row(&grid[above - 1]))
+            {
+                let pieces = pieces_below(grid, above, start).len();
+                return (c.table && above + pieces >= vrow).then_some(above);
+            }
+        }
+        piece_at(&grid[above], start).filter(|(p, _)| p.cut)?;
+    }
+    None
+}
+
+/// Whether a row is one of a table's cells, and not a rule or anything else.
+fn is_cell_row(row: &[char]) -> bool {
+    row.iter()
+        .find(|c| !c.is_whitespace())
+        .is_some_and(|c| matches!(c, '│' | '┃' | '|'))
 }
 
 /// Whether a link's text is one that was cut.
@@ -73,9 +203,11 @@ fn cut_row(row: &[char]) -> Option<CutRow> {
     }
     let before: String = row[..start].iter().collect();
     Some(CutRow {
-        table: before.trim_start().starts_with(['│', '┃', '|']),
+        table: is_cell_row(row),
         label: squash(&before),
         prefix,
+        later: Vec::new(),
+        on_piece: false,
         start,
         end,
     })
@@ -86,8 +218,27 @@ fn cut_row(row: &[char]) -> Option<CutRow> {
 ///
 /// A table's rows stand between rules, so its neighbours are looked for across
 /// rows that hold no cut link, for as long as the rows look like a table's.
+///
+/// A click on a later piece of a wrapped link is a click on the row it began on.
 pub fn cut_rows(grid: &[Vec<char>], vrow: usize, vcol: usize) -> Option<(Vec<CutRow>, usize)> {
-    let here = cut_row(grid.get(vrow)?).filter(|c| (c.start..c.end).contains(&vcol))?;
+    let read = |at: usize| {
+        let mut row = cut_row(grid.get(at)?)?;
+        if row.table {
+            row.later = pieces_below(grid, at, row.start);
+        }
+        Some(row)
+    };
+    let on_start = read(vrow).filter(|c| (c.start..c.end).contains(&vcol));
+    let began = on_start
+        .as_ref()
+        .is_none_or(|c| !c.begins_a_row())
+        .then(|| start_of(grid, vrow, vcol))
+        .flatten();
+    let (here, vrow, on_piece) = match began {
+        Some(at) => (read(at)?, at, true),
+        None => (on_start?, vrow, false),
+    };
+    let here = CutRow { on_piece, ..here };
     if !here.table {
         return Some((vec![here], 0));
     }
@@ -159,7 +310,9 @@ fn links_from<'a>(line: &'a str, prefix: &'a str) -> impl Iterator<Item = (&'a s
 
 /// The links of `reply` that `row` may have been cut from: those on a line
 /// whose text before the link is the row's, else those it only begins, which
-/// is a label the cell wrapped. Each link once.
+/// is a label the cell wrapped. Each link once. Of those, the ones that hold the
+/// pieces drawn below the row; the rest count only for a click that was not on a
+/// piece, since what is below may be other words.
 fn sources<'a>(row: &'a CutRow, reply: &'a str) -> Vec<&'a str> {
     let (mut same, mut begins) = (Vec::new(), Vec::new());
     for line in reply.lines() {
@@ -177,10 +330,12 @@ fn sources<'a>(row: &'a CutRow, reply: &'a str) -> Vec<&'a str> {
             }
         }
     }
-    if same.is_empty() {
-        begins
+    let found = if same.is_empty() { begins } else { same };
+    let whole: Vec<&str> = found.iter().copied().filter(|l| row.held_by(l)).collect();
+    if whole.is_empty() && !row.on_piece {
+        found
     } else {
-        same
+        whole
     }
 }
 
@@ -222,7 +377,8 @@ pub fn whole(rows: &[CutRow], clicked: usize, replies: &[String]) -> Option<Stri
             }
         }
     }
-    only.map(str::to_string)
+    only.filter(|link| !row.on_piece || row.held_by(link))
+        .map(str::to_string)
 }
 
 /// The agent's replies in a transcript's text, oldest first.
@@ -349,6 +505,142 @@ mod tests {
         assert_eq!(
             click(&g, 0, &said),
             Some("file:///home/parker/a.mp4".into())
+        );
+    }
+
+    /// Issue #1662: a link its cell wrapped, in both the shapes a narrower pane
+    /// cuts it to, and one of three rows. Every row opens it.
+    #[test]
+    fn every_row_of_a_wrapped_link_opens_it() {
+        let link = "file:///home/you/project/a-long-name-that-wrapped/film.mp4";
+        let said = [format!("| X copy | {link} |")];
+        for rows in [
+            &[
+                "  │ X copy   │ file:///home/you/project/a-long-na…",
+                "  │          │ me-that-wrapped/film.mp4          …",
+            ][..],
+            &[
+                "  │ X copy   │ file:///home/you/project/a…",
+                "  │          │ me-that-wrapped/film.mp4 …",
+            ],
+            &[
+                "  │ X copy   │ file:///hom…",
+                "  │          │ project/a-l…",
+                "  │          │ apped/film.…",
+            ],
+        ] {
+            for row in 0..rows.len() {
+                for col in [15, 20, 26] {
+                    let (cut, at) = cut_rows(&grid(rows), row, col).expect("a cut link");
+                    assert_eq!(whole(&cut, at, &said).as_deref(), Some(link), "{rows:?}");
+                }
+            }
+        }
+    }
+
+    /// Words below a cut link are not a piece of it, and do not stop the link
+    /// itself from opening.
+    #[test]
+    fn words_below_a_cut_link_do_not_open_it() {
+        let link = "file:///home/you/project/film.mp4";
+        let said = [format!("| X copy | {link} and its notes |")];
+        // And with a link beside it that begins the same way.
+        let two = [format!(
+            "{}\n| Y copy | file:///home/you/project/b.mp4 |",
+            said[0]
+        )];
+        for below in [
+            "and its notes      …",
+            "notes              …",
+            "film.mp4 it        …",
+        ] {
+            let g = grid(&[
+                "  │ X copy   │ file:///home/you/p…",
+                &format!("  │          │ {below}"),
+            ]);
+            for said in [&said, &two] {
+                let open = |row, col| {
+                    let (rows, at) = cut_rows(&g, row, col)?;
+                    whole(&rows, at, said)
+                };
+                assert_eq!(open(0, 20).as_deref(), Some(link), "{below}");
+                assert_eq!(open(1, 16), None, "{below}");
+            }
+        }
+        // The next row of the table, with no rule between.
+        let g = grid(&[
+            "  │ X copy   │ file:///home/you/p…",
+            "  │ Site     │ https://a.test/b  …",
+        ]);
+        assert!(cut_rows(&g, 1, 16).is_none_or(|(rows, at)| whole(&rows, at, &said).is_none()));
+    }
+
+    /// Random tables, wrapped and then cut as a narrowed pane cuts them. Wherever
+    /// a person clicks on a link, it opens that link or none, and with a label of
+    /// its own it always opens.
+    #[test]
+    fn a_click_on_a_wrapped_link_never_opens_another() {
+        let mut rng = crate::fuzz::Rng::new(1662);
+        let (mut first, mut later, mut none) = (0u32, 0u32, 0u32);
+        for _ in 0..4_000 {
+            let wide = 12 + rng.below(50);
+            let shown = 10 + rng.below(wide - 9);
+            let count = 1 + rng.below(4);
+            let same_label = rng.below(4) == 0;
+            let mut before = String::new();
+            let (mut g, mut said, mut links) = (Vec::new(), String::new(), Vec::new());
+            for n in 0..count {
+                let label = if same_label {
+                    "Log".into()
+                } else {
+                    format!("No {n}")
+                };
+                // Half of them go on from the start of the link above.
+                let mut link = String::from("file:///");
+                if rng.below(2) == 0 {
+                    let keep = rng.below(before.len() + 1).max(link.len());
+                    link = before.get(..keep).unwrap_or(&link).to_string();
+                }
+                for _ in 0..wide + rng.below(2 * wide) {
+                    link.push(b"aab/-."[rng.below(6)] as char);
+                }
+                link.push('z');
+                before.clone_from(&link);
+                said.push_str(&format!("| {label} | {link} |\n"));
+                let letters: Vec<char> = link.chars().collect();
+                for (i, part) in letters.chunks(wide).enumerate() {
+                    let label = if i == 0 { label.as_str() } else { "" };
+                    let cell: String = part.iter().collect();
+                    let row = format!("  │ {label:6} │ {cell:wide$} │");
+                    let mut row: Vec<char> = row.chars().take(13 + shown).collect();
+                    row.push('…');
+                    g.push(row);
+                    links.push(Some((link.clone(), i, part.len().min(shown))));
+                }
+                g.push("  ├────────┼────────…".chars().collect());
+                links.push(None);
+            }
+            let said = [said];
+            for (at, drawn) in links.iter().enumerate() {
+                let Some((link, i, len)) = drawn else {
+                    continue;
+                };
+                let got = cut_rows(&g, at, 13 + rng.below(*len))
+                    .and_then(|(rows, n)| whole(&rows, n, &said));
+                match &got {
+                    Some(got) => assert_eq!(got, link, "{g:?}"),
+                    None => assert!(same_label, "row {at} opens nothing: {g:?}\n{said:?}"),
+                }
+                match (got, i) {
+                    (None, _) => none += 1,
+                    (_, 0) => first += 1,
+                    _ => later += 1,
+                }
+            }
+        }
+        assert!(
+            first > 5_000 && later > 5_000 && none > 50,
+            "{first} {later} {none}"
         );
     }
 
