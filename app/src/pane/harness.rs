@@ -97,9 +97,17 @@ fn take_the_turn() {
 }
 
 /// The window a harness pane fills, in logical pixels.
-// Fit the fixed 100×28 startup grid at the approved 107% text size. Its
-// column count is intentional: wrap/link fixtures are authored against it.
-const WINDOW: (f32, f32) = (1000.0, 720.0);
+// It holds [`GRID`] and not a cell more at the house's text size, which
+// `shown` checks: in a window with room for more, the pane would resize itself
+// under the first test that moved the clock.
+const WINDOW: (f32, f32) = (940.0, 677.0);
+
+/// The grid every harness pane starts at and stays at. Its column count is
+/// intentional: wrap/link fixtures are authored against it.
+const GRID: term::GridSize = term::GridSize {
+    cols: 100,
+    rows: 28,
+};
 
 /// How long the terminal gets to print what a test is waiting for. Generous:
 /// a loaded CI runner starting `sh` is slow, and a pass never waits this long.
@@ -125,10 +133,7 @@ impl Pane {
     /// its own, laid out once.
     pub(super) fn running(cx: &mut TestAppContext, script: &str) -> Pane {
         Self::prepare(cx);
-        let grid = term::GridSize {
-            cols: 100,
-            rows: 28,
-        };
+        let grid = GRID;
         let session = {
             let _fork = crate::testsync::forks_and_locks();
             term::spawn_program(grid, super::BORN_CELL_PX, "/bin/sh", &["-c", script])
@@ -160,10 +165,7 @@ impl Pane {
         let (host, client) = std::os::unix::net::UnixStream::pair().unwrap();
         let resizes = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         let heard = resizes.clone();
-        let grid = term::GridSize {
-            cols: 100,
-            rows: 28,
-        };
+        let grid = GRID;
         let (session, guard) = term::attach_in(
             grid.with_cell(super::BORN_CELL_PX.0, super::BORN_CELL_PX.1),
             term::AttachStreams {
@@ -255,9 +257,14 @@ impl Pane {
         });
         vcx.run_until_parked();
         let mut pane = Pane { view, cx: vcx };
-        pane.redraw();
+        pane.settle_size();
         let (k, laid_out) = pane.read(|v| (v.warp_k, v.tube_rect().is_some()));
         assert!(laid_out, "the pane's screen was never laid out");
+        assert_eq!(
+            pane.read(|v| v.grid),
+            GRID,
+            "the window no longer fits the grid the fixtures are written for: change WINDOW"
+        );
         assert_eq!(
             k,
             (0.0, 0.0),
@@ -619,21 +626,22 @@ impl Pane {
         }
     }
 
-    /// A design can change font metrics and stage a debounced PTY resize.
-    /// Wait for that actual resize before measuring content-only behavior.
-    /// Its deadline uses wall time; the housekeeping wake uses the test clock.
+    /// Let the resize a layout staged go through: the first layout stages one,
+    /// and so does a design that changes the font's metrics. The pane waits
+    /// for a drag to end on the test clock, so until a test moves that clock
+    /// past the wait, its grid is the one it had before.
     pub(super) fn settle_size(&mut self) {
-        let deadline = Instant::now() + PATIENCE;
-        loop {
-            self.redraw();
-            if self.read(|v| v.pending_pty.is_none()) {
-                break;
-            }
-            assert!(Instant::now() < deadline, "PTY size did not settle");
-            std::thread::sleep(Duration::from_millis(10));
-            self.cx.executor().advance_clock(Duration::from_millis(33));
-            self.cx.run_until_parked();
-        }
+        self.redraw();
+        // Twice the wait: the pane looks a tick at a time, and its last look
+        // can fall just after the wait is over.
+        self.cx
+            .executor()
+            .advance_clock(super::housekeeping::RESIZE_SETTLE * 2);
+        self.redraw();
+        assert!(
+            self.read(|v| v.pending_pty.is_none()),
+            "the staged resize did not go through"
+        );
     }
 
     /// A wheel turn at `at` with `mods` held: `lines` notches, positive
