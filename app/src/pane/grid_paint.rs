@@ -989,13 +989,15 @@ mod tests {
     fn adjusting_one_linger_slider_does_not_clear_the_other_trail(cx: &mut TestAppContext) {
         let mut pane = Pane::running(cx, "printf 'ready\\n'; exec cat");
         pane.wait_for("ready");
-        pane.settle();
-        pane.view.update(pane.cx, |v, cx| {
+        pane.view.update(pane.cx, |v, _| {
             let mut grade = theme::Grade::neutral();
             grade.cursor_linger_ms = Some(220.0);
             grade.off_cursor_linger_ms = Some(650.0);
             v.appearance.grade = Some(grade);
             v.appearance.pins = theme::GradePins::all();
+        });
+        pane.settle_size();
+        pane.view.update(pane.cx, |v, cx| {
             v.session.term.lock().advance(b"\x1b[?25l\x1b[2J\x1b[HAB");
             v.grid_paint.update(cx, |g, _| g.clear_afterglow());
         });
@@ -1060,11 +1062,14 @@ mod tests {
     fn an_erased_paragraph_survives_bottom_alignment_and_cursor_motion(cx: &mut TestAppContext) {
         let mut pane = Pane::running(cx, "printf 'ready\\n'; exec cat");
         pane.wait_for("ready");
-        pane.view.update(pane.cx, |v, cx| {
+        pane.view.update(pane.cx, |v, _| {
             let mut grade = theme::Grade::neutral();
             grade.afterglow_ms = Some(220.0);
             v.appearance.grade = Some(grade);
             v.appearance.pins = theme::GradePins::all();
+        });
+        pane.settle_size();
+        pane.view.update(pane.cx, |v, cx| {
             v.session
                 .term
                 .lock()
@@ -1127,11 +1132,14 @@ mod tests {
     ) {
         let mut pane = Pane::running(cx, "printf 'ready\\n'; exec cat");
         pane.wait_for("ready");
-        pane.view.update(pane.cx, |v, cx| {
+        pane.view.update(pane.cx, |v, _| {
             let mut grade = theme::Grade::neutral();
             grade.afterglow_ms = Some(200.0);
             v.appearance.grade = Some(grade);
             v.appearance.pins = theme::GradePins::all();
+        });
+        pane.settle_size();
+        pane.view.update(pane.cx, |v, cx| {
             v.session.term.lock().advance(b"\x1b[2J\x1b[HOLD");
             v.grid_paint.update(cx, |g, _| g.clear_afterglow());
             cx.notify();
@@ -1185,11 +1193,14 @@ mod tests {
             ms: 200.0,
             ..theme::CursorTrail::first()
         };
-        pane.view.update(pane.cx, |v, cx| {
+        pane.view.update(pane.cx, |v, _| {
             let mut grade = theme::Grade::neutral();
             grade.cursor_trail = Some(trail);
             v.appearance.grade = Some(grade);
             v.appearance.pins = theme::GradePins::all();
+        });
+        pane.settle_size();
+        pane.view.update(pane.cx, |v, cx| {
             v.session.term.lock().advance(b"\x1b[2J\x1b[3;5H");
             v.grid_paint.update(cx, |g, _| g.clear_afterglow());
             cx.notify();
@@ -1260,11 +1271,14 @@ mod tests {
     fn a_return_over_text_leaves_an_afterimage(cx: &mut TestAppContext) {
         let mut pane = Pane::running(cx, "printf 'ready\\n'; exec cat");
         pane.wait_for("ready");
-        pane.view.update(pane.cx, |v, cx| {
+        pane.view.update(pane.cx, |v, _| {
             let mut grade = theme::Grade::neutral();
             grade.cursor_trail = Some(theme::CursorTrail::first());
             v.appearance.grade = Some(grade);
             v.appearance.pins = theme::GradePins::all();
+        });
+        pane.settle_size();
+        pane.view.update(pane.cx, |v, cx| {
             v.session
                 .term
                 .lock()

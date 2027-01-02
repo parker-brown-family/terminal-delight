@@ -19,7 +19,7 @@ impl TerminalView {
         let _ = self.housekeeping_wake.borrow_mut().try_send(());
     }
 
-    pub(super) fn stage_pty_size(&mut self, target: PtySize) {
+    pub(super) fn stage_pty_size(&mut self, target: PtySize, now: Instant) {
         let told = PtySize {
             grid: self.grid,
             cell_px: self.cell_px,
@@ -27,7 +27,7 @@ impl TerminalView {
         if target == told {
             self.pending_pty = None;
         } else if !self.pending_pty.is_some_and(|(staged, _)| staged == target) {
-            self.pending_pty = Some((target, Instant::now()));
+            self.pending_pty = Some((target, now));
             self.wake_housekeeping();
         }
     }
@@ -47,7 +47,7 @@ impl TerminalView {
     /// A quiet visible shell receives output, mode changes and resizes through
     /// independent channels. Hidden streams intentionally suppress output events
     /// and still need the slow generation check for the workspace's previews.
-    pub(super) fn housekeeping_delay(&self) -> Option<Duration> {
+    pub(super) fn housekeeping_delay(&self, now: Instant) -> Option<Duration> {
         let shown = self.shown.load(std::sync::atomic::Ordering::Relaxed);
         let mut delay = if !shown {
             if self.hosts_agent() {
@@ -65,14 +65,15 @@ impl TerminalView {
         } else {
             None
         };
-        for deadline in [
-            self.pending_pty.map(|(_, since)| since + RESIZE_SETTLE),
-            self.completion_deadline(),
+        for wait in [
+            self.pending_pty
+                .map(|(_, since)| (since + RESIZE_SETTLE).saturating_duration_since(now)),
+            self.completion_deadline()
+                .map(|end| end.saturating_duration_since(Instant::now())),
         ]
         .into_iter()
         .flatten()
         {
-            let wait = deadline.saturating_duration_since(Instant::now());
             delay = Some(delay.map_or(wait, |d| d.min(wait)));
         }
         delay.map(|d| d.max(Duration::from_millis(33)))

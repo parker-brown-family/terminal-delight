@@ -3339,6 +3339,8 @@ pub struct TerminalView {
     /// follow-outer switches. A pristine pane inherits both groups (+ mode tint).
     pub appearance: PaneTheme,
     /// Debounced PTY resize: (what the PTY is to be told, when it stabilized).
+    /// The time is the executor's, the clock the housekeeping timer runs on, so
+    /// a test that moves that clock moves this wait with it.
     pending_pty: Option<(PtySize, Instant)>,
     /// The cell, in device pixels, the PTY was last told — beside `grid`, the
     /// grid it was last told. Together they are the kernel's winsize, and a
@@ -6067,7 +6069,8 @@ impl TerminalView {
                     // debounced PTY resize: fire once the drag settles. The
                     // cell goes over in device pixels, as `sync_size` staged it.
                     if let Some((size, since)) = view.pending_pty {
-                        if since.elapsed() >= housekeeping::RESIZE_SETTLE {
+                        let now = cx.background_executor().now();
+                        if now.saturating_duration_since(since) >= housekeeping::RESIZE_SETTLE {
                             view.pending_pty = None;
                             view.grid = size.grid;
                             view.cell_px = size.cell_px;
@@ -6084,7 +6087,7 @@ impl TerminalView {
                     // which is what keeps its badge and its bell timely.
                     let hidden = !view.shown.load(std::sync::atomic::Ordering::Relaxed);
                     (
-                        view.housekeeping_delay(),
+                        view.housekeeping_delay(cx.background_executor().now()),
                         hidden.then_some(view.hidden_generation),
                     )
                 });
@@ -7204,7 +7207,7 @@ impl TerminalView {
     /// Fit the PTY grid to the measured content area. The terminal's own text
     /// size is fixed (the global scrubber now sizes the menu bar, not the grid),
     /// so this always measures at the theme's native cell/font metrics.
-    fn sync_size(&mut self, th: &Theme, window: &mut Window) {
+    fn sync_size(&mut self, th: &Theme, window: &mut Window, now: Instant) {
         // The row pitch gpui actually draws, not the theme's number. Every row
         // is a div of this height, and gpui rounds an authored height to whole
         // device pixels before layout; at a fractional cell and a scale like
@@ -7254,7 +7257,7 @@ impl TerminalView {
             grid: term::GridSize { cols, rows },
             cell_px: crate::ptyscan::device_cell(self.cell_w, self.cell_h, window.scale_factor()),
         };
-        self.stage_pty_size(target);
+        self.stage_pty_size(target, now);
     }
 
     /// The size this pane's pseudoterminal was last told, in the shape a size
@@ -13204,7 +13207,7 @@ impl Render for TerminalView {
         // the window's — a pane wearing its own theme has to have its own header
         // edge, or the two disagree by exactly the amount the pane was retinted.
         let sk = crate::skin::for_theme(cx, &th, scale);
-        self.sync_size(&th, window);
+        self.sync_size(&th, window, cx.background_executor().now());
         // Warp curvature is PER-PANE (it rides the grade group): keep this pane's
         // hit-test coefficients in sync with its OWN resolved warp, so clicks land
         // correctly whether this pane is bent and its neighbour flat, or vice versa.

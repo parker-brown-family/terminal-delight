@@ -11,12 +11,6 @@ fn step(pane: &mut Pane, ms: u64) {
 
 fn hide(pane: &mut Pane) {
     pane.view.update(pane.cx, |v, _| {
-        // Finish the harness's initial layout resize before the observation.
-        if let Some((size, _)) = v.pending_pty.take() {
-            v.grid = size.grid;
-            v.cell_px = size.cell_px;
-            v.session.resize(size.grid, size.cell_px.0, size.cell_px.1);
-        }
         v.last_think_scan = Instant::now();
         v.last_scroll_offset = Some((0, Instant::now() - Duration::from_secs(1)));
         v.mark_shown(false);
@@ -177,7 +171,7 @@ fn hidden_housekeeping_sleeps_and_visibility_edges_wake_it(cx: &mut TestAppConte
     });
     pane.cx.run_until_parked();
     let before = pane.read(|v| v.housekeeping_ticks);
-    assert_eq!(pane.read(|v| v.housekeeping_delay()), None);
+    assert_eq!(pane.read(|v| v.housekeeping_delay(Instant::now())), None);
     for _ in 0..10 {
         step(pane, 100);
     }
@@ -267,22 +261,22 @@ fn hidden_resize_interrupts_sleep_and_keeps_the_last_target(cx: &mut TestAppCont
     let mut attached = Pane::attached(cx);
     let pane = &mut attached.pane;
     hide(pane);
-    run_for(pane, 30);
+    step(pane, 30);
     attached.resizes.lock().unwrap().clear();
     let resize = |pane: &mut Pane, width| {
         pane.cx.simulate_resize(gpui::size(px(width), px(650.0)));
         pane.cx.run_until_parked();
     };
     resize(pane, 1000.0);
-    run_for(pane, 60);
+    step(pane, 60);
     resize(pane, 1200.0);
     let latest = pane.read(|v| v.pending_pty.expect("a real window resize was staged").0);
-    run_for(pane, 95);
+    step(pane, 95);
     assert!(
         attached.resizes.lock().unwrap().is_empty(),
         "resize fired before settle"
     );
-    run_for(pane, 110);
+    step(pane, 110);
     let sent = attached.resizes.lock().unwrap().clone();
     assert_eq!(sent.len(), 1, "only the final size is announced: {sent:?}");
     assert_eq!(sent[0].num_cols as usize, latest.grid.cols);
@@ -291,7 +285,7 @@ fn hidden_resize_interrupts_sleep_and_keeps_the_last_target(cx: &mut TestAppCont
     attached.resizes.lock().unwrap().clear();
     resize(pane, 1000.0);
     resize(pane, 1200.0); // Returning to the actual size cancels the resize.
-    run_for(pane, 200);
+    step(pane, 200);
     assert!(attached.resizes.lock().unwrap().is_empty());
 }
 
@@ -388,7 +382,7 @@ fn hidden_completion_keeps_its_short_debounce_without_a_busy_loop(cx: &mut TestA
         );
         v.agent_thinking = Some(false);
         assert!(
-            v.housekeeping_delay().unwrap() >= Duration::from_millis(33),
+            v.housekeeping_delay(Instant::now()).unwrap() >= Duration::from_millis(33),
             "expired deadlines cannot spin"
         );
     });
