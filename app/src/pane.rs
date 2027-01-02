@@ -6309,7 +6309,7 @@ impl TerminalView {
     /// for the furniture Claude/Codex print while a turn runs — the footer's
     /// "esc to interrupt", or the spinner line above it.
     ///
-    /// The needles themselves live in [`crate::hud::rows_say_working`], which is
+    /// The rule itself is [`crate::hud::turn_on_screen`], which is
     /// also what the rail's parser asks. They were two lists until 2026-09-17,
     /// and they disagreed: the rail knew about "still thinking" and this did
     /// not. One ranking, or the tab badge and the rail argue about whether you
@@ -6321,6 +6321,10 @@ impl TerminalView {
     /// leaves the *viewport* and the scan falsely reads "done". The agent is
     /// still working at the buffer bottom, so detection must read the live screen
     /// regardless of how far the user has scrolled up.
+    ///
+    /// A screen that cannot settle it changes nothing: the answer stays what it
+    /// last was. Taken as a stop, a message queued under the spinner would ring
+    /// the finish bell in the middle of a turn.
     fn agent_is_thinking(&self) -> bool {
         if !self.mode.is_agent() {
             return false;
@@ -6329,7 +6333,11 @@ impl TerminalView {
         // (`live_rows` reads the buffer bottom regardless of how far the
         // person has scrolled up — a running agent's spinner leaving the
         // viewport must not read as "done").
-        crate::hud::rows_say_working(&self.live_rows())
+        match crate::hud::turn_on_screen(&self.live_rows()) {
+            crate::hud::Turn::Running => true,
+            crate::hud::Turn::Stopped => false,
+            crate::hud::Turn::Unsure => self.agent_thinking == Some(true),
+        }
     }
 
     /// Snapshot the live bottom screen as plain-text rows (top→bottom) — the same

@@ -133,6 +133,8 @@ mod settings_view;
 mod sharedblocks;
 mod skills;
 mod skin;
+#[cfg(test)]
+mod statusfuzz;
 mod textedit;
 mod threshing_floor_view;
 mod uninstall;

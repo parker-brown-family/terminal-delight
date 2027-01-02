@@ -132,17 +132,82 @@ pub fn wants_human_row(recent_rows: &[String]) -> Option<&str> {
         .map(|r| r.trim())
 }
 
+/// Whether the agent's program has printed an error of its own that still
+/// stands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Wall {
+    Hit,
+    /// A reply that begins with an error's words and goes on. It could be the
+    /// program's message or the agent writing about one.
+    Unsure,
+    None,
+}
+
 /// The row that made [`looks_blocked`] say yes — the evidence behind a failure
 /// row. Same one-walk contract as [`wants_human_row`].
-///
-/// Only the newest turn is looked at: an error the person has already answered
-/// by sending something is over, though its line stays on screen.
 pub fn blocked_row(recent_rows: &[String]) -> Option<&str> {
-    crate::hud::newest_turn(recent_rows)
-        .iter()
-        .rev()
-        .find(|r| row_blocked(r))
-        .map(|r| r.trim())
+    match find_wall(recent_rows) {
+        (Wall::Hit, row) => row.map(str::trim),
+        _ => None,
+    }
+}
+
+/// See [`Wall`].
+pub fn wall(recent_rows: &[String]) -> Wall {
+    find_wall(recent_rows).0
+}
+
+/// Only the newest turn is looked at: an error the person has already answered
+/// by sending something is over, though its line stays on screen. So is one the
+/// agent has said or done something after.
+///
+/// The row must also be where the program prints an error. An indented row with
+/// no mark of its own, in the middle of something the agent said, is that
+/// message wrapped: "…when the / rate limit reached by the client…".
+fn find_wall(recent_rows: &[String]) -> (Wall, Option<&str>) {
+    const SAID: [char; 3] = ['\u{25cf}', '\u{23fa}', '\u{2022}'];
+    let turn = crate::hud::newest_turn(recent_rows);
+    for (i, row) in turn.iter().enumerate().rev() {
+        let said = row.starts_with(SAID);
+        // What makes a `■` message one about the service can be on the rows it
+        // wrapped onto.
+        let codex = row.starts_with('\u{25a0}') && {
+            let more = turn[i + 1..]
+                .iter()
+                .take_while(|r| r.starts_with(' ') && !r.trim().is_empty());
+            let whole: Vec<&str> = std::iter::once(row).chain(more).map(|r| r.trim()).collect();
+            row_blocked(&whole.join(" "))
+        };
+        if codex || row_blocked(row) {
+            let marked = !row.starts_with(char::is_whitespace)
+                || row
+                    .trim_start()
+                    .starts_with(['\u{23bf}', '\u{25cf}', '\u{23fa}']);
+            if said {
+                let alone = turn
+                    .get(i + 1)
+                    .is_none_or(|next| next.trim().is_empty() || !next.starts_with(' '));
+                let sure = alone || row.contains("API Error") || row.contains(" \u{b7} ");
+                return (if sure { Wall::Hit } else { Wall::Unsure }, Some(row));
+            }
+            if marked {
+                return (Wall::Hit, Some(row));
+            }
+            let opener = turn[..i]
+                .iter()
+                .rev()
+                .find(|r| r.starts_with(|c: char| !c.is_whitespace()));
+            if !opener.is_some_and(|r| r.starts_with(SAID)) {
+                // What it belongs to has scrolled off, unless it is all there is.
+                let all = turn.iter().filter(|r| !r.trim().is_empty()).count() == 1;
+                return (if all { Wall::Hit } else { Wall::Unsure }, Some(row));
+            }
+        }
+        if said {
+            break;
+        }
+    }
+    (Wall::None, None)
 }
 
 /// The longest quote a rail row will carry.
@@ -301,34 +366,37 @@ pub fn looks_blocked(recent_rows: &[String]) -> bool {
 /// Is this row the agent program's own error line? The row-level half of
 /// [`looks_blocked`], and what [`crate::hud`] reads an errored agent from.
 ///
-/// It is read from how the line begins. The words alone are ordinary ones: over
+/// It is read from how the line begins, and from the sentence not running on:
+/// "Rate limit reached" is the program's, "Rate limit reached the client" is a
+/// reply. A table's cells are never one. The words alone are ordinary ones: over
 /// 5,809 finished turns kept on one machine, a reply that spoke of a rate limit
 /// or an overloaded server was taken for a failing agent 27 times, and there
 /// was no failing agent among them.
 pub fn row_blocked(text: &str) -> bool {
     /// How Claude Code's own lines begin, after the mark in front of them.
-    const BEGINS: [&str; 19] = [
+    const BEGINS: [&str; 20] = [
         "api error:",
         "api error (",
         "error: connection",
-        "credit balance",
-        "your credit balance",
-        "oauth token",
+        "credit balance too low",
+        "credit balance is too low",
+        "your credit balance is too low",
+        "oauth token has expired",
+        "oauth token revoked",
         "login expired",
-        "login reached",
+        "login reached its time limit",
         "request timed out",
         "rate limit reached",
         "rate limit exceeded",
         "usage limit reached",
-        "claude usage limit",
-        "claude ai usage limit",
+        "claude usage limit reached",
+        "claude ai usage limit reached",
         "you've reached your usage limit",
-        "you've hit your",
         "5-hour limit reached",
         "session limit reached",
         "weekly limit reached",
     ];
-    /// What an API calls these, a word nobody writes in a sentence.
+    /// What an API calls these, where the reply itself was printed.
     const NAMES: [&str; 2] = ["rate_limit_error", "overloaded_error"];
     /// Codex prints an error of its own as `■ message` at the left edge. It
     /// says "that command is disabled just now" the same way, so the message
@@ -347,14 +415,38 @@ pub fn row_blocked(text: &str) -> bool {
         return said.starts_with(char::is_whitespace) && CODEX.iter().any(|w| said.contains(w));
     }
     let said = row.trim_start_matches(|c: char| {
-        c.is_whitespace() || matches!(c, '\u{23bf}' | '\u{25cf}' | '\u{23fa}' | '\u{2502}')
+        c.is_whitespace() || matches!(c, '\u{23bf}' | '\u{25cf}' | '\u{23fa}')
     });
     // `529 overloaded, retrying`: the status first, then its meaning.
     let status = ["429 ", "529 "].iter().any(|n| said.starts_with(n))
         && ["overloaded", "too many requests", "rate limit"]
             .iter()
             .any(|w| said.contains(w));
-    status || BEGINS.iter().any(|b| said.starts_with(b)) || NAMES.iter().any(|n| said.contains(n))
+    // The phrase ends its sentence, or is followed by what the program adds.
+    let stops = |rest: &str| {
+        let rest = rest.trim_start();
+        rest.is_empty()
+            || rest.starts_with(|c: char| !c.is_alphanumeric() && c != ',')
+            || rest.starts_with("after ")
+    };
+    // `You've hit your session limit · resets 3pm`, whichever limit it was.
+    // A narrow pane wraps it before `limit`, and then the row ends there.
+    let hit = said
+        .strip_prefix("you've hit your")
+        .is_some_and(|r| match r.split_once("limit") {
+            Some((which, rest)) => which.split_whitespace().count() <= 3 && stops(rest),
+            None => matches!(r.trim(), "" | "session" | "weekly" | "usage" | "monthly"),
+        });
+    // The API error's own opening is punctuated, so anything may follow it.
+    let begins = |b: &str| {
+        said.strip_prefix(b).is_some_and(|rest| {
+            b.starts_with("api error") || b.starts_with("error:") || stops(rest)
+        })
+    };
+    status
+        || hit
+        || BEGINS.iter().any(|b| begins(b))
+        || (said.starts_with('{') && NAMES.iter().any(|n| said.contains(n)))
 }
 
 /// Mark which rows belong to *the user's own turn*, spanning a wrapped multi-line
@@ -459,25 +551,52 @@ pub fn row_is_working(text: &str) -> bool {
     crate::hud::is_live_spinner(text)
 }
 
-/// `• Working (12s` and longer: a bullet, a word ending in "ing", then a bracket
-/// opening on an elapsed time. History rows (`• Ran cargo test`, `• Explored`)
-/// carry no such bracket, so they never match.
+/// Codex's status row: `• Working (12s • esc to interrupt)`, or with what it is
+/// doing in place of the word, `• Mapping the app structure (1m 04s • esc to
+/// interrupt) · 1 background terminal running`. A bullet, some words, then a
+/// bracket that opens on an elapsed time, and nothing after the bracket but a
+/// `·` note. A narrow pane can cut it anywhere, and with more than one word the
+/// cut must leave the `•` after the clock. History rows (`• Ran cargo test`,
+/// `• Explored`) carry no such bracket, so they never match. The bullet blinks
+/// to `◦`, and a person can turn it off.
 pub(crate) fn codex_working_row(text: &str) -> bool {
-    let Some(rest) = text.trim_start().strip_prefix('\u{2022}') else {
+    let t = text.trim_start();
+    let bulleted = t.strip_prefix(['\u{2022}', '\u{25e6}']);
+    // The last bracket: `Starting MCP servers (1/3): gmail (3s • esc to interrupt)`.
+    let said = bulleted.unwrap_or(t).trim_start();
+    let said = said.split_once(" \u{b7} ").map_or(said, |(row, _note)| row);
+    let Some((words, inner)) = said.rsplit_once(" (") else {
         return false;
     };
-    let rest = rest.trim_start();
-    let word: String = rest
-        .chars()
-        .take_while(|c| c.is_ascii_alphabetic())
-        .collect();
-    if word.len() < 4 || !word.ends_with("ing") {
-        return false;
-    }
-    let Some(inner) = rest[word.len()..].trim_start().strip_prefix('(') else {
-        return false;
-    };
-    inner.chars().next().is_some_and(|c| c.is_ascii_digit())
+    let clock = inner
+        .split(|c: char| !c.is_ascii_alphanumeric() && c != ' ')
+        .next()
+        .unwrap_or("")
+        .trim_end();
+    let elapsed = !clock.trim().is_empty()
+        && clock.split_whitespace().all(|p| {
+            let digits = p.trim_end_matches(['h', 'm', 's']);
+            p.len() <= digits.len() + 1
+                && !digits.is_empty()
+                && digits.chars().all(|c| c.is_ascii_digit())
+        });
+    let (inside, after) = inner.split_once(')').unwrap_or((inner, ""));
+    // `(3)` is a count. Only a cut row may have lost its unit.
+    let elapsed = elapsed && (clock.ends_with(['h', 'm', 's']) || !inner.contains(')'));
+    let noted = after.trim().is_empty() || after.starts_with(" \u{b7}");
+    let hint = inside[clock.len().min(inside.len())..]
+        .trim_start()
+        .starts_with('\u{2022}');
+    let one_word = words.len() >= 4
+        && words.ends_with("ing")
+        && words.chars().all(|c| c.is_ascii_alphabetic());
+    // A heading, not a sentence that ends in a quotation of this row. Codex takes
+    // headings from the model and from its own notices, so they hold file names
+    // and colons: `Booting MCP server: {name}`.
+    let title = words.starts_with(char::is_uppercase)
+        && !words.contains(['"', '\u{2022}'])
+        && !words.contains(". ");
+    elapsed && noted && title && (hint || (one_word && bulleted.is_some()))
 }
 
 /// A run of digits followed by a time unit — `49s`, `2m`, `1h`.
@@ -2030,6 +2149,57 @@ mod tests {
         let mut waiting = screen[..4].to_vec();
         waiting.extend([rule.as_str(), "\u{276f} try ag", rule.as_str()]);
         assert!(looks_blocked(&rows(&waiting)));
+    }
+
+    /// Where an error's words are decides whose they are: issue #1600's
+    /// neighbours, each of which read as a failing agent.
+    #[test]
+    fn an_errors_words_inside_a_reply_are_the_replys() {
+        for reply in [
+            // Wrapped so that the words begin a row.
+            vec![
+                "\u{25cf} The client now waits when a",
+                "  rate limit reached its end.",
+            ],
+            vec!["\u{25cf} It retries when the", "  Request timed out."],
+            // A table in a reply.
+            vec![
+                "\u{25cf} The codes:",
+                "",
+                "  \u{2502} Rate limit reached \u{2502} 429 \u{2502}",
+            ],
+            vec!["\u{25cf} The overloaded_error reply is now retried."],
+            vec!["\u{25cf} Rate limit reached the client twice, and both were retried."],
+            // An error the agent has since got past.
+            vec![
+                "  \u{23bf}  API Error: 529 overloaded_error",
+                "",
+                "\u{25cf} That worked on the second try.",
+            ],
+        ] {
+            assert_eq!(wall(&rows(&reply)), Wall::None, "{reply:?}");
+        }
+        let both_ways = [
+            "\u{25cf} Rate limit reached: the client",
+            "  now waits a minute.",
+        ];
+        assert_eq!(wall(&rows(&both_ways)), Wall::Unsure);
+        for real in [
+            vec![
+                "\u{25cf} API Error: 529 Overloaded. Try again in",
+                "  a moment.",
+            ],
+            vec![
+                "  \u{23bf}  You've hit your",
+                "     session limit \u{b7} resets 3pm",
+            ],
+            vec![
+                "\u{25a0} Selected model is at",
+                "  capacity. Please try another.",
+            ],
+        ] {
+            assert_eq!(wall(&rows(&real)), Wall::Hit, "{real:?}");
+        }
     }
 
     #[test]

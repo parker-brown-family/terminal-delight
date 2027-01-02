@@ -226,11 +226,18 @@ working on that machinery, or using it, needs to know.
   `every_public_reader_has_a_test_in_this_module`), and re-grep when the agent's version bumps.
 - **Give the quiet state a positive test.** The status classifier (`app/src/hud.rs`) once had
   positive tests only for working, errored and blocked, so every resting agent read as unknown
-  and the rail's unreadable lane filled with idle panes. `is_at_rest` gives rest evidence of its
+  and the rail's unreadable lane filled with idle panes. `is_resting` gives rest evidence of its
   own (the idle furniture an agent prints at its prompt), and it is consulted last, after
   working, error and blocked: a wrong needle can only turn an unknown into a rest, never hide a
   live turn or a question. That ordering has its own test; never add a rest needle
   speculatively.
+- **A status line counts for where it is drawn, not for the words in it.** Agents here write about
+  rate limits, permission prompts and spinners all day, and each of those words in a reply once
+  read as the agent's own state. With the agent's input box on screen, a question counts only
+  below it, a running turn only on the row just above it or in the footer, and an error only
+  where the program prints one; a screen that can't settle it is unknown. `app/src/statusfuzz.rs`
+  makes screens whose true state is known, with prose that quotes the same furniture above them.
+  Add a new screen's furniture there as well as in a named test.
 - **An agent's footer truncates, so a needle can vanish.** Claude Code's status footer is
   responsive: in a narrow tiled pane the phrase a detector greps for is never printed, not
   wrapped. `agent_is_thinking` anchors on the spinner line, which is short and survives any

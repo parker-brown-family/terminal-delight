@@ -331,7 +331,7 @@ fn hidden_prompt_is_detected_by_the_one_second_fallback(cx: &mut TestAppContext)
     scan(
         pane,
         &mut attached.host,
-        b"\x1b[2J\x1b[Hstill thinking (esc to interrupt)\r\n",
+        "\x1b[2J\x1b[H\u{2022} Working (3s \u{2022} esc to interrupt)\r\n".as_bytes(),
         "answered",
     );
     assert!(

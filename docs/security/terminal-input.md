@@ -277,10 +277,10 @@ difference has to be in the mechanism, and it is stated here rather than assumed
 - **Rest is read off the screen, not the process.** Keepalive's failure was a status that described
   the agent process while Claude Code's *"Do you trust the files in this folder?"* dialog was on
   screen. A prompt is pasted only after the screen has shown the agent's own idle
-  furniture (`hud::is_at_rest`) for five seconds, look after look, with no turn beginning in
+  furniture (`hud::is_resting`) for five seconds, look after look, with no turn beginning in
   between (a streaming agent's screen can look at rest between chunks), read before the finish bell, which promotes a screen nobody could read as
   readily as a resting one. A menu with `❯ 1.`, a permission prompt or a question reads as blocked
-  (`hud::is_blocked_prompt`) and is never typed into. Nor is a pane its person typed in during the
+  (`hud::asks_the_person`) and is never typed into. Nor is a pane its person typed in during the
   last minute, or one showing a picker the workbench's dial raised. These clocks are slow on
   purpose: a coordinator runs while its person is away, so waiting costs seconds and a misread
   costs the hand-off.
