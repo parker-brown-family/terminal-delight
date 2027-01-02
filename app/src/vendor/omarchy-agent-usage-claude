@@ -745,7 +745,10 @@ def probe_limits(access_token: str) -> dict[str, Any]:
       "helpText": "Couldn't reach Anthropic's usage endpoint. Retrying shortly. Local Claude Code stats are still shown.",
     }
 
-  weekly = usage_bucket(payload, "seven_day_oauth_apps") or usage_bucket(payload, "seven_day")
+  # Terminal Delight edit: the account's week is `seven_day` alone.
+  # `seven_day_oauth_apps` is a side bucket, and a reply that holds only that
+  # one has not said how much of the week is used.
+  weekly = usage_bucket(payload, "seven_day")
   session = usage_bucket(payload, "five_hour")
   raw = [session.get("utilization") if session else None, weekly.get("utilization") if weekly else None]
   # One payload speaks one convention, so the scoped entries settle the scale
