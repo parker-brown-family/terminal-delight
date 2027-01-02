@@ -58624,6 +58624,14 @@ fn main() {
         // behaviour the product gate asked for" until then, which is the third
         // comment on this branch found promising something the code does not
         // do.
+        //
+        // With one exception, and it is the whole of `claim`: a window that
+        // gets no host runs the session's terminals itself and writes its file,
+        // so it takes the session's lock like any window that owns one, and
+        // every other launch and list can see that the session is open.
+        let mut claim = None;
+        let socket = hostproto::host_socket_path(&resolved.id);
+        let held = || host::session_is_held(&instance::config_dir(), &resolved.id);
         let link = {
             let reached = match resolved.route {
                 instance::Route::AttachLive => hostctl::HostLink::attach(&resolved.id),
@@ -58631,8 +58639,29 @@ fn main() {
                     hostctl::spawn_host(&resolved.id, hostctl::SPAWN_BUDGET)
                 }
             };
-            let held = || host::session_is_held(&instance::config_dir(), &resolved.id);
-            match hostctl::reach(reached, &hostproto::host_socket_path(&resolved.id), held) {
+            let mut answer = hostctl::reach(reached, &socket, held);
+            if let Err(hostctl::Unreached {
+                err,
+                running: false,
+            }) = &answer
+            {
+                match instance::claim_fallback(&resolved.id, held) {
+                    instance::Fallback::Ours(ours) => claim = Some(ours),
+                    instance::Fallback::HostIsUp => {
+                        answer =
+                            hostctl::reach(hostctl::HostLink::attach(&resolved.id), &socket, held);
+                    }
+                    instance::Fallback::Taken => {
+                        eprintln!(
+                            "terminal-delight: session '{}' has no session host ({err}), and \
+                             another window may be running its terminals; opening a scratch \
+                             window, which saves nothing",
+                            resolved.id
+                        );
+                    }
+                }
+            }
+            match answer {
                 Ok(host) => {
                     eprintln!(
                         "terminal-delight: attached to the session host for session '{}'",
@@ -58654,6 +58683,7 @@ fn main() {
                     beside = true;
                     None
                 }
+                Err(_) if claim.is_none() => None,
                 Err(hostctl::Unreached { err, .. }) => {
                     // Say it plainly and open anyway. A terminal that opens
                     // without its host is a bad day; a terminal that refuses to
@@ -58669,15 +58699,13 @@ fn main() {
         };
         // A hosted window still binds a key, because everything else in the
         // process reads one — the theme, the window title, the ctl socket's
-        // name — but it holds no lock behind it.
-        (
-            resolved.id,
-            instance::Claim {
-                owned: !beside,
-                lock: None,
-            },
-            link,
-        )
+        // name — but it holds no lock behind it. One with no host holds what
+        // `claim_fallback` gave it, and a scratch window holds nothing.
+        let claim = claim.unwrap_or(instance::Claim {
+            owned: link.is_some(),
+            lock: None,
+        });
+        (resolved.id, claim, link)
     };
     let owns_session = claim.owned;
     // Which session's surfaces this window watches. Bound here, from the key

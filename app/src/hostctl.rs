@@ -976,6 +976,15 @@ pub fn spawn_host(key: &str, budget: Duration) -> std::io::Result<Arc<HostLink>>
     if found.is_live() {
         return HostLink::attach(key);
     }
+    // A window that could not reach a host is running this session's terminals
+    // itself (`instance::claim_fallback`). A host started now would bring the
+    // session back from its file and start each of its agents a second time.
+    if crate::instance::window_owns(key) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::ResourceBusy,
+            "another window is running its terminals without one",
+        ));
+    }
     // A host from a build that cannot speak to this one. It is asked to
     // checkpoint and stand down before anything else happens, because the
     // alternative is what the reviews found: this process opens a window that

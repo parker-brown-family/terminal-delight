@@ -696,7 +696,8 @@ pub struct Resolved {
 ///     else. Live host → attach to it; no host → start one.
 ///  2. any session whose host answers and reports nobody attached, best-ranked
 ///     first. THE kill-and-relaunch case.
-///  3. the most-recently-saved session with no live host → start a host for it.
+///  3. the most-recently-saved session with no live host, and no window running
+///     it without one → start a host for it.
 ///  4. a fresh id → start a host for it.
 pub fn resolve_session_hosted() -> Resolved {
     resolve_hosted_in(
@@ -772,6 +773,12 @@ pub fn resolve_hosted_in(
         // taken, and `spawn_host` asks it to checkpoint and stand down first —
         // the approved degrade, once, per protocol bump.
         if !found.is_absent() && !found.is_skewed() {
+            continue;
+        }
+        // No host, and still not free: a window that could not reach one is
+        // running the session's terminals itself and holds its lock. A host
+        // started beside it would start every agent a second time.
+        if lock_held_in(config, &id) {
             continue;
         }
         return Resolved {
@@ -960,6 +967,50 @@ pub fn still_openable(id: &str) -> bool {
         }
         .openable()
     })
+}
+
+/// Whether a window running its own terminals has `id`, so that a session host
+/// must not be started for it. Asked by [`crate::hostctl::spawn_host`] inside
+/// the spawn gate.
+pub fn window_owns(id: &str) -> bool {
+    lock_held_in(&config_dir(), id)
+}
+
+/// What a window that could not get a session host may do about the session.
+pub enum Fallback {
+    /// It is this window's to run, and the claim's lock says so to everyone who
+    /// asks for as long as the window lives.
+    Ours(Claim),
+    /// A host came up after all, while this window waited its turn.
+    HostIsUp,
+    /// Another window is running it, or nobody can say that none is.
+    Taken,
+}
+
+/// Take `key` for a window that is about to run the session's terminals itself,
+/// because no host could be reached.
+///
+/// **One session, one set of terminals**: a host's, or those of the one window
+/// that holds the session's lock. Until this was claimed the window held
+/// nothing, its session read as free, and the next launch started every agent
+/// in it a second time (issue 1651).
+///
+/// Decided inside the gate a host is started in ([`lock_host_spawn`]), so the
+/// two cannot pass each other: whoever is second finds the other's lock, or its
+/// host. `host_is_up` is asked in there.
+pub fn claim_fallback(key: &str, host_is_up: impl FnOnce() -> bool) -> Fallback {
+    claim_fallback_in(&config_dir(), key, host_is_up)
+}
+
+fn claim_fallback_in(config: &Path, key: &str, host_is_up: impl FnOnce() -> bool) -> Fallback {
+    let _gate = lock_host_spawn_in(config, key);
+    if host_is_up() {
+        return Fallback::HostIsUp;
+    }
+    match claim_in(config, key) {
+        claim if claim.owned => Fallback::Ours(claim),
+        _ => Fallback::Taken,
+    }
 }
 
 /// Whether some process holds `id`'s session lock, asked without keeping
@@ -2025,6 +2076,114 @@ mod tests {
         assert!(
             claim_in(&config, "3").owned,
             "the probe kept session 3's lock"
+        );
+    }
+
+    /// A window that could not reach a host runs the session's terminals
+    /// itself. From then on the session reads as open everywhere it is asked:
+    /// a launch picks another, the list does not offer it, and no host is
+    /// started for it. When the window goes, all of that ends (issue 1651).
+    #[test]
+    fn a_window_that_fell_back_holds_its_session() {
+        let _guard = crate::testsync::forks_and_locks();
+        let config = tmp("fallback-holds");
+        saved(&config, "2", 3, Duration::from_secs(60));
+        saved(&config, "3", 3, Duration::from_secs(90));
+        let none = |_: &str| crate::hostctl::HostProbe::NoSocket;
+        let picked = || resolve_hosted_in(&config, None, None, &Vec::new, &none).id;
+        assert_eq!(picked(), "2");
+
+        let Fallback::Ours(claim) = claim_fallback_in(&config, "2", || false) else {
+            panic!("nobody else has it");
+        };
+        assert!(claim.owned && claim.lock.is_some());
+        assert_eq!(picked(), "3", "the launch opened a session already open");
+        let got = other_sessions_in(&config, "1", None, &Vec::new, &none);
+        let two = got.iter().find(|o| o.id == "2").expect("it is listed");
+        assert_eq!((two.state, two.openable()), (SessionState::InWindow, false));
+        assert!(lock_held_in(&config, "2"), "a host would be started for it");
+        assert!(matches!(
+            claim_fallback_in(&config, "2", || false),
+            Fallback::Taken
+        ));
+
+        drop(claim);
+        assert!(crate::testsync::soon(|| picked() == "2"));
+        // A host that came up while this window waited is the one to use, and
+        // the window takes nothing.
+        assert!(matches!(
+            claim_fallback_in(&config, "2", || true),
+            Fallback::HostIsUp
+        ));
+        assert!(!lock_held_in(&config, "2"));
+    }
+
+    /// Four windows open one session at the same moment, and hosts for it fail
+    /// to start at random. However they interleave, the session ends with one
+    /// set of terminals: one host's, or one window's.
+    ///
+    /// The locks and the gate are the real ones. A host is stood in for by its
+    /// own lock file, which is what `session_is_held` reads.
+    #[test]
+    fn however_hosts_fail_one_session_has_one_set_of_terminals() {
+        use std::sync::atomic::AtomicUsize;
+        let _guard = crate::testsync::forks_and_locks();
+        let (mut by_host, mut by_window) = (0, 0);
+        for seed in 1..=400u64 {
+            let config = tmp(&format!("fallback-race-{seed}"));
+            let (config, mut rng) = (config.path(), crate::fuzz::Rng::new(seed));
+            let hosts: Mutex<Option<File>> = Mutex::new(None);
+            let up = || hosts.lock().unwrap().is_some();
+            let (own, shown, beside) =
+                (Mutex::new(vec![]), AtomicUsize::new(0), AtomicUsize::new(0));
+            std::thread::scope(|s| {
+                for _ in 0..4 {
+                    let starts = rng.below(3) == 0;
+                    let late = Duration::from_micros(rng.below(300) as u64);
+                    let (hosts, up, own, shown, beside) = (&hosts, &up, &own, &shown, &beside);
+                    s.spawn(move || {
+                        std::thread::sleep(late);
+                        // `hostctl::spawn_host`: the gate, a look, a start.
+                        let reached = {
+                            let _gate = lock_host_spawn_in(config, "2");
+                            if up() {
+                                true
+                            } else if lock_held_in(config, "2") || !starts {
+                                false
+                            } else {
+                                let file = File::create(config.join("host")).unwrap();
+                                *hosts.lock().unwrap() = Some(file);
+                                true
+                            }
+                        };
+                        let fallback = || claim_fallback_in(config, "2", up);
+                        match (!reached).then(fallback) {
+                            None | Some(Fallback::HostIsUp) => shown.fetch_add(1, Ordering::SeqCst),
+                            Some(Fallback::Ours(claim)) => {
+                                own.lock().unwrap().push(claim);
+                                0
+                            }
+                            Some(Fallback::Taken) => beside.fetch_add(1, Ordering::SeqCst),
+                        };
+                    });
+                }
+            });
+            let windows = own.lock().unwrap().len();
+            assert_eq!(
+                windows + usize::from(up()),
+                1,
+                "seed {seed}: {windows} windows run it, and a host: {}",
+                up()
+            );
+            let (shown, beside) = (shown.into_inner(), beside.into_inner());
+            assert_eq!(windows + shown + beside, 4, "seed {seed}");
+            assert!(up() || shown == 0, "seed {seed}: attached to nothing");
+            by_host += usize::from(up());
+            by_window += windows;
+        }
+        assert!(
+            by_host > 50 && by_window > 20,
+            "both endings must be reached: {by_host} by a host, {by_window} by a window"
         );
     }
 

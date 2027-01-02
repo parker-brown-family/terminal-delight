@@ -216,6 +216,8 @@ reaches 1.0. Until then, `0.x` minor bumps may include breaking changes.
 
 ### Windows and hosts
 
+- **A session whose window could not reach a session host reads as open.** It used to
+  look free, and opening it again started each of its agents a second time (#1651).
 - **An agent you quit stays gone when the session host restarts**, once it has been
   gone for ten minutes. And "start again" in the graveyard starts it, where it used to
   show the shell it had left if that pane was still open. Both begin with a host
