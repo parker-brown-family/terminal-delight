@@ -461,13 +461,12 @@ fn word_wrap(line: &str, width: usize) -> Vec<String> {
 /// margin), copies back as the same command and keeps its chip; with an
 /// ellipsis in it, it never gets one.
 ///
-/// Scoped to where the reflow makes its promise: every word shorter than half
-/// the width (so each wrapped row is at least half full) and no row filled to
-/// the last column at a word boundary, and no row that `doc::is_structural`
-/// reads as a rule. Those two are real defects or ambiguities, not test
-/// conveniences; each is counted here and pinned, failing, in
-/// [`found_a_word_wrap_that_fills_its_row_loses_its_space`] and
-/// [`found_a_wrapped_command_whose_last_row_reads_as_a_rule_splits`].
+/// At every width its longest word fits on. Three kinds of row cannot be read
+/// back, and are counted instead: a command whose first row is one word, under half
+/// the width, above a long one, which looks just like a list of paths
+/// (`doc::wrap_join`); a full row whose last word and the next are wider than a row
+/// together, which looks just like one word cut in two; and a row that
+/// `doc::is_structural` reads as a rule.
 #[test]
 fn a_command_copies_the_same_at_every_width() {
     const VERBS: &[&str] = &[
@@ -505,7 +504,8 @@ fn a_command_copies_the_same_at_every_width() {
     let chip = crate::pane::is_copyable_command;
     let reflow = crate::pane::reflow_wrapped_copy;
     let mut rng = Rng::new(7);
-    let (mut checked, mut full_rows, mut rule_rows) = (0u32, 0u32, 0u32);
+    let (mut checked, mut short_rows) = (0u32, 0u32);
+    let (mut lone_words, mut full_rows, mut rule_rows) = (0u32, 0u32, 0u32);
     for _ in 0..300 {
         let mut cmd = VERBS[rng.below(VERBS.len())].to_string();
         for _ in 0..=rng.below(12) {
@@ -515,30 +515,37 @@ fn a_command_copies_the_same_at_every_width() {
         assert!(chip(&cmd), "the generator made a non-command: {cmd:?}");
         let elided = format!("{cmd} … --release");
         let longest = cmd.split(' ').map(|w| w.chars().count()).max().unwrap_or(1);
-        for width in (2 * longest + 1)..=140 {
+        for width in longest.max(8)..=140 {
             for margin in [0usize, 2] {
                 let pad = " ".repeat(margin);
                 let wrapped = |line: &str| {
                     let rows = word_wrap(line, width);
-                    let full = rows[..rows.len() - 1]
-                        .iter()
-                        .any(|r| r.chars().count() == width);
                     let text = rows
                         .iter()
                         .map(|r| format!("{pad}{r}"))
                         .collect::<Vec<_>>()
                         .join("\n");
-                    (text, full)
+                    (text, rows)
                 };
-                let (text, full) = wrapped(&cmd);
-                if full {
+                let (text, rows) = wrapped(&cmd);
+                let short = |r: &String| r.chars().count() * 2 < width;
+                if rows.len() > 1 && short(&rows[0]) && !rows[0].contains(' ') {
+                    lone_words += 1;
+                    continue;
+                }
+                let len = |w: Option<&str>| w.map_or(0, |w| w.chars().count());
+                if rows.windows(2).any(|r| {
+                    r[0].chars().count() == width
+                        && len(r[0].split(' ').next_back()) + len(r[1].split(' ').next()) > width
+                }) {
                     full_rows += 1;
                     continue;
                 }
-                if text.split('\n').any(crate::doc::is_structural) {
+                if rows.iter().any(|r| crate::doc::is_structural(r)) {
                     rule_rows += 1;
                     continue;
                 }
+                short_rows += u32::from(rows[..rows.len() - 1].iter().any(short));
                 let back = reflow(&text, width + margin);
                 assert_eq!(
                     back.trim_start(),
@@ -556,21 +563,57 @@ fn a_command_copies_the_same_at_every_width() {
         }
     }
     eprintln!(
-        "copy relation: {checked} wrappings held; set aside {full_rows} that filled a row exactly and {rule_rows} with a row that reads as a rule"
+        "copy relation: {checked} wrappings held, {short_rows} of them with a row under half full; set aside {lone_words} that open with a word alone, {full_rows} with a full row that may be a cut word and {rule_rows} with a row that reads as a rule"
     );
+    assert!(short_rows > 500, "few short rows: {short_rows}");
     assert!(
         checked > 10_000,
         "the relation was barely exercised: {checked}"
     );
 }
 
-/// The ambiguity the reflow chose, pinned. A row an agent's renderer filled to
-/// the last column at a word boundary reads exactly like a token cut mid-way,
-/// and is glued without its space: `--oneline` and `status` copy as one word.
-/// [`a_command_copies_the_same_at_every_width`] counts how often greedy word
-/// wrap lands there.
+/// The reader's promise for an agent's pane (#1608): a line the terminal cut at
+/// the last column comes back letter for letter, wherever the cut fell and
+/// whatever margin the pane has. A blank row stands between the lines, so nothing
+/// here is left to the width guess.
 #[test]
-#[ignore = "an ambiguity, not a small fix: from the grid text alone a full row looks the same whether a word or a token ended there; see audits/terminal-delight/properties.md in the 2026-12-14 engineering-practices run"]
+fn a_line_the_terminal_cut_reads_back_exactly() {
+    use crate::doc::{DocLine, Document, GridRow};
+    let mut rng = Rng::new(1608);
+    let mut cuts = 0u32;
+    for _ in 0..5_000 {
+        let cols = 4 + rng.below(60);
+        let margin = rng.below(4);
+        let mut rows = Vec::new();
+        let mut want = Vec::new();
+        for _ in 0..=rng.below(4) {
+            let mut text = String::from("x");
+            for _ in 0..rng.below(4 * cols) {
+                text.push(b"ab/-. "[rng.below(6)] as char);
+            }
+            let text = text.trim_end();
+            let drawn: Vec<char> = format!("{}{text}", " ".repeat(margin)).chars().collect();
+            let pieces: Vec<&[char]> = drawn.chunks(cols).collect();
+            for (i, piece) in pieces.iter().enumerate() {
+                let wrapped = i + 1 < pieces.len();
+                cuts += u32::from(wrapped);
+                let piece: String = piece.iter().collect();
+                let line = DocLine::new(format!("{piece:cols$}"), Vec::new());
+                rows.push(GridRow { line, wrapped });
+            }
+            rows.push(GridRow::default());
+            want.extend([text.to_string(), String::new()]);
+        }
+        let doc = Document::from_grid_rows(&rows, cols);
+        let got: Vec<&str> = doc.lines.iter().map(|l| l.text.as_str()).collect();
+        assert_eq!(got, want, "{cols} columns, margin {margin}");
+    }
+    assert!(cuts > 10_000, "few cuts: {cuts}");
+}
+
+/// Found on 2026-12-14, fixed for #1573: a row filled to the last column at a
+/// word boundary was glued to the next without its space.
+#[test]
 fn found_a_word_wrap_that_fills_its_row_loses_its_space() {
     assert_eq!(
         crate::pane::reflow_wrapped_copy("git log --oneline\nstatus", 17),
@@ -578,14 +621,9 @@ fn found_a_word_wrap_that_fills_its_row_loses_its_space() {
     );
 }
 
-/// Found on 2026-12-14 by [`a_command_copies_the_same_at_every_width`], first
-/// run: a command whose wrapped tail is a short run of punctuation (`-- =`)
-/// passes `doc::is_structural`'s rule test (three of its four characters are
-/// `-` or `=`), so the reflow keeps the break and the copy is two lines. The
-/// fix is a judgement about what a rule looks like (length, no spaces, or
-/// box-drawing only) that a person should make, so it is pinned here, failing.
+/// Found on 2026-12-14, fixed for #1574: a command whose wrapped tail is a short
+/// run of punctuation read as a rule, and copied as two lines.
 #[test]
-#[ignore = "the rule test in doc::is_structural reads `-- =` as a horizontal rule; narrowing it is a design call, see audits/terminal-delight/properties.md in the 2026-12-14 engineering-practices run"]
 fn found_a_wrapped_command_whose_last_row_reads_as_a_rule_splits() {
     let cmd = "cargo > > log -C '.a.b --oneline -- /home/me/Work/repo -- =";
     let wrapped = "cargo > > log -C '.a.b --oneline -- /home/me/Work/repo\n-- =";
