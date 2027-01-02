@@ -383,9 +383,16 @@ fn codex(
             } else {
                 doing
             };
+            let noted = format!("{doing} \u{b7} 1 background terminal running");
+            let bare = doing.ends_with("(3s)");
+            let doing = if r.below(4) == 0 && !doing.contains("running") {
+                noted.as_str()
+            } else {
+                doing
+            };
             // Codex ends a row it cut with a `\u{2026}`, and then it may not say.
             let fits = doing.chars().count() <= width;
-            *doubtful |= !fits || odd || doing.ends_with("(3s)");
+            *doubtful |= !fits || odd || bare;
             rows.push(if fits {
                 doing.to_string()
             } else {

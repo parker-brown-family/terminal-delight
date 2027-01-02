@@ -402,9 +402,15 @@ fn may_be_codex_status(above: &[String]) -> bool {
     if !(under.is_empty() || under.starts_with('\u{2514}')) {
         return false;
     }
-    if !t.starts_with(['\u{2022}', '\u{25e6}']) {
+    // A person can turn the bullet off. Their own words open with a `›`.
+    if t.starts_with('\u{203a}') {
         return false;
     }
+    // `… (3s • esc to interrupt) · 1 background terminal running`
+    let cut = t.ends_with('\u{2026}');
+    let t = t
+        .split_once(") \u{b7} ")
+        .map_or(t, |(row, _note)| &t[..=row.len()]);
     let bare_clock = t
         .strip_suffix(')')
         .and_then(|r| r.rsplit_once(" ("))
@@ -414,7 +420,7 @@ fn may_be_codex_status(above: &[String]) -> bool {
                 n.len() + 1 == p.len() && n.chars().all(|c| c.is_ascii_digit())
             })
         });
-    t.ends_with('\u{2026}') || bare_clock || t.ends_with(" \u{2022} esc to interrupt)")
+    cut || bare_clock || t.ends_with(" \u{2022} esc to interrupt)")
 }
 
 fn says_interrupt(row: &str) -> bool {
@@ -1307,6 +1313,9 @@ mod tests {
         }
         for row in [
             "\u{2022} Undoing changes (3s)",
+            "Undoing changes (3s)",
+            "\u{2022} Undoing changes (3s) \u{b7} 1 background terminal running",
+            "\u{2022} fixing it (3s \u{2022} esc to interrupt) \u{b7} 1 background terminal running",
             "\u{2022} Investigating rendering co\u{2026}",
             "\u{2022} Investigating rendering (1m\u{2026}",
             "\u{2022} fixing the \"esc\" hint (3s \u{2022} esc to interrupt)",
@@ -1315,6 +1324,7 @@ mod tests {
             assert_eq!(says(row), Turn::Unsure, "{row}");
         }
         assert_eq!(says("\u{2022} It is fixed (see above)."), Turn::Stopped);
+        assert_eq!(says("\u{203a} and then the docs\u{2026}"), Turn::Stopped);
     }
 
     /// The same screen at a width that keeps the footer whole. Both halves of
