@@ -4135,8 +4135,7 @@ impl TerminalView {
             .skip(skip)
             .take(take);
         let mut doc = if self.mode.is_agent() {
-            let lines: Vec<DocLine> = rows.map(|r| r.line.clone()).collect();
-            Document::from_grid_rows(&lines, self.grid.cols)
+            Document::from_grid_rows(rows, self.grid.cols)
         } else {
             Document::from_wrapped_rows(rows)
         };
@@ -18245,6 +18244,38 @@ mod tests {
                 "git checkout feature/wrap-\njoin now".into(),
                 26,
                 "git checkout feature/wrap-join now".into(),
+            ),
+            // 1607: a row left under half full by the long word after it.
+            (
+                "a short row before a long path is a wrap",
+                "gh '.a.b\n/home/me/Work/repo".into(),
+                20,
+                "gh '.a.b /home/me/Work/repo".into(),
+            ),
+            (
+                "a short row before a long path, in a reply's margin",
+                "  gh '.a.b\n  /home/me/Work/repo".into(),
+                22,
+                "  gh '.a.b /home/me/Work/repo".into(),
+            ),
+            // Near misses for 1607: these stay as drawn.
+            (
+                "a short line before a word that would have fitted",
+                "git status\ngit log".into(),
+                20,
+                "git status\ngit log".into(),
+            ),
+            (
+                "a short line before a long word that would have fitted",
+                "two words here\nabcdefghij".into(),
+                30,
+                "two words here\nabcdefghij".into(),
+            ),
+            (
+                "a list of paths",
+                "/home/me\n/home/me/Work/repo".into(),
+                20,
+                "/home/me\n/home/me/Work/repo".into(),
             ),
             // 1574: a short dashed tail of a wrapped command.
             (

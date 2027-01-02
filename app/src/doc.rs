@@ -192,29 +192,53 @@ impl Document {
     /// margin shared by every row is not structure, it is a margin. Removing it
     /// restores the guard to what it is for: rows indented *relative to their
     /// neighbours*. A block with no shared margin dedents by zero and is untouched.
-    pub fn from_grid_rows(rows: &[DocLine], src_cols: usize) -> Document {
-        let trimmed: Vec<DocLine> = rows
-            .iter()
-            .map(|l| {
-                let keep = l.text.trim_end_matches(' ').len();
-                DocLine::new(l.text[..keep].to_string(), slice_runs(&l.runs, 0, keep))
+    ///
+    /// Where the terminal itself wrapped a row, nothing is guessed: that row and
+    /// the next are one line, joined as they stand (#1608). An agent wraps most of
+    /// its own rows, but Codex leaves a row holding only a link for the terminal to
+    /// wrap. Such a pair keeps the spaces at the cut, and the row after the cut has
+    /// no margin of its own to strip.
+    pub fn from_grid_rows<'a>(
+        rows: impl IntoIterator<Item = &'a GridRow>,
+        src_cols: usize,
+    ) -> Document {
+        // Each row, and whether the terminal wrapped the one above into it.
+        let mut above_wrapped = false;
+        let trimmed: Vec<(DocLine, bool)> = rows
+            .into_iter()
+            .map(|row| {
+                let continues = std::mem::replace(&mut above_wrapped, row.wrapped);
+                let l = &row.line;
+                let keep = if row.wrapped {
+                    l.text.len()
+                } else {
+                    l.text.trim_end_matches(' ').len()
+                };
+                let line = DocLine::new(l.text[..keep].to_string(), slice_runs(&l.runs, 0, keep));
+                (line, continues)
             })
             .collect();
         let indent = trimmed
             .iter()
-            .filter(|l| !l.text.trim().is_empty())
-            .map(|l| l.text.len() - l.text.trim_start_matches(' ').len())
+            .filter(|(l, continues)| !continues && !l.text.trim().is_empty())
+            .map(|(l, _)| l.text.len() - l.text.trim_start_matches(' ').len())
             .min()
             .unwrap_or(0);
-        let trimmed: Vec<DocLine> = if indent == 0 {
+        let trimmed: Vec<(DocLine, bool)> = if indent == 0 {
             trimmed
         } else {
             trimmed
                 .into_iter()
-                .map(|l| {
-                    let cut = indent.min(l.text.len());
+                .map(|(l, continues)| {
+                    let cut = if continues {
+                        0
+                    } else {
+                        indent.min(l.text.len())
+                    };
                     let end = l.text.len();
-                    DocLine::new(l.text[cut..].to_string(), slice_runs(&l.runs, cut, end))
+                    let line =
+                        DocLine::new(l.text[cut..].to_string(), slice_runs(&l.runs, cut, end));
+                    (line, continues)
                 })
                 .collect()
         };
@@ -226,9 +250,21 @@ impl Document {
         // The logical line under construction, plus the columns the last raw row
         // appended filled — the row the width test is applied against.
         let mut cur: Option<(DocLine, usize)> = None;
-        for row in &trimmed {
+        for (i, (row, continues)) in trimmed.iter().enumerate() {
             let row_len = columns(&row.text);
-            if row.text.trim().is_empty() {
+            if *continues {
+                if let Some((acc, prev_len)) = cur.as_mut() {
+                    acc.text.push_str(&row.text);
+                    acc.runs.extend(row.runs.iter().cloned());
+                    // Judged against a width the margin has been taken from.
+                    *prev_len = row_len.saturating_sub(indent);
+                    continue;
+                }
+            }
+            // A blank row ends a paragraph, unless the terminal wrapped it: then it
+            // is spaces inside the line that goes on below.
+            let goes_on = trimmed.get(i + 1).is_some_and(|(_, continues)| *continues);
+            if row.text.trim().is_empty() && !goes_on {
                 if let Some((line, _)) = cur.take() {
                     lines.push(line);
                 }
@@ -416,9 +452,16 @@ pub enum WrapJoin {
 }
 
 /// Decide how `raw` attaches to the accumulated logical line `acc` whose last raw
-/// row filled `prev_len` columns. A join happens only when that row was at least
-/// half-full, neither side is indented or structural, and the first word of `raw`
-/// could not have fit after it (the width test).
+/// row filled `prev_len` columns. A join happens only when neither side is indented
+/// or structural, the first word of `raw` could not have fit after that row (the
+/// width test), and the row was at least half full or its line has more than one
+/// word.
+///
+/// A row under half full was left short by a word wider than half the row (#1607).
+/// The rows cannot prove it was a wrap, since a person may break a line there too.
+/// Over 14,632 agent replies wrapped at seven widths, such a pair was a wrap 906
+/// times and two lines 9 times. Under a line of a single word it was two lines 29
+/// times in 212, and a list of paths looks just like that, so those stay as drawn.
 pub fn wrap_join(acc: &str, prev_len: usize, raw: &str, cols: usize) -> WrapJoin {
     // Ink (Claude Code's renderer) wraps without trimming: when a word fills a
     // row exactly, the space that followed it opens the next row (`--oneline`,
@@ -437,7 +480,7 @@ pub fn wrap_join(acc: &str, prev_len: usize, raw: &str, cols: usize) -> WrapJoin
     {
         return WrapJoin::Glue;
     }
-    let joinable = prev_len * 2 >= cols
+    let joinable = (prev_len * 2 >= cols || acc.trim().contains(' '))
         && !starts_indented(raw)
         && !starts_indented(acc)
         && !is_structural(raw)
@@ -518,6 +561,72 @@ mod tests {
         DocLine::new(s.to_string(), vec![run(s.len())])
     }
 
+    /// Rows the agent wrapped itself, so none carries the terminal's flag.
+    fn from_rows(rows: &[DocLine], cols: usize) -> Document {
+        let rows: Vec<GridRow> = rows.iter().cloned().map(|l| row(l, false)).collect();
+        Document::from_grid_rows(&rows, cols)
+    }
+
+    fn row(line: DocLine, wrapped: bool) -> GridRow {
+        GridRow { line, wrapped }
+    }
+
+    /// Issue #1608: a row the terminal wrapped joins the next as it stands, in an
+    /// agent's pane too. Each case is the rows, the width, and the lines.
+    #[test]
+    fn a_row_the_terminal_wrapped_is_joined_without_guessing() {
+        type Case<'a> = (&'a [(&'a str, bool)], usize, &'a [&'a str]);
+        let cases: &[Case] = &[
+            // Cut inside a word that would have fitted on one row.
+            (
+                &[("$ cargo test --locked --packag", true), ("e td", false)],
+                30,
+                &["$ cargo test --locked --package td"],
+            ),
+            // Cut at a space, on either side of it.
+            (
+                &[("git log ", true), ("status", false)],
+                8,
+                &["git log status"],
+            ),
+            (
+                &[("git logs", true), (" status", false)],
+                8,
+                &["git logs status"],
+            ),
+            // A shared margin comes off the line, not off what follows the cut.
+            (
+                &[
+                    ("  see https:", true),
+                    ("//a.b       ", false),
+                    ("  then", false),
+                ],
+                12,
+                &["see https://a.b", "then"],
+            ),
+            // A row of spaces inside a wrapped line is part of the line.
+            (
+                &[("ab  ", true), ("    ", true), ("cd", false)],
+                4,
+                &["ab      cd"],
+            ),
+            // So is one that opens it.
+            (&[("    ", true), ("cd", false)], 4, &["    cd"]),
+            // The last row can be wrapped with nothing after it yet.
+            (&[("abcd", true)], 4, &["abcd"]),
+        ];
+        for (rows, cols, want) in cases {
+            let rows: Vec<GridRow> = rows.iter().map(|(t, w)| row(line(t), *w)).collect();
+            let doc = Document::from_grid_rows(&rows, *cols);
+            let got: Vec<&str> = doc.lines.iter().map(|l| l.text.as_str()).collect();
+            assert_eq!(&got, want, "{cols} columns");
+            for l in &doc.lines {
+                let bytes: usize = l.runs.iter().map(|r| r.len).sum();
+                assert_eq!(bytes, l.text.len(), "runs cover {:?}", l.text);
+            }
+        }
+    }
+
     /// The command that failed to paste four times on 2026-08-31: two grid rows,
     /// one logical line.
     #[test]
@@ -526,7 +635,7 @@ mod tests {
             line("cd ~/.claude && jq --slurpfile e /tmp/x/automode-env.json"),
             line("'.autoMode.environment = $e[0]' settings.json > s.tmp"),
         ];
-        let doc = Document::from_grid_rows(&rows, 60);
+        let doc = from_rows(&rows, 60);
         assert_eq!(doc.lines.len(), 1, "the width-break is healed");
         assert!(
             doc.lines[0]
@@ -547,7 +656,7 @@ mod tests {
             line("  Target: https://github.com/parker-brown-fami"),
             line("  ly/terminal-delight/pull/212"),
         ];
-        let doc = Document::from_grid_rows(&shared, 48);
+        let doc = from_rows(&shared, 48);
         assert_eq!(
             doc.lines.len(),
             1,
@@ -562,7 +671,7 @@ mod tests {
             line("  this line runs right up to edge"),
             line("      let x = code_block();"),
         ];
-        assert_eq!(Document::from_grid_rows(&relative, 32).lines.len(), 2);
+        assert_eq!(from_rows(&relative, 32).lines.len(), 2);
     }
 
     /// Structure bounds a paragraph: fences, box-drawing rules, blank rows.
@@ -573,10 +682,10 @@ mod tests {
             line("──────────────────────────────"),
             line("body paragraph text follows on"),
         ];
-        assert_eq!(Document::from_grid_rows(&ruled, 30).lines.len(), 3);
+        assert_eq!(from_rows(&ruled, 30).lines.len(), 3);
 
         let blank = [line("git status"), line(""), line("git log")];
-        assert_eq!(Document::from_grid_rows(&blank, 80).lines.len(), 3);
+        assert_eq!(from_rows(&blank, 80).lines.len(), 3);
     }
 
     /// The reader rejoins with the same rules as the copy chip (issues 1573 and
@@ -585,7 +694,7 @@ mod tests {
     #[test]
     fn recovery_keeps_the_space_of_a_full_row_and_the_tail_of_a_command() {
         let full = [line("git log --oneline"), line("status")];
-        let doc = Document::from_grid_rows(&full, 17);
+        let doc = from_rows(&full, 17);
         assert_eq!(doc.lines.len(), 1);
         assert_eq!(doc.lines[0].text, "git log --oneline status");
 
@@ -593,7 +702,7 @@ mod tests {
             line("cargo test --locked --package terminal-delight"),
             line("-- -q"),
         ];
-        let doc = Document::from_grid_rows(&tail, 47);
+        let doc = from_rows(&tail, 47);
         assert_eq!(doc.lines.len(), 1);
         assert_eq!(
             doc.lines[0].text,
@@ -625,7 +734,7 @@ mod tests {
             DocLine::new(format!("{:cols$}", "git status"), vec![run(cols)]),
             DocLine::new(format!("{:cols$}", "git log"), vec![run(cols)]),
         ];
-        let doc = Document::from_grid_rows(&padded, cols);
+        let doc = from_rows(&padded, cols);
         assert_eq!(doc.lines.len(), 2, "padded rows must not glue together");
         assert_eq!(doc.lines[0].text, "git status");
         let bytes: usize = doc.lines[0].runs.iter().map(|r| r.len).sum();
@@ -682,7 +791,7 @@ mod tests {
         // A full row of Japanese goes on in the next; a short one ended there.
         let joined = |rows: &[&str], cols: usize| -> Vec<String> {
             let rows: Vec<DocLine> = rows.iter().map(|r| line(r)).collect();
-            let doc = Document::from_grid_rows(&rows, cols);
+            let doc = from_rows(&rows, cols);
             doc.lines.into_iter().map(|l| l.text).collect()
         };
         assert_eq!(joined(&["日本語の文", "章です"], 10), ["日本語の文章です"]);
