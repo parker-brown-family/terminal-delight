@@ -42,6 +42,8 @@ The first is the code as it stands (`Fixed = TRUE`): `NeverOverwritesARestoreItS
 
 **Sync commit:** the commit that last changed this skill (`git log -1 --format=%h -- verify/layout-writers/SKILL.md`). Run `git diff <that commit> -- app/src/host.rs` first; if the covered functions changed, re-check the table, update the model, then move the commit.
 
+Since 2027-01-02 `persist_layout` fills live readings only into a layout whose pane numbers are its own (`takes_readings`, see `verify/restart`). Who writes the file, and when, is unchanged.
+
 **Left out:** the shrink guard's decision (it reads the same file the fix looks at, so it only refuses writes; it never makes one); a file that does not parse (`adopt_while_writing` keeps the host's layout and the write goes ahead over it, as before; a `cp` caught mid-copy is lost to the rename, a residual of the same kind as `NeverRevertsARestore`); the shutdown verb (it runs `checkpoint_once`, covered); two hosts on one session (the session claim forbids it, `host.rs` `claim_host`).
 
 ## It can fail

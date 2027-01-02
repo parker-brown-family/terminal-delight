@@ -245,7 +245,34 @@ fn proc_cwd(pid: u32) -> Option<String> {
 }
 
 fn proc_read(pid: u32, what: &str) -> String {
-    std::fs::read_to_string(format!("/proc/{pid}/{what}")).unwrap_or_default()
+    File::open(format!("/proc/{pid}/{what}"))
+        .ok()
+        .and_then(|file| read_at_once(file).ok())
+        .and_then(|bytes| String::from_utf8(bytes).ok())
+        .unwrap_or_default()
+}
+
+/// Everything in a `/proc` file, asked for in one read.
+///
+/// The process can end between two reads, and the second then finds nothing.
+/// `read_to_string` asks for 32 bytes first, so a command line could come back
+/// cut inside the conversation's id, and be saved as the agent's own.
+fn read_at_once(mut file: impl io::Read) -> io::Result<Vec<u8>> {
+    let mut bytes = vec![0; 64 * 1024];
+    let mut got = 0;
+    loop {
+        match file.read(&mut bytes[got..]) {
+            Ok(0) => break,
+            Ok(n) => got += n,
+            Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
+            Err(err) => return Err(err),
+        }
+        if got == bytes.len() {
+            bytes.resize(got * 2, 0);
+        }
+    }
+    bytes.truncate(got);
+    Ok(bytes)
 }
 
 /// A process's command line for a person to read.
@@ -347,6 +374,12 @@ fn agent_resume(
     home: &Path,
     pid: u32,
 ) -> Option<String> {
+    // A process caught as it starts or ends still has its name and has no
+    // command line. That is no reading, and the last good one stands: a guess
+    // here would replace the conversation's own id with "the newest one".
+    if cmdline.trim().is_empty() {
+        return None;
+    }
     let c = comm.trim();
     if crate::pane::runs_claude(c, cmdline) {
         let id = pick_session(
@@ -1278,11 +1311,12 @@ mod tests {
             .spawn()
             .unwrap();
         // The kernel lets `spawn` return a moment before it has put the new
-        // program's arguments in place, and a busy machine shows the gap.
+        // program's arguments in place, and a busy machine shows the gap: none,
+        // or still this test's own.
         let mut words = String::new();
         crate::testsync::soon(|| {
             words = proc_words(child.id());
-            !words.is_empty()
+            words.starts_with("sh ")
         });
         let _ = child.kill();
         let _ = child.wait();
@@ -1516,10 +1550,32 @@ mod tests {
         );
     }
 
+    /// A process that ends after the first read of its command line.
+    #[test]
+    fn a_command_line_is_never_cut_short_by_its_process_ending() {
+        struct Ends(Option<&'static [u8]>);
+        impl io::Read for Ends {
+            fn read(&mut self, into: &mut [u8]) -> io::Result<usize> {
+                let Some(line) = self.0.take() else {
+                    return Ok(0);
+                };
+                let n = line.len().min(into.len());
+                into[..n].copy_from_slice(&line[..n]);
+                Ok(n)
+            }
+        }
+        let line: &[u8] = b"claude\0--resume\0aaaaaaaa-1111-4111-8111-111111111111\0";
+        assert_eq!(read_at_once(Ends(Some(line))).unwrap(), line);
+    }
+
     #[test]
     fn non_agents_get_no_resume() {
         let home = Path::new("/nonexistent");
         assert_eq!(agent_resume("vim", "vim src/main.rs", None, home, 0), None);
+        // An agent caught as it ends has a name and no command line. Reading
+        // that as "names no conversation" saved `claude --continue` over its id.
+        assert_eq!(agent_resume("claude", "", Some("/tmp"), home, 0), None);
+        assert_eq!(agent_resume("codex", "", Some("/tmp"), home, 0), None);
         assert_eq!(agent_resume("bash", "bash", None, home, 0), None);
     }
 

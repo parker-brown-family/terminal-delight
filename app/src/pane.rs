@@ -3186,6 +3186,11 @@ pub struct TerminalView {
     /// window is a process away from the terminal, and a reading that comes
     /// back empty is not evidence that the recipe was wrong.
     staged: crate::session::PaneRestore,
+    /// See [`Self::stand_in`].
+    stands_in: bool,
+    /// An agent woken in a terminal of our own that no reading has seen yet.
+    /// Until one does, its line is still what the session file must say.
+    waking: std::cell::Cell<bool>,
     /// A person's position for this pane, for every agent: open, read-only
     /// (agents may watch and ask, never write or type into its bench) or
     /// off-limits (no agent reads it or writes to it through MCP, except the
@@ -5034,7 +5039,11 @@ impl TerminalView {
     /// captured from the kernel for the workspace snapshot.
     pub fn runtime(&self) -> crate::session::PaneRuntime {
         let live = self.live_runtime();
-        if self.pane_id.is_none() && self.rest.dormancy.asleep().is_none() {
+        if live.resume.is_some() {
+            self.waking.set(false);
+        }
+        let kept = self.stands_in || self.waking.get() || self.rest.dormancy.asleep().is_some();
+        if self.pane_id.is_none() && !kept {
             // A terminal of our own: today's answer, unchanged. A recipe that
             // has stopped being true here stops being written, which is what
             // the dead-agent reaping downstream expects. A sleeper's has not:
@@ -5090,6 +5099,37 @@ impl TerminalView {
         self.staged.resume = Some(resume);
         self.rest.gate.set_blocked(true);
         self.rest.dormancy = crate::agentrest::Dormancy::Asleep(asleep);
+    }
+
+    /// This pane has just been told to wake the agent `line` resumes, and a save
+    /// comes before the agent is up. A window that died in between would leave a
+    /// tab that says nothing, and the sleep record is gone by then.
+    pub(crate) fn wakes(&mut self, line: Option<String>) {
+        if self.pane_id.is_none() && line.is_some() {
+            self.staged.resume = line;
+            self.waking.set(true);
+        }
+    }
+
+    /// Stand in for a pane the session host may be running and would not say:
+    /// a shell of the window's own that has been told nothing. `line` is the
+    /// resume line of the agent that would be in it. The session file keeps it,
+    /// so the next window finds the agent by its conversation (issue 1696).
+    pub(crate) fn stand_in(&mut self, line: Option<String>) {
+        self.staged.resume = line;
+        self.stands_in = true;
+    }
+
+    /// Be the pane `old` was, asleep or kept awake. For a pane taken again from
+    /// its host: what the window knows of its rest is nowhere in the terminal.
+    pub(crate) fn take_up_rest(&mut self, old: &Self) {
+        if old.rest.dormancy.asleep().is_some() {
+            self.rest.gate.set_blocked(true);
+            self.rest.dormancy = old.rest.dormancy.clone();
+        }
+        self.rest.keep_awake = old.rest.keep_awake;
+        self.keep_warm = old.keep_warm.clone();
+        self.staged.resume = self.staged.resume.take().or(old.staged.resume.clone());
     }
 
     /// Explicit user close for a terminal this window owns. Dropping a replica
@@ -6153,6 +6193,8 @@ impl TerminalView {
             mark: None,
             scroll_mode: false,
             staged: restore.clone(),
+            stands_in: false,
+            waking: std::cell::Cell::new(false),
             title: DEFAULT_TITLE.into(),
             name: None,
             logo,

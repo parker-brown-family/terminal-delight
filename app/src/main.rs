@@ -146,6 +146,8 @@ mod verify_keyboard;
 #[cfg(test)]
 mod verify_overlay;
 #[cfg(test)]
+mod verify_restart;
+#[cfg(test)]
 mod verify_sleep;
 mod wirecheck;
 mod wtclean;
@@ -3017,10 +3019,14 @@ struct ClosedPane {
 /// whole of the decision: an unclaimed terminal is either one this session
 /// closed and is still holding, or one it has never heard of, and those two get
 /// opposite treatment.
-fn still_closed(closed: &[ClosedPane], now: u64) -> Vec<u64> {
+///
+/// `ours` is whether the file's numbers are this host's. A number from another
+/// host is somebody else's terminal here, and hanging it up would end their
+/// work: the one it meant ended with its own host.
+fn still_closed(closed: &[ClosedPane], ours: Option<bool>, now: u64) -> Vec<u64> {
     closed
         .iter()
-        .filter(|c| c.until > now)
+        .filter(|c| ours != Some(false) && c.until > now)
         .map(|c| c.pane)
         .collect()
 }
@@ -3062,6 +3068,12 @@ struct StateFile {
     /// pre-existing session is never demoted by a field it could not have had.
     #[serde(default)]
     panes: usize,
+    /// The run of the session host whose numbers the `pane_id`s and `closed`
+    /// below are (`hostctl::run_of`). A new host counts from 1 again, so to it
+    /// they are another tab's (issue 1697). `None` from an older build, and
+    /// from a window with no host, whose leaves have no number.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    host: Option<String>,
     tabs: Vec<SavedTab>,
     /// The panes this session has CLOSED but is still holding, with the instant
     /// each one's hold runs out.
@@ -3266,6 +3278,7 @@ impl Default for StateFile {
     fn default() -> Self {
         Self {
             active: 0,
+            host: None,
             panes: 0,
             // Nobody has chosen, which is not the same as choosing the overlay
             // — it simply resolves to it at load. See the field.
@@ -5938,6 +5951,9 @@ struct Workspace {
     /// machine's own window took back: those stay with it, and these are taken
     /// again the moment the road returns.
     far_lost: std::collections::HashSet<u64>,
+    /// Panes whose stream stopped while the session host would not say why.
+    /// They are kept until it does (`explain_endings`).
+    unheard: std::collections::HashSet<u64>,
     /// Other machines on the Threshing Floor: the lines a person drew to
     /// their agents, what each machine last said about who is there, and the
     /// prompts sent across (see [`far_floor_view`]).
@@ -6348,16 +6364,149 @@ struct AttachCtx {
     link: Arc<hostctl::HostLink>,
     /// The way layouts go to the host, off the thread that draws.
     saves: Arc<savelane::SaveLane>,
+    /// Which run of a host this is, for what is filed by pane number.
+    run: Option<String>,
+    /// The highest pane number this window has been told of. A terminal it asked
+    /// for and was never told about has a higher one.
+    known: Arc<std::sync::atomic::AtomicU64>,
+    /// The host left something unanswered, and its listing after that too.
+    silent: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl AttachCtx {
-    fn new(link: Arc<hostctl::HostLink>) -> Self {
+    fn new(link: Arc<hostctl::HostLink>, live: &[hostproto::PaneInfo]) -> Self {
         let to = link.clone();
         let saves = savelane::SaveLane::new(move |ask: &savelane::Ask| {
             to.save(LAYOUT_SCHEMA, ask.body.clone(), ask.allow_shrink)
         });
-        Self { link, saves }
+        let ctx = Self {
+            run: link.run(),
+            known: Arc::default(),
+            silent: Arc::default(),
+            link,
+            saves,
+        };
+        live.iter().for_each(|p| ctx.know(p.pane));
+        ctx
     }
+
+    fn know(&self, pane: hostproto::PaneId) {
+        self.known
+            .fetch_max(pane.0, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// Start a terminal, and know whether it was started.
+    ///
+    /// An answer that never came is not a no: a busy host takes longer than the
+    /// exchange waits, and types the line all the same. So the host is asked
+    /// what it is running, which it answers only after the spawn (issue 1696).
+    ///
+    /// A host that would not say that either is sent nothing more until it
+    /// speaks: each tab would hold the window for all those waits again, and
+    /// leave one more start nobody knows the end of. What was never asked for
+    /// was not started, so the window may run it itself.
+    fn start(
+        &self,
+        cwd: Option<String>,
+        recipe: Option<String>,
+    ) -> Result<hostproto::PaneInfo, Unmade> {
+        use std::sync::atomic::Ordering::SeqCst;
+        if self.silent.load(SeqCst) {
+            self.link.list_panes().map_err(Unmade::NotStarted)?;
+            self.silent.store(false, SeqCst);
+        }
+        // This window's desktop goes with the request: the host may have started
+        // before this desktop existed, or under another one (issue 1043).
+        let desktop = hostproto::desktop_environment(|key| std::env::var(key).ok());
+        let asked = self
+            .link
+            .spawn_pane(cwd, recipe.clone(), born_geom(), desktop);
+        let info = match asked {
+            Ok((info, hostctl::Started::Already)) => {
+                eprintln!(
+                    "terminal-delight: pane {} is already running that agent; showing it \
+                     rather than starting a second one",
+                    info.pane
+                );
+                info
+            }
+            Ok((info, hostctl::Started::Freshly)) => info,
+            Err(err) if hostctl::said_no(&err) => return Err(Unmade::NotStarted(err)),
+            Err(err) => {
+                let live = match self.link.first_listing() {
+                    Ok(live) => live,
+                    Err(_) => {
+                        self.silent.store(true, SeqCst);
+                        return Err(Unmade::Unknown(err));
+                    }
+                };
+                let known = self.known.load(SeqCst);
+                match started_anyway(recipe.as_deref(), known, &live) {
+                    Some(info) => info,
+                    None => return Err(Unmade::NotStarted(err)),
+                }
+            }
+        };
+        self.know(info.pane);
+        Ok(info)
+    }
+}
+
+/// Why there is no pane on the host for a leaf.
+#[derive(Debug)]
+enum Unmade {
+    /// The host is running nothing for it: it said no, or its listing does.
+    NotStarted(std::io::Error),
+    /// The host may be running it. Starting it here could be a second agent on
+    /// one conversation, so nothing here does.
+    Unknown(std::io::Error),
+}
+
+impl std::fmt::Display for Unmade {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        let (Unmade::NotStarted(err) | Unmade::Unknown(err)) = self;
+        err.fmt(f)
+    }
+}
+
+/// The terminal a spawn started whose answer never came, if it started one.
+/// `known` is the highest pane number the window had been told of.
+///
+/// A conversation the host was already running is answered with the pane that
+/// runs it, so that one counts whatever its number.
+fn started_anyway(
+    recipe: Option<&str>,
+    known: u64,
+    live: &[hostproto::PaneInfo],
+) -> Option<hostproto::PaneInfo> {
+    let wanted = named_session(recipe);
+    live.iter()
+        .filter(|p| !p.ended)
+        .find(|p| match &wanted {
+            Some(id) => named_session(p.resume.as_deref()).as_ref() == Some(id),
+            None => p.pane.0 > known && !p.attached && p.resume.as_deref() == recipe,
+        })
+        .cloned()
+}
+
+/// The terminal an earlier key already woke this sleeper in, when the host's
+/// answer to that key was lost. `shown` is every pane the window shows: one
+/// that is waking and shown by none is that one.
+fn waking_already(
+    line: &str,
+    conversation: &str,
+    shown: &[u64],
+    live: &[hostproto::PaneInfo],
+) -> Option<hostproto::PaneInfo> {
+    let agent = |p: &hostproto::PaneInfo| {
+        let mode = p.mode.as_ref().map(pane::PaneMode::from_wire);
+        mode.is_some_and(|m| m.is_agent())
+            && named_session(p.resume.as_deref()).as_deref() == Some(conversation)
+    };
+    live.iter()
+        .filter(|p| !p.ended && !shown.contains(&p.pane.0))
+        .find(|p| p.resume.as_deref() == Some(line) || agent(p))
+        .cloned()
 }
 
 /// How often the rest-and-sleep policy looks at every pane.
@@ -6553,7 +6702,21 @@ fn note_on_reattach(note: Option<&SavedNote>, bound: bool) -> Option<sticky::Sav
 /// Pure, and deliberately so: this is the decision that a restore either gets
 /// right or silently loses somebody's work over, and it must be answerable
 /// without a host, a window, or a terminal anywhere.
-fn plan_attach(saved: &[SavedTab], live: &[hostproto::PaneInfo]) -> AttachPlan {
+///
+/// `ours` is whether the file's pane numbers are this host's
+/// (`StateFile::host`). Another host's say nothing about these panes, and a
+/// leaf is then found by its conversation, or for a plain shell by
+/// [`untouched_shell`], or not at all: a shell too many is a tab to close, and
+/// a tab on somebody else's terminal is typed into. Where
+/// nobody can say, a number is believed unless both sides name a conversation
+/// and the two differ. `sleepers` is the conversation asleep in each pane, for
+/// a pane whose shell was told nothing and so cannot say.
+fn plan_attach(
+    saved: &[SavedTab],
+    live: &[hostproto::PaneInfo],
+    ours: Option<bool>,
+    sleepers: &std::collections::HashMap<u64, String>,
+) -> AttachPlan {
     // A pane whose process has ended is not a terminal to bind to. Its id may
     // still be sitting in the saved layout; binding to it would show a window
     // full of nothing where a shell used to be.
@@ -6596,7 +6759,16 @@ fn plan_attach(saved: &[SavedTab], live: &[hostproto::PaneInfo]) -> AttachPlan {
             // is a layout that was written wrong or edited by hand, and the
             // second one must not be handed the same terminal — it gets its
             // own, which is the only reading that loses nothing.
-            let by_id = pane_id.and_then(|want| unclaimed.iter().position(|p| p.pane.0 == want));
+            let named = named_session(resume.as_deref());
+            let another = |p: &hostproto::PaneInfo| {
+                let here = named_session(p.resume.as_deref());
+                ours.is_none() && named.is_some() && here.is_some() && named != here
+            };
+            let by_id = pane_id.filter(|_| ours != Some(false)).and_then(|want| {
+                unclaimed
+                    .iter()
+                    .position(|p| p.pane.0 == want && !another(p))
+            });
             // Failing that, by the work itself.
             //
             // A leaf whose pane id names nothing starts its recipe again — and
@@ -6608,19 +6780,26 @@ fn plan_attach(saved: &[SavedTab], live: &[hostproto::PaneInfo]) -> AttachPlan {
             // restored backup, or any layout that has fallen behind the panes it
             // describes.
             //
-            // Matched on the resume line and nothing else. It is an exact key
-            // and a meaningful one — the agent session is what the rest of this
-            // codebase already treats as a pane's durable identity — where a
+            // Matched on what the resume line claims and nothing else. It is an
+            // exact key and a meaningful one — the agent session is what the rest
+            // of this codebase already treats as a pane's durable identity — where a
             // working directory would be a guess that binds the wrong terminal
             // sooner or later. A leaf with no recipe is simply started again,
             // which costs a shell.
-            let by_work = match (by_id, resume.as_deref()) {
-                (None, Some(want)) => unclaimed
-                    .iter()
-                    .position(|p| p.resume.as_deref() == Some(want)),
+            let claim = |cwd: Option<&str>, line: Option<&str>| resume_claim(cwd, line?);
+            let by_work = match (by_id, claim(cwd.as_deref(), resume.as_deref())) {
+                (None, Some(want)) => unclaimed.iter().position(|p| {
+                    claim(p.cwd.as_deref(), p.resume.as_deref()).as_ref() == Some(&want)
+                        || named.is_some() && sleepers.get(&p.pane.0) == named.as_ref()
+                }),
                 _ => None,
             };
-            let bound = by_id.or(by_work).map(|at| {
+            let spare = || {
+                let plain = ours == Some(false) && resume.is_none();
+                let fits = |p: &&hostproto::PaneInfo| untouched_shell(p, cwd.as_deref(), sleepers);
+                unclaimed.iter().position(|p| plain && fits(p))
+            };
+            let bound = by_id.or(by_work).or_else(spare).map(|at| {
                 let taken = unclaimed.remove(at);
                 // Both recipes, because the two can differ: the file's line is
                 // what this leaf asked for, the host's is what the terminal is
@@ -6683,6 +6862,26 @@ fn plan_attach(saved: &[SavedTab], live: &[hostproto::PaneInfo]) -> AttachPlan {
     }
 }
 
+/// Whether this is a plain shell nobody has used, in `cwd`.
+///
+/// Asked only when the file is another host's, and then any pane this host has
+/// was started by a window that died before its first save, for a tab of this
+/// same file. A plain shell in the tab's own folder is then the one started for
+/// it, or for a tab it cannot be told from. Without this, every window that
+/// died while restoring would leave one more spare tab for each shell.
+fn untouched_shell(
+    pane: &hostproto::PaneInfo,
+    cwd: Option<&str>,
+    sleepers: &std::collections::HashMap<u64, String>,
+) -> bool {
+    let mode = pane.mode.as_ref().map(pane::PaneMode::from_wire);
+    pane.resume.is_none()
+        && matches!(mode, None | Some(pane::PaneMode::Shell))
+        && !sleepers.contains_key(&pane.pane.0)
+        && cwd.is_some()
+        && pane.cwd.as_deref() == cwd
+}
+
 /// [`plan_attach`], knowing which agents were asleep.
 ///
 /// A sleep is filed under the host's pane number, and a leaf still names the
@@ -6695,25 +6894,50 @@ fn plan_attach(saved: &[SavedTab], live: &[hostproto::PaneInfo]) -> AttachPlan {
 /// A leaf the host refused when an earlier window restored it was saved with no
 /// pane number, and its sleep is found by its conversation instead
 /// (`Store::sleep_of`, issue 1656).
+///
+/// The two files are written one after the other, so after a crash between them
+/// they can use two hosts' numbers. `file` is the run the layout's are from and
+/// `now` this host's: a sleep is looked up by number only where the store and
+/// the layout agree, and what is left in `store` is by this host's numbers.
 fn plan_restore(
     saved: &[SavedTab],
     live: &[hostproto::PaneInfo],
     store: &mut agentrest_io::Store,
+    (file, now): (Option<&str>, Option<&str>),
     can_wake: impl Fn(&std::path::Path) -> bool,
 ) -> AttachPlan {
-    let mut plan = plan_attach(saved, live);
+    let filed = store.clone();
+    let alike = hostctl::same_run(filed.host.as_deref(), file) != Some(false);
+    let here = hostctl::same_run(filed.host.as_deref(), now);
+    if here == Some(false) {
+        store.asleep.clear();
+    }
+    let sleepers = store
+        .asleep
+        .iter()
+        .filter(|_| here == Some(true))
+        .filter_map(|(pane, a)| Some((pane.parse().ok()?, a.session.clone())))
+        .collect();
+    let ours = hostctl::same_run(file, now);
+    let mut plan = plan_attach(saved, live, ours, &sleepers);
     for (tab, steps) in saved.iter().zip(&mut plan.tabs) {
         let mut leaves = vec![];
         collect_saved_leaves(&tab.node, &mut leaves);
         for (leaf, step) in leaves.into_iter().zip(steps) {
             let SavedNode::Leaf {
-                pane_id, resume, ..
+                pane_id,
+                resume,
+                cwd,
+                ..
             } = leaf
             else {
                 continue;
             };
-            let Some(asleep) = store
-                .sleep_of(*pane_id, named_session(resume.as_deref()).as_deref())
+            let Some(asleep) = filed
+                .sleep_of(
+                    pane_id.filter(|_| alike),
+                    named_session(resume.as_deref()).as_deref(),
+                )
                 .cloned()
             else {
                 continue;
@@ -6730,6 +6954,16 @@ fn plan_restore(
                 LeafPlan::Asleep { .. } | LeafPlan::Duplicate { .. } => continue,
             };
             if can_wake(&asleep.wake_file) {
+                // The shell an earlier restore started for it, before it died.
+                let spare = plan.orphans.iter().position(|p| {
+                    ours == Some(false) && untouched_shell(p, cwd.as_deref(), &sleepers)
+                });
+                if let Some(at) = spare {
+                    let pane = plan.orphans.remove(at).pane;
+                    store.asleep.insert(pane.0.to_string(), asleep);
+                    *step = LeafPlan::Bind { pane };
+                    continue;
+                }
                 *step = LeafPlan::Asleep {
                     restore: restore.clone(),
                     asleep,
@@ -6738,6 +6972,25 @@ fn plan_restore(
         }
     }
     plan
+}
+
+/// The rest store once a restore has built its panes: `rest` as [`plan_restore`]
+/// left it, and `fresh` every pane it started. `file` is the run of the host the
+/// layout's numbers are from, and `now` the one the records are filed for.
+fn refile(
+    rest: &agentrest_io::Store,
+    mut fresh: Vec<agentrest_io::Restored>,
+    (file, now): (Option<&str>, Option<&str>),
+) -> agentrest_io::Store {
+    if hostctl::same_run(rest.host.as_deref(), file) == Some(false) {
+        // The pins are filed under numbers this layout does not use.
+        fresh.iter_mut().for_each(|r| r.was = None);
+    }
+    let another_host = hostctl::same_run(rest.host.as_deref(), now) == Some(false);
+    agentrest_io::Store {
+        host: now.map(str::to_string),
+        ..rest.refiled(&fresh, another_host)
+    }
 }
 
 /// The sleep of the agent behind one planned leaf, if it is asleep.
@@ -7025,9 +7278,63 @@ fn make_pane_attached(
     window: &mut Window,
     cx: &mut Context<Workspace>,
 ) -> std::io::Result<Entity<TerminalView>> {
-    let (geom, grid) = attached_geom(info);
+    let (geom, _) = attached_geom(info);
     ctx.link.attach_pane(info.pane, geom)?;
     let stream = ctx.link.open_pane_stream(info.pane)?;
+    make_pane_on(stream, info, restore, ctx, window, cx)
+}
+
+/// Show a terminal the host holds, for a leaf that is its own.
+///
+/// One whose bytes cannot be had just now is running all the same, so it is not
+/// started a second time: the leaf shows it as a stream that ended, and the
+/// window takes it again in a moment (`reclaim_abandoned_streams`), as it does
+/// any other (issue 1696).
+///
+/// Once the host has gone silent the rest are shown so at once: they are known
+/// to be running, and waiting for each would hold the window for minutes.
+fn take_pane(
+    info: &hostproto::PaneInfo,
+    restore: session::PaneRestore,
+    ctx: &AttachCtx,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) -> Result<Entity<TerminalView>, Unmade> {
+    use std::sync::atomic::Ordering::SeqCst;
+    let err = if ctx.silent.load(SeqCst) {
+        std::io::Error::other("the session host is not answering")
+    } else {
+        let err = match make_pane_attached(info, restore.clone(), ctx, window, cx) {
+            Ok(pane) => return Ok(pane),
+            Err(err) => err,
+        };
+        match ctx.link.first_listing() {
+            Ok(live) if ending_of(info.pane.0, &live) == Ending::Exited => {
+                return Err(Unmade::NotStarted(err));
+            }
+            Ok(_) => {}
+            Err(_) => ctx.silent.store(true, SeqCst),
+        }
+        err
+    };
+    eprintln!(
+        "terminal-delight: pane {} is running and could not be shown yet ({err})",
+        info.pane
+    );
+    std::os::unix::net::UnixStream::pair()
+        .and_then(|(ended, _)| make_pane_on(ended, info, restore, ctx, window, cx))
+        .map_err(Unmade::Unknown)
+}
+
+fn make_pane_on(
+    stream: std::os::unix::net::UnixStream,
+    info: &hostproto::PaneInfo,
+    restore: session::PaneRestore,
+    ctx: &AttachCtx,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) -> std::io::Result<Entity<TerminalView>> {
+    let (geom, grid) = attached_geom(info);
     let link = ctx.link.clone();
     let pane_id = info.pane;
     // One gate, held by the stream (every write thaws through it) and by the
@@ -7111,7 +7418,7 @@ fn make_pane_host_spawned(
     ctx: &AttachCtx,
     window: &mut Window,
     cx: &mut Context<Workspace>,
-) -> std::io::Result<Entity<TerminalView>> {
+) -> Result<Entity<TerminalView>, Unmade> {
     let recipe = restore.resume.clone();
     make_pane_host_typing(recipe, restore, ctx, window, cx)
 }
@@ -7123,7 +7430,7 @@ fn make_pane_for_sleeper(
     ctx: &AttachCtx,
     window: &mut Window,
     cx: &mut Context<Workspace>,
-) -> std::io::Result<Entity<TerminalView>> {
+) -> Result<Entity<TerminalView>, Unmade> {
     make_pane_host_typing(None, restore, ctx, window, cx)
 }
 
@@ -7133,41 +7440,23 @@ fn make_pane_host_typing(
     ctx: &AttachCtx,
     window: &mut Window,
     cx: &mut Context<Workspace>,
-) -> std::io::Result<Entity<TerminalView>> {
-    // This window's desktop goes with the request: the host may have started
-    // before this desktop existed, or under another one (issue 1043).
-    let desktop = hostproto::desktop_environment(|key| std::env::var(key).ok());
-    let (info, started) = ctx
-        .link
-        .spawn_pane(restore.cwd.clone(), recipe, born_geom(), desktop)?;
-    if started == hostctl::Started::Already {
-        eprintln!(
-            "terminal-delight: pane {} is already running that agent; showing it \
-             rather than starting a second one",
-            info.pane
-        );
-    }
-    make_pane_attached(&info, restore, ctx, window, cx)
+) -> Result<Entity<TerminalView>, Unmade> {
+    let info = ctx.start(restore.cwd.clone(), recipe)?;
+    take_pane(&info, restore, ctx, window, cx)
 }
 
-/// A sleeping agent's pane when the session host refused it: a shell of this
-/// window's own, with nothing typed into it, and the sleep kept (issue 1656).
+/// A sleeping agent's pane where no session host has one for it: a shell of
+/// this window's own, with nothing typed into it, and the sleep kept. The host
+/// refused it (issue 1656), or the window has none (issue 1698).
 ///
-/// The ordinary fallback ([`make_pane_hosted_or_local`]) types the resume line,
-/// which for a sleeper would start the agent nobody woke. Here the line is only
-/// kept for the session file, and a key in the pane asks the host for a fresh
-/// pane to wake the agent in, as it does for any sleeper.
-fn make_pane_for_refused_sleeper(
-    err: &std::io::Error,
+/// A line typed here would start the agent nobody woke, so it is only kept for
+/// the session file. A key in the pane wakes the agent, as it does any sleeper.
+fn make_pane_for_own_sleeper(
     restore: &session::PaneRestore,
     asleep: agentrest::Asleep,
     window: &mut Window,
     cx: &mut Context<Workspace>,
 ) -> Entity<TerminalView> {
-    eprintln!(
-        "terminal-delight: could not reach the session host for a sleeping agent's pane ({err}); \
-         it stays asleep in a local terminal"
-    );
     let shell = session::PaneRestore {
         resume: None,
         ..restore.clone()
@@ -7180,25 +7469,53 @@ fn make_pane_for_refused_sleeper(
 
 /// A pane for a host terminal, falling back rather than leaving a hole.
 ///
-/// A window that cannot reach the host still has to open. It says so on stderr
-/// and opens an ordinary local terminal — which will not survive this window,
-/// and is still better than a tab with a blank rectangle where a shell was.
+/// A window that cannot reach the host still has to open. Where the host is
+/// certainly running nothing for this leaf, it says so on stderr and opens an
+/// ordinary local terminal — which will not survive this window, and is still
+/// better than a tab with a blank rectangle where a shell was.
+///
+/// Where the host may be running its agent, or some other process has the
+/// conversation open, a local terminal is still opened and **nothing is typed
+/// into it**: two agents would write one conversation (issue 1696). The pane
+/// says what happened, and the session file keeps the line.
 fn make_pane_hosted_or_local(
-    plan_result: std::io::Result<Entity<TerminalView>>,
+    built: Result<Entity<TerminalView>, Unmade>,
     restore: session::PaneRestore,
     window: &mut Window,
     cx: &mut Context<Workspace>,
 ) -> Entity<TerminalView> {
-    match plan_result {
-        Ok(pane) => pane,
-        Err(err) => {
-            eprintln!(
-                "terminal-delight: could not reach the session host for a pane ({err}); \
-                 opening a local terminal instead — it will not survive this window"
-            );
-            make_pane_window_owned(restore, window, cx)
+    let (err, may_run) = match built {
+        Ok(pane) => return pane,
+        Err(Unmade::NotStarted(err)) => {
+            let open = named_session(restore.resume.as_deref())
+                .and_then(|id| agentrest_io::conversation_holder(&id));
+            (err, open.is_some())
         }
+        Err(Unmade::Unknown(err)) => (err, true),
+    };
+    if !may_run || restore.resume.is_none() {
+        eprintln!(
+            "terminal-delight: could not reach the session host for a pane ({err}); \
+             opening a local terminal instead — it will not survive this window"
+        );
+        return make_pane_window_owned(restore, window, cx);
     }
+    eprintln!(
+        "terminal-delight: could not reach the session host for an agent's pane ({err}), and \
+         the agent may be running; not starting a second one"
+    );
+    let line = restore.resume.clone();
+    let shell = session::PaneRestore {
+        resume: None,
+        note: restore
+            .note
+            .clone()
+            .or_else(|| Some(silent_host_note_in(lang::current()))),
+        ..restore
+    };
+    let pane = make_pane_window_owned(shell, window, cx);
+    pane.update(cx, |view, _| view.stand_in(line));
+    pane
 }
 
 impl Workspace {
@@ -7281,7 +7598,7 @@ fn build_node_attached(
             let plan = plans.next();
             // Which saved pane a terminal started here stands in for. A
             // duplicate stands in for none: that pane is an earlier leaf's.
-            let stands_for = match &plan {
+            let mut stands_for = match &plan {
                 Some(LeafPlan::Bind { .. }) => None,
                 Some(LeafPlan::Duplicate { .. }) => Some(None),
                 _ => Some(*saved_pane),
@@ -7299,7 +7616,19 @@ fn build_node_attached(
                 // The terminal is still running. Take it, and do NOT type the
                 // resume line: the agent it would start is already in there.
                 Some(LeafPlan::Bind { pane }) => match live.get(&pane.0) {
-                    Some(info) => make_pane_attached(info, restore.clone(), ctx, window, cx),
+                    Some(info) => match take_pane(info, restore.clone(), ctx, window, cx) {
+                        // It ended since the host was asked. The leaf starts
+                        // again, and a sleeper's shell with nothing typed.
+                        Err(Unmade::NotStarted(_)) => {
+                            stands_for = Some(*saved_pane);
+                            if sleeper.is_some() {
+                                make_pane_for_sleeper(restore.clone(), ctx, window, cx)
+                            } else {
+                                make_pane_host_spawned(restore.clone(), ctx, window, cx)
+                            }
+                        }
+                        taken => taken,
+                    },
                     // The plan named a pane the list does not hold, which can
                     // only happen if the two disagreed within one call. Start
                     // the recipe rather than drop the leaf.
@@ -7325,7 +7654,11 @@ fn build_node_attached(
             };
             let pane = match (built, sleeper.clone()) {
                 (Err(err), Some(asleep)) => {
-                    make_pane_for_refused_sleeper(&err, &restore, asleep, window, cx)
+                    eprintln!(
+                        "terminal-delight: could not reach the session host for a sleeping \
+                         agent's pane ({err}); it stays asleep in a local terminal"
+                    );
+                    make_pane_for_own_sleeper(&restore, asleep, window, cx)
                 }
                 (built, _) => make_pane_hosted_or_local(built, restore, window, cx),
             };
@@ -7369,7 +7702,23 @@ fn build_node_attached(
     }
 }
 
-fn build_node(saved: &SavedNode, window: &mut Window, cx: &mut Context<Workspace>) -> Node {
+/// The sleep of the agent a saved leaf names, by its pane number and its
+/// conversation.
+type SleepOf<'a> = dyn Fn(Option<u64>, Option<&str>) -> Option<agentrest::Asleep> + 'a;
+
+/// The restore of a window with no session host: it runs every terminal itself.
+///
+/// `sleep` is a leaf's own sleep, if its agent was put to sleep. That leaf comes
+/// back asleep and its line is not typed: opening a window is not somebody
+/// waking it, whoever holds the terminals (issue 1698). `built` collects what
+/// became of every leaf, for the sleep record.
+fn build_node(
+    saved: &SavedNode,
+    sleep: &SleepOf<'_>,
+    built: &mut Vec<agentrest_io::Restored>,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) -> Node {
     match saved {
         SavedNode::Leaf {
             appearance,
@@ -7379,8 +7728,9 @@ fn build_node(saved: &SavedNode, window: &mut Window, cx: &mut Context<Workspace
             logo,
             note,
             // A serverless window builds its own terminals, so whichever host
-            // pane this leaf used to show is not this window's business.
-            pane_id: _,
+            // pane this leaf used to show is not this window's business. Its
+            // number is only where its sleep may be filed.
+            pane_id,
             document,
             off_limits,
             agents,
@@ -7388,24 +7738,30 @@ fn build_node(saved: &SavedNode, window: &mut Window, cx: &mut Context<Workspace
             team,
             mark,
         } => {
-            let pane = make_pane_window_owned(
-                session::PaneRestore {
-                    program: None,
-                    mark: None,
-                    cwd: cwd.clone(),
-                    resume: resume.clone(),
-                    logo: logo.clone(),
-                    note: note.as_ref().map(|n| sticky::Saved {
-                        title: n.title.clone(),
-                        text: n.text.clone(),
-                        seed: n.seed,
-                        pinned: n.pinned,
-                        by: n.by,
-                    }),
-                },
-                window,
-                cx,
-            );
+            let restore = session::PaneRestore {
+                program: None,
+                mark: None,
+                cwd: cwd.clone(),
+                resume: resume.clone(),
+                logo: logo.clone(),
+                note: note.as_ref().map(|n| sticky::Saved {
+                    title: n.title.clone(),
+                    text: n.text.clone(),
+                    seed: n.seed,
+                    pinned: n.pinned,
+                    by: n.by,
+                }),
+            };
+            let asleep = sleep(*pane_id, named_session(resume.as_deref()).as_deref());
+            built.push(agentrest_io::Restored {
+                was: *pane_id,
+                now: None,
+                asleep: asleep.clone(),
+            });
+            let pane = match asleep {
+                Some(asleep) => make_pane_for_own_sleeper(&restore, asleep, window, cx),
+                None => make_pane_window_owned(restore, window, cx),
+            };
             // Restore the pane's EXACT saved appearance, overriding the green
             // house default that make_pane_window_owned pins. A saved pristine
             // appearance means "follow the outer cabinet" and must win here —
@@ -7433,8 +7789,8 @@ fn build_node(saved: &SavedNode, window: &mut Window, cx: &mut Context<Workspace
             id: next_split_id(),
             dir: *dir,
             ratio: (*ratio).clamp(0.15, 0.85),
-            a: Box::new(build_node(a, window, cx)),
-            b: Box::new(build_node(b, window, cx)),
+            a: Box::new(build_node(a, sleep, built, window, cx)),
+            b: Box::new(build_node(b, sleep, built, window, cx)),
         },
     }
 }
@@ -7507,7 +7863,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Self {
         let (attach, live) = match host {
-            Some(hostctl::Reached { link, panes }) => (Some(AttachCtx::new(link)), panes),
+            Some(hostctl::Reached { link, panes }) => (Some(AttachCtx::new(link, &panes)), panes),
             None => (None, vec![]),
         };
         // A demo window restores its cloned layout from the throwaway demo state,
@@ -7892,6 +8248,7 @@ impl Workspace {
             attach,
             reclaim_lock: None,
             far_lost: Default::default(),
+            unheard: Default::default(),
             reader_desk: reader_view::ReaderDesk::default(),
             far_floor: far_floor_view::FarFloor {
                 lines: farfloor::FarLines::from_saved(saved.far_lines.clone()),
@@ -7967,8 +8324,20 @@ impl Workspace {
             let live: std::collections::HashSet<u32> = ws.groups.iter().map(|g| g.id).collect();
             let live_projects: std::collections::HashSet<u32> =
                 ws.projects.iter().map(|p| p.id).collect();
+            // Which agents were asleep, as the hosted restore asks. Not for a
+            // demo, which shows another window's layout and runs no agent.
+            let rest = (agentrest::enabled_by_env() && !demo && far::current().is_none())
+                .then(|| agentrest_io::load_store(instance::key()));
+            let sleep = |pane: Option<u64>, conversation: Option<&str>| {
+                let rest = rest.as_ref()?;
+                let alike = hostctl::same_run(rest.host.as_deref(), saved.host.as_deref());
+                rest.sleep_of(pane.filter(|_| alike != Some(false)), conversation)
+                    .filter(|a| a.wake_file.exists())
+                    .cloned()
+            };
+            let mut built = vec![];
             for t in &saved.tabs {
-                let root = build_node(&t.node, window, cx);
+                let root = build_node(&t.node, &sleep, &mut built, window, cx);
                 let mut tab = Tab::new(root, t.name.clone());
                 tab.color = t.color.as_deref().and_then(theme::parse_hex);
                 tab.text_color = t.text_color.as_deref().and_then(theme::parse_hex);
@@ -7979,6 +8348,17 @@ impl Workspace {
                 tab.hotkey = t.hotkey.filter(|c| !keylayer::pin_is_taken(*c));
                 tab.side = flyout::Side::restore(t.side.as_ref());
                 ws.tabs.push(tab);
+            }
+            // No pane here has a host's number, so the sleeps go by conversation.
+            if let Some(rest) = rest {
+                let filed = agentrest_io::Store {
+                    host: None,
+                    asleep: Default::default(),
+                    ..rest.refiled(&built, true)
+                };
+                if filed != rest {
+                    agentrest_io::save_store(instance::key(), &filed);
+                }
             }
             ws.prune_groups();
             ws.active = saved.active.min(ws.tabs.len() - 1);
@@ -8510,9 +8890,19 @@ impl Workspace {
         let mut rest = (agentrest::enabled_by_env() && far::current().is_none())
             .then(|| agentrest_io::load_store(session));
         let loaded = rest.clone();
+        let runs = (
+            ctx.link.numbered_by(saved.host.as_deref()),
+            ctx.run.as_deref(),
+        );
+        // An older build's records carry no mark. They are numbered as the
+        // layout beside them is.
+        if let Some(rest) = rest.as_mut().filter(|rest| rest.host.is_none()) {
+            rest.host = runs.0.map(str::to_string);
+        }
+        let ours = hostctl::same_run(runs.0, runs.1);
         let plan = match &mut rest {
-            Some(rest) => plan_restore(&saved.tabs, &live, rest, |script| script.exists()),
-            None => plan_attach(&saved.tabs, &live),
+            Some(rest) => plan_restore(&saved.tabs, &live, rest, runs, |script| script.exists()),
+            None => plan_attach(&saved.tabs, &live, ours, &Default::default()),
         };
         let mut fresh = vec![];
         let asleep = rest
@@ -8551,8 +8941,11 @@ impl Workspace {
         }
         // Before anything reads or saves by the new numbers: `restore_rest_store`
         // looks each pane up by the number it has now.
-        if let Some(rest) = rest.filter(|r| !fresh.is_empty() || loaded.as_ref() != Some(r)) {
-            agentrest_io::save_store(session, &rest.refiled(&fresh));
+        if let Some(rest) = rest {
+            let filed = refile(&rest, fresh, runs);
+            if loaded.as_ref() != Some(&filed) {
+                agentrest_io::save_store(session, &filed);
+            }
         }
 
         // Adoption. A terminal running with nothing showing it is the failure
@@ -8567,7 +8960,7 @@ impl Workspace {
         // `..Default::default()` below is why), so a tab somebody deliberately
         // threw away comes back as a bare number at the end of the list. That
         // is the shape of #479.
-        let interred = still_closed(&saved.closed, unix_now());
+        let interred = still_closed(&saved.closed, ours, unix_now());
         for orphan in &plan.orphans {
             if interred.contains(&orphan.pane.0) {
                 // Hang it up rather than leaving it running and unshown. The
@@ -8587,7 +8980,7 @@ impl Workspace {
                 cwd: orphan.cwd.clone(),
                 ..Default::default()
             };
-            let built = make_pane_attached(orphan, restore.clone(), ctx, window, cx);
+            let built = take_pane(orphan, restore.clone(), ctx, window, cx);
             let pane = make_pane_hosted_or_local(built, restore, window, cx);
             self.tabs.push(Tab::new(Node::Leaf(pane), None));
         }
@@ -9138,7 +9531,10 @@ impl Workspace {
 
     /// What must outlive this window, read off the panes.
     fn rest_store(&self, cx: &App) -> agentrest_io::Store {
-        let mut store = agentrest_io::Store::default();
+        let mut store = agentrest_io::Store {
+            host: self.attach.as_ref().and_then(|ctx| ctx.run.clone()),
+            ..Default::default()
+        };
         for e in self.every_view() {
             let v = e.read(cx);
             let asleep = v.rest.dormancy.asleep();
@@ -9223,18 +9619,43 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(ctx) = self.attach.clone() else {
-            return;
-        };
-        let (asleep, cwd, keep_awake) = {
+        let (asleep, was, keep_awake) = {
             let v = old.read(cx);
             let Some(asleep) = v.rest.dormancy.asleep().cloned() else {
                 return;
             };
-            (asleep, v.runtime().cwd, v.rest.keep_awake)
+            (asleep, v.runtime(), v.rest.keep_awake)
+        };
+        let Some(file) = asleep.wake_file.to_str() else {
+            return;
+        };
+        let line = format!("bash {}", agentrest::shell_quote(file));
+        // An earlier key may have woken it with the host's answer lost. That
+        // terminal is taken, and no second one asked for. A host that does not
+        // answer this would not answer a spawn either, so the agent is left
+        // asleep rather than perhaps started.
+        let attach = self.attach.clone();
+        let awake = match &attach {
+            Some(ctx) => match ctx.link.list_panes() {
+                Ok(live) => {
+                    ctx.silent.store(false, std::sync::atomic::Ordering::SeqCst);
+                    let shown: Vec<u64> = self
+                        .every_view()
+                        .iter()
+                        .filter_map(|v| v.read(cx).pane_id())
+                        .collect();
+                    waking_already(&line, &asleep.session, &shown, &live)
+                }
+                Err(err) => {
+                    eprintln!("terminal-delight: could not wake the agent: {err}");
+                    return;
+                }
+            },
+            None => None,
         };
         // Never two processes on one conversation.
-        if let Some(pid) = agentrest_io::conversation_holder(&asleep.session) {
+        let holder = agentrest_io::conversation_holder(&asleep.session);
+        if let Some(pid) = holder.filter(|_| awake.is_none()) {
             eprintln!(
                 "terminal-delight: not waking: conversation {} is open in process {pid}",
                 asleep.session
@@ -9245,20 +9666,22 @@ impl Workspace {
             });
             return;
         }
-        let Some(file) = asleep.wake_file.to_str() else {
-            return;
-        };
         // A script an older build wrote may name what has gone since.
         if let Some(repaired) = agentrest_io::heal_wake_script(&asleep.wake_file) {
             eprintln!("terminal-delight: {repaired}");
         }
         let restore = session::PaneRestore {
-            cwd,
-            resume: Some(format!("bash {}", agentrest::shell_quote(file))),
+            cwd: was.cwd,
+            resume: Some(line),
             ..Default::default()
         };
         let carried = old.read(cx).presentation();
-        let fresh = match make_pane_host_spawned(restore, &ctx, window, cx) {
+        let fresh = match (&attach, &awake) {
+            (Some(ctx), Some(info)) => take_pane(info, restore, ctx, window, cx),
+            (Some(ctx), None) => make_pane_host_spawned(restore, ctx, window, cx),
+            (None, _) => Ok(make_pane_window_owned(restore, window, cx)),
+        };
+        let fresh = match fresh {
             Ok(fresh) => fresh,
             Err(err) => {
                 eprintln!("terminal-delight: could not wake the agent: {err}");
@@ -9268,6 +9691,7 @@ impl Workspace {
         fresh.update(cx, |v, cx| {
             v.adopt_presentation(carried, cx);
             v.rest.keep_awake = keep_awake;
+            v.wakes(was.resume);
         });
         let old_id = old.entity_id();
         self.swap_leaf(old, &fresh, window, cx);
@@ -9289,6 +9713,10 @@ impl Workspace {
             window.focus(&fresh.focus_handle(cx), cx);
         }
         self.save(cx);
+        if attach.is_none() {
+            // No rest tick runs without a host, so the record is put right here.
+            agentrest_io::save_store(instance::key(), &self.rest_store(cx));
+        }
         cx.notify();
     }
 
@@ -9471,7 +9899,10 @@ impl Workspace {
                 return;
             }
         };
-        fresh.update(cx, |view, cx| view.adopt_presentation(carried, cx));
+        fresh.update(cx, |view, cx| {
+            view.adopt_presentation(carried, cx);
+            view.take_up_rest(old.read(cx));
+        });
         self.swap_leaf(old, &fresh, window, cx);
         cx.notify();
     }
@@ -9689,7 +10120,17 @@ impl Workspace {
         if unexplained.is_empty() {
             return;
         }
-        let Ok(live) = ctx.link.list_panes() else {
+        let live = ctx.link.list_panes();
+        if live.as_ref().is_err_and(|err| !hostctl::host_is_gone(err)) && far::current().is_none() {
+            // Busy, not gone: its terminals are running, and dropping their
+            // tabs would empty the window over an answer that is only late.
+            for (leaf, pane) in unexplained {
+                self.unheard.insert(pane);
+                leaf.update(cx, |view, cx| view.mark_superseded(cx));
+            }
+            return;
+        }
+        let Ok(live) = live else {
             if let Some(far) = far::current() {
                 // Another machine's host, and what stopped answering is the
                 // road to it. Its terminals are still running there, so these
@@ -10002,9 +10443,22 @@ impl Workspace {
             }
             self.reclaim_lock = Some(file);
         }
-        let Ok(live) = ctx.link.list_panes() else {
-            return;
+        let live = match ctx.link.list_panes() {
+            Ok(live) => live,
+            // Gone after all, and every terminal it held with it.
+            Err(err) if hostctl::host_is_gone(&err) => vec![],
+            Err(_) => return,
         };
+        let unheard = std::mem::take(&mut self.unheard);
+        for (pane, leaf) in &abandoned {
+            if unheard.contains(pane) && ending_of(*pane, &live) == Ending::Exited {
+                leaf.update(cx, |view, cx| view.mark_ended(cx));
+            }
+        }
+        if live.is_empty() {
+            return;
+        }
+        ctx.silent.store(false, std::sync::atomic::Ordering::SeqCst);
         // The old window's dead pid also strands MCP relays from hosted agent
         // panes. Once this window has the recovery lease, make it discoverable.
         hostproto::write_window_pid_beside(
@@ -10137,6 +10591,7 @@ impl Workspace {
         StateFile {
             active: self.active,
             panes: self.pane_count(),
+            host: self.attach.as_ref().and_then(|ctx| ctx.run.clone()),
             win: self.last_win,
             // Kept for backward-compat with readers of the old top-level field;
             // the source of truth is now `theme.grade.scale`.
@@ -45167,7 +45622,9 @@ mod tests {
         let mut store = agentrest_io::Store::default();
         store.asleep.insert("7".into(), asleep.clone());
         let saved = [tab_of(leaf_with(Some(7), "/", Some(&line)))];
-        let plan = plan_restore(&saved, &[], &mut store, |script| script.exists());
+        let plan = plan_restore(&saved, &[], &mut store, (None, None), |script| {
+            script.exists()
+        });
 
         let mut filler = vec![];
         let (pane, fresh) = {
@@ -45208,7 +45665,7 @@ mod tests {
         std::thread::sleep(Duration::from_millis(700));
         settle(cx);
         assert!(!started.exists(), "the sleeper's line was run");
-        let filed = store.refiled(&fresh);
+        let filed = store.refiled(&fresh, false);
         assert!(filed.asleep.is_empty(), "{:?}", filed.asleep);
         assert_eq!(filed.unhosted.get(conversation), Some(&asleep));
         assert_eq!(
@@ -50635,9 +51092,13 @@ mod tests {
                 },
             );
         }
-        let plan = plan_restore(&saved, &[running(14, false)], &mut store, |script| {
-            script.ends_with("wake.sh")
-        });
+        let plan = plan_restore(
+            &saved,
+            &[running(14, false)],
+            &mut store,
+            (None, None),
+            |script| script.ends_with("wake.sh"),
+        );
         let steps: Vec<&LeafPlan> = plan.tabs.iter().flatten().collect();
         assert!(matches!(steps[0], LeafPlan::Respawn { .. }), "awake");
         let LeafPlan::Asleep { restore, asleep } = steps[1] else {
@@ -50660,10 +51121,60 @@ mod tests {
             })
             .collect();
         assert_eq!(
-            store.refiled(&fresh).asleep.keys().collect::<Vec<_>>(),
+            store
+                .refiled(&fresh, false)
+                .asleep
+                .keys()
+                .collect::<Vec<_>>(),
             ["14", "2"],
             "a record that was not believed is not filed again"
         );
+    }
+
+    /// Issue 1697: a new host counts from 1, so the file's numbers are other
+    /// tabs' there.
+    #[test]
+    fn another_hosts_pane_numbers_bind_nothing() {
+        let a = "claude --resume 00000000-0000-4000-8000-00000000000a";
+        let b = "claude --resume 00000000-0000-4000-8000-00000000000b";
+        let saved = [
+            tab_of(leaf_with(Some(1), "/a", Some(a))),
+            tab_of(leaf_with(Some(2), "/two", None)),
+            tab_of(leaf_with(Some(3), "/three", None)),
+        ];
+        let shell = |id, cwd: &str| hostproto::PaneInfo {
+            cwd: Some(cwd.into()),
+            ..running(id, false)
+        };
+        let live = [shell(1, "/three"), running_agent(2, a), running_agent(3, b)];
+        let bound = |ours| {
+            let plan = super::plan_attach(&saved, &live, ours, &Default::default());
+            let to = |step: &LeafPlan| match step {
+                LeafPlan::Bind { pane } => Some(pane.0),
+                _ => None,
+            };
+            let tabs: Vec<_> = plan.tabs.iter().map(|t| to(&t[0])).collect();
+            (tabs, plan.orphans.len())
+        };
+        // The agent by its conversation, and a shell only where one waits
+        // unused in the tab's own folder.
+        assert_eq!(bound(Some(false)), (vec![Some(2), None, Some(1)], 1));
+        // Its own host's numbers are believed whatever the pane says it runs.
+        assert_eq!(bound(Some(true)), (vec![Some(1), Some(2), Some(3)], 0));
+        // Nobody can say: not where the two conversations differ.
+        let crossed = [running_agent(1, b)];
+        let plan = super::plan_attach(&saved[..1], &crossed, None, &Default::default());
+        assert!(matches!(plan.tabs[0][0], LeafPlan::Respawn { .. }));
+
+        let closed = [ClosedPane { pane: 2, until: 10 }];
+        assert_eq!(still_closed(&closed, Some(true), 5), [2]);
+        assert!(still_closed(&closed, Some(false), 5).is_empty());
+    }
+
+    /// The plan for a layout that does not say whose numbers it holds, which is
+    /// every one an older build wrote.
+    fn plan_attach(saved: &[SavedTab], live: &[hostproto::PaneInfo]) -> AttachPlan {
+        super::plan_attach(saved, live, None, &Default::default())
     }
 
     fn running_agent(id: u64, resume: &str) -> hostproto::PaneInfo {
@@ -51091,7 +51602,7 @@ mod tests {
             },
         ];
 
-        let live = still_closed(&held, now);
+        let live = still_closed(&held, None, now);
         assert_eq!(live, vec![7], "only the unexpired hold is still a close");
 
         // The decision the attach makes, spelled out against a plan: pane 7 was
@@ -51134,17 +51645,17 @@ mod tests {
             pane: 3,
             until: 500,
         }];
-        assert_eq!(still_closed(&c, 499), vec![3], "inside the hold");
+        assert_eq!(still_closed(&c, None, 499), vec![3], "inside the hold");
         assert!(
-            still_closed(&c, 500).is_empty(),
+            still_closed(&c, None, 500).is_empty(),
             "the boundary is not a hold — an exactly-expired deadline adopts"
         );
         assert!(
-            still_closed(&c, u64::MAX).is_empty(),
+            still_closed(&c, None, u64::MAX).is_empty(),
             "a clock that jumped forward adopts rather than killing"
         );
         assert!(
-            still_closed(&[], 0).is_empty(),
+            still_closed(&[], None, 0).is_empty(),
             "a file written before this field existed holds nothing, which is \
              not the same as claiming every orphan was closed"
         );
@@ -56331,7 +56842,7 @@ node = "Leaf"
     /// function that does it. Source-scanned: a restore needs a live Window.
     #[test]
     fn both_restores_put_a_saved_document_back() {
-        for sig in ["fn build_node_attached(", "fn build_node(saved"] {
+        for sig in ["fn build_node_attached(", "fn build_node("] {
             let body = live_fn(sig);
             assert!(
                 body.contains("restore_document_on(&pane, document.as_ref(), cx)"),

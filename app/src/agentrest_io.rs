@@ -635,7 +635,7 @@ fn stat_of(stat: &str) -> Option<(String, Option<u64>)> {
     Some((state, fields.get(19).and_then(|f| f.parse().ok())))
 }
 
-fn start_of(pid: i32) -> Option<u64> {
+pub(crate) fn start_of(pid: i32) -> Option<u64> {
     let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
     stat_of(&stat).and_then(|(_, start)| start)
 }
@@ -799,6 +799,11 @@ fn codex_rollouts_open(home: &std::path::Path) -> impl Iterator<Item = (i32, std
 /// file just shows the shell.
 #[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Store {
+    /// The run of the session host whose pane numbers these records use
+    /// (`hostctl::run_of`). `None` from an older build, and from a window with
+    /// no host, whose records use none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host: Option<String>,
     #[serde(default)]
     pub asleep: std::collections::BTreeMap<String, Asleep>,
     /// Sleepers whose pane has no host number, by conversation: the session
@@ -847,15 +852,25 @@ impl Store {
     /// is cleared before anything is filed again. Which of them sleep is the
     /// restore's to say, never read off an old number here. A pane that was not
     /// started fresh keeps its number and its records.
-    pub fn refiled(&self, fresh: &[Restored]) -> Store {
+    ///
+    /// `another_host` is that the pins here were filed under another host's
+    /// numbers. None of those is a pane now, so only what a fresh pane stands
+    /// in for is kept; the sleeps are already this host's ([`Store`] as
+    /// `plan_restore` leaves it).
+    pub fn refiled(&self, fresh: &[Restored], another_host: bool) -> Store {
         let mut next = self.clone();
         // Only a pane of the window that has just opened can be without a
         // number, and this restore has named every one of those.
         next.unhosted.clear();
-        for pane in fresh.iter().flat_map(|r| r.was.iter().chain(&r.now)) {
+        if another_host {
+            next.keep_warm.clear();
+            next.keep_awake.clear();
+        }
+        let was = fresh.iter().filter_map(|r| r.was.filter(|_| !another_host));
+        for pane in was.chain(fresh.iter().filter_map(|r| r.now)) {
             next.asleep.remove(&pane.to_string());
             next.keep_warm.remove(&pane.to_string());
-            next.keep_awake.remove(pane);
+            next.keep_awake.remove(&pane);
         }
         for Restored { was, now, asleep } in fresh {
             let Some(now) = now else {
@@ -1120,7 +1135,7 @@ mod tests {
             started(Some(9), 3),
             started(None, 4),
         ];
-        let next = store.refiled(&fresh);
+        let next = store.refiled(&fresh, false);
         let filed: Vec<(&str, &str)> = next
             .asleep
             .iter()
@@ -1128,7 +1143,7 @@ mod tests {
             .collect();
         assert_eq!(filed, [("1", "two"), ("2", "three"), ("40", "bound")]);
         assert_eq!(next.keep_awake.iter().copied().collect::<Vec<_>>(), [3]);
-        assert_eq!(store.refiled(&[]), store);
+        assert_eq!(store.refiled(&[], false), store);
     }
 
     fn s(words: &[&str]) -> Vec<String> {

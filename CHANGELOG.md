@@ -299,6 +299,14 @@ reaches 1.0. Until then, `0.x` minor bumps may include breaking changes.
   where the system provides none and the fallback in `/tmp` is used.
 - **Links, folders and notices leave nothing behind.** Each one opened used to leave a
   dead process entry until the window closed.
+- **After the session host restarts, every tab gets its own terminal back.** A window
+  that died before it saved could leave two tabs showing each other's (#1697).
+- **An agent is not started a second time** when the session host is slow to answer, or
+  when its terminal is running and cannot be shown yet (#1696).
+- **Tabs stay while the session host is slow to answer.** A window could drop every tab
+  that was waiting for it.
+- **A window with no session host leaves sleeping agents asleep.** It started every one
+  of them. A key in the tab wakes one (#1698).
 - **Saving no longer stops the window while the session host is busy.** A key or a press
   that saved the layout could hold it for up to five seconds (#1623).
 - **A session host told to stop does so even if the asker has gone.**
