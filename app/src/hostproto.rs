@@ -318,6 +318,12 @@ pub enum Reply {
         /// rather than claiming to be somebody.
         #[serde(default)]
         host: u32,
+        /// Whether this host writes its own run on every layout a window hands
+        /// it. A file with no run on it was then never saved through this host,
+        /// so its pane numbers are another's. `false` from a host built before
+        /// this field, whose files say nothing either way.
+        #[serde(default)]
+        marks: bool,
     },
     Panes {
         panes: Vec<PaneInfo>,
@@ -720,6 +726,7 @@ fn every_reply() -> Vec<Reply> {
             panes: 2,
             attended: false,
             host: 4141,
+            marks: true,
         },
         Reply::Panes {
             panes: vec![info.clone(), other],

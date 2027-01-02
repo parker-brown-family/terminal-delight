@@ -15,9 +15,10 @@
 //! And for one a person has woken, once the store has been told: a restore
 //! starts it again or finds it running, and never leaves it asleep.
 //!
-//! Left out, because the restore itself does not hold there and has its own
-//! issue (1697): a host that outlives a window which died after giving panes new
-//! numbers and before writing them into the layout.
+//! And for every agent: it runs in one pane at most, and its leaf is bound only
+//! to a pane that was started for it. A host can outlive a window that died
+//! after giving panes new numbers and before writing them down (issue 1697), so
+//! each file says which host's numbers it holds.
 
 use std::collections::{BTreeMap, HashMap};
 
@@ -25,12 +26,16 @@ use crate::agentrest::Asleep;
 use crate::agentrest_io::Store;
 use crate::fuzz::Rng;
 use crate::hostproto::{PaneGeom, PaneId, PaneInfo, WireMode};
-use crate::{plan_restore, restored_leaf, sleeper_in, LeafPlan, SavedNode, SavedTab};
+use crate::{plan_restore, refile, restored_leaf, sleeper_in, LeafPlan, SavedNode, SavedTab};
 
 const CONVERSATIONS: usize = 4;
 
 fn id(agent: usize) -> String {
     format!("00000000-0000-4000-8000-00000000000{agent}")
+}
+
+fn folder(agent: usize) -> String {
+    format!("/work/{agent}")
 }
 
 fn line(agent: usize) -> String {
@@ -60,6 +65,11 @@ struct World {
     /// The host's panes. A host that restarts has none and counts from 1.
     live: Vec<PaneInfo>,
     last: u64,
+    /// Which host this is, and whose numbers the layout holds.
+    run: u32,
+    layout_host: Option<String>,
+    /// Who each pane was started for.
+    owner: HashMap<u64, usize>,
     /// The two files: pane number by agent, and the rest store.
     layout: Vec<Option<u64>>,
     store: Store,
@@ -74,10 +84,11 @@ struct World {
 impl World {
     fn spawn(&mut self, agent: usize, running: bool) -> u64 {
         self.last += 1;
+        self.owner.insert(self.last, agent);
         self.live.push(PaneInfo {
             pane: PaneId(self.last),
             shell_pid: 1000 + self.last as u32,
-            cwd: None,
+            cwd: Some(folder(agent)),
             resume: running.then(|| line(agent)),
             mode: Some(if running {
                 WireMode::Claude
@@ -94,13 +105,22 @@ impl World {
     fn host_dies(&mut self) {
         self.live.clear();
         self.last = 0;
+        self.run += 1;
+        self.owner.clear();
         self.window = None;
+    }
+
+    fn host(&self) -> String {
+        format!("run-{}", self.run)
     }
 
     /// What `Workspace::rest_store` reads off the panes.
     fn tell_the_store(&mut self) {
         let Some(window) = &self.window else { return };
-        let mut store = Store::default();
+        let mut store = Store {
+            host: Some(self.host()),
+            ..Default::default()
+        };
         for (agent, shown) in window.iter().enumerate().filter(|(_, s)| s.asleep) {
             match shown.pane {
                 Some(pane) => store.asleep.insert(pane.to_string(), sleep_of(agent)),
@@ -114,6 +134,7 @@ impl World {
     fn save_the_layout(&mut self) {
         if let Some(window) = &self.window {
             self.layout = window.iter().map(|s| s.pane).collect();
+            self.layout_host = Some(self.host());
         }
     }
 
@@ -134,7 +155,7 @@ impl World {
                 team: false,
                 mark: None,
                 appearance: Default::default(),
-                cwd: None,
+                cwd: Some(folder(agent)),
                 resume: Some(line(agent)),
                 name: None,
                 logo: None,
@@ -147,10 +168,12 @@ impl World {
     }
 
     /// A window opens on the session. `dies` is how many of its two writes it
-    /// makes before it is killed, and the host goes with it then.
+    /// makes before it is killed, and the host goes with it or carries on.
     fn restore(&mut self, rng: &mut Rng, dies: Option<usize>) -> Result<(), String> {
         let mut rest = self.store.clone();
-        let plan = plan_restore(&self.saved(), &self.live, &mut rest, |_| true);
+        let (file, now) = (self.layout_host.clone(), self.host());
+        let runs = (file.as_deref(), Some(now.as_str()));
+        let plan = plan_restore(&self.saved(), &self.live, &mut rest, runs, |_| true);
         let live: HashMap<u64, PaneInfo> =
             self.live.iter().map(|p| (p.pane.0, p.clone())).collect();
         let by_pane: BTreeMap<String, Asleep> = rest.asleep.clone();
@@ -171,6 +194,9 @@ impl World {
             let refused = rng.below(3) == 0;
             let (now, stands_for) = match &step {
                 LeafPlan::Bind { pane } => {
+                    if self.owner.get(&pane.0) != Some(&agent) {
+                        return Err(format!("agent {agent}'s tab is bound to {step:?}"));
+                    }
                     // An awake agent whose running pane is refused is a
                     // different bug with its own issue.
                     let refused = refused && sleeper.is_some();
@@ -197,15 +223,21 @@ impl World {
             self.asleep[agent] = sleeper.is_some();
             fresh.extend(restored_leaf(stands_for, saved_pane, now, sleeper));
         }
-        if dies == Some(0) {
-            self.host_dies();
-            return Ok(());
+        for agent in 0..CONVERSATIONS {
+            let name = Some(line(agent));
+            let runs = |p: &&PaneInfo| p.resume == name && p.mode == Some(WireMode::Claude);
+            if self.live.iter().filter(runs).count() > 1 {
+                return Err(format!("agent {agent} runs twice"));
+            }
         }
-        if !fresh.is_empty() || rest != self.store {
-            self.store = rest.refiled(&fresh);
+        let host_too = rng.below(2) == 0;
+        if dies != Some(0) {
+            self.store = refile(&rest, fresh, runs);
         }
-        if dies == Some(1) {
-            self.host_dies();
+        if dies.is_some() {
+            if host_too {
+                self.host_dies();
+            }
             return Ok(());
         }
         // `restore_rest_store`, by the numbers the panes have now.

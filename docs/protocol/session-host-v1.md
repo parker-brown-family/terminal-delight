@@ -78,8 +78,14 @@ host requires it.
 ```
 
 ```json reply
-{"reply":"hello","proto":1,"session":"2","panes":2,"attended":true,"host":4141}
+{"reply":"hello","proto":1,"session":"2","panes":2,"attended":true,"host":4141,"marks":true}
 ```
+
+`marks` says that this host writes its own run on every layout a window hands it
+(the `host` key of the session file). A file without one was then never saved
+through this host, so a window does not believe its pane numbers. A host built
+before this field answers without it, which reads as `false`: the file says
+nothing either way.
 
 `host` is the host process's own pid, and it is here so that something running
 **inside** one of its panes can recognise it. A host forks every pane's shell,

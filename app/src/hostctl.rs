@@ -162,6 +162,7 @@ pub fn probe_at(path: &Path, budget: Duration) -> HostProbe {
             panes,
             attended,
             host,
+            marks: _,
         }) => HostProbe::Live {
             proto,
             session,
@@ -435,9 +436,9 @@ impl Conn {
             let reply: Reply = serde_json::from_str(line.trim())
                 .map_err(|e| std::io::Error::other(format!("unreadable reply: {e} ({line})")))?;
             if let Reply::Error { msg } = &reply {
-                return Err(std::io::Error::other(format!(
+                return Err(std::io::Error::other(SaidNo(format!(
                     "session host refused: {msg}"
-                )));
+                ))));
             }
             match want(reply) {
                 Ok(value) => return Ok(value),
@@ -496,6 +497,8 @@ pub struct HostLink {
     /// a new host numbers its panes from 1 again, and a pane number carried
     /// across that would name a stranger.
     host_pid: std::sync::atomic::AtomicU32,
+    /// Whether it writes its run on the layouts it is given (`Reply::Hello`).
+    marks: bool,
     /// The road saves take, so that a save a busy host is slow to answer holds
     /// up no other call (issue 1623).
     saves: Mutex<SaveRoad>,
@@ -531,12 +534,49 @@ pub fn same_host(before: u32, now: u32) -> bool {
     before != 0 && before == now
 }
 
+/// Which run of a session host this is, for a file that names its panes by
+/// number: a new host counts from 1 again, so a number means nothing without
+/// it (issue 1697). The process, when it started, and the boot it started in,
+/// because pids come round again.
+///
+/// `None` when this machine cannot say: a host from before it told its pid, or
+/// a kernel with no `/proc`. That is not "another run".
+pub fn run_of(pid: u32) -> Option<String> {
+    let start = crate::agentrest_io::start_of(i32::try_from(pid).ok().filter(|p| *p > 0)?)?;
+    let boot = std::fs::read_to_string("/proc/sys/kernel/random/boot_id").ok()?;
+    Some(format!("{}-{pid}-{start}", boot.trim().get(..8)?))
+}
+
+/// Whether two files, or a file and a host, number their panes alike. `None`
+/// when either does not say.
+pub fn same_run(a: Option<&str>, b: Option<&str>) -> Option<bool> {
+    Some(a? == b?)
+}
+
+/// A host's own no, as distinct from an answer that never came: after this one
+/// nothing was done.
+#[derive(Debug)]
+struct SaidNo(String);
+
+impl std::fmt::Display for SaidNo {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for SaidNo {}
+
+/// Whether the host answered, and its answer was no.
+pub fn said_no(err: &std::io::Error) -> bool {
+    err.get_ref().is_some_and(|e| e.is::<SaidNo>())
+}
+
 /// Does this error mean the host is gone, rather than slow or saying no?
 ///
 /// A timeout leaves its answer owed on the stream, and the next exchange
 /// steps over it by count (`Conn::expect`), so a busy host costs one failed
 /// call and nothing more, even when the next call is the same verb.
-fn host_is_gone(err: &std::io::Error) -> bool {
+pub fn host_is_gone(err: &std::io::Error) -> bool {
     use std::io::ErrorKind::*;
     matches!(
         err.kind(),
@@ -554,11 +594,12 @@ impl HostLink {
     pub fn attach_at(path: &Path) -> std::io::Result<Arc<Self>> {
         let stream = UnixStream::connect(path)?;
         let mut conn = Conn::over(stream, EXCHANGE_TIMEOUT)?;
-        let (session, host_pid) = match conn.hello(ClientKind::Window)? {
+        let (session, host_pid, marks) = match conn.hello(ClientKind::Window)? {
             Reply::Hello {
                 proto,
                 session,
                 host,
+                marks,
                 ..
             } => {
                 // The one compatibility fact. A build number never gates:
@@ -567,7 +608,7 @@ impl HostLink {
                 if let Err(msg) = crate::hostproto::version_check(proto) {
                     return Err(std::io::Error::other(msg));
                 }
-                (session, host)
+                (session, host, marks)
             }
             other => return Err(std::io::Error::other(format!("odd greeting: {other:?}"))),
         };
@@ -585,6 +626,7 @@ impl HostLink {
             socket: path.to_path_buf(),
             lost: AtomicBool::new(false),
             host_pid: std::sync::atomic::AtomicU32::new(host_pid),
+            marks,
             saves: Mutex::default(),
         }))
     }
@@ -664,10 +706,31 @@ impl HostLink {
         result
     }
 
+    /// The run of the host behind this link ([`run_of`]). Only of one on this
+    /// machine: another machine's pid is some other process here.
+    pub fn run(&self) -> Option<String> {
+        if crate::far::current().is_some() {
+            return None;
+        }
+        run_of(self.host_pid.load(Ordering::SeqCst))
+    }
+
+    /// Whose numbers a file marked `mark` holds, as this host's window reads it.
+    ///
+    /// A host that marks every layout it is given never saved one without a
+    /// mark. Such a file is an older build's, from before this host started, and
+    /// its numbers are no more this host's than another run's are.
+    pub fn numbered_by<'a>(&self, mark: Option<&'a str>) -> Option<&'a str> {
+        mark.or(self.marks.then_some("an older build's host"))
+    }
+
     /// What the host is running, for a window about to be built from it. A busy
     /// host is asked again: what this window does without an answer is far worse
     /// than a few seconds' wait.
-    fn first_listing(&self) -> std::io::Result<Vec<PaneInfo>> {
+    ///
+    /// The host answers one connection in order, so this also says what became
+    /// of anything asked before it on this link whose answer never came.
+    pub fn first_listing(&self) -> std::io::Result<Vec<PaneInfo>> {
         let mut tries = 1;
         loop {
             match self.list_panes() {
@@ -875,7 +938,7 @@ impl HostLink {
 fn unwrap_outcome<T>(outcome: Outcome<T>) -> std::io::Result<T> {
     match outcome {
         Outcome::Ok(value) => Ok(value),
-        Outcome::Err(msg) => Err(std::io::Error::other(msg)),
+        Outcome::Err(msg) => Err(std::io::Error::other(SaidNo(msg))),
     }
 }
 
@@ -2178,6 +2241,7 @@ mod talking {
                         panes: 0,
                         attended: false,
                         host: 0,
+                        marks: false,
                     },
                     Request::Resize { pane, .. } => Reply::Resized {
                         pane,

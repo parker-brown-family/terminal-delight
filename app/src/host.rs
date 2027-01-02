@@ -357,7 +357,9 @@ impl HostPane {
         crate::session::resume_session_id(recipe).is_some()
             && !self.ended.load(Ordering::SeqCst)
             && (!matches!(*self.agent.held(), AgentHere::Left(_)) || asleep())
-            && self.runtime.held().resume.as_deref() == Some(recipe)
+            && self.runtime.held().resume.as_deref().is_some_and(|line| {
+                crate::session::resume_session_id(line) == crate::session::resume_session_id(recipe)
+            })
     }
 
     /// What a window attaching now is sent first: the title the program set
@@ -572,6 +574,9 @@ pub struct Host {
     shell: Option<String>,
     panes: Mutex<HashMap<PaneId, Arc<HostPane>>>,
     next_pane: AtomicU64,
+    /// Which run of a host this is, written on every layout whose pane numbers
+    /// are its own ([`crate::hostctl::run_of`]).
+    run: Option<String>,
     next_serial: AtomicU64,
     shutdown: AtomicBool,
     upkeep: Arc<Upkeep>,
@@ -641,6 +646,7 @@ impl Host {
             shell,
             panes: Mutex::new(HashMap::new()),
             next_pane: AtomicU64::new(1),
+            run: crate::hostctl::run_of(std::process::id()),
             next_serial: AtomicU64::new(1),
             shutdown: AtomicBool::new(false),
             upkeep: Arc::new(Upkeep::new()),
@@ -1130,6 +1136,14 @@ impl Host {
         if offered.is_none() {
             self.adopt_while_writing(&path);
         }
+        // A window's layout names this host's panes: it is showing them. Said on
+        // the layout, for the next host to read.
+        let offered = offered.map(|(schema, mut layout)| {
+            if let (Some(run), Some(table)) = (&self.run, layout.as_table_mut()) {
+                table.insert(RUN_KEY.into(), toml::Value::String(run.clone()));
+            }
+            (schema, layout)
+        });
         let (schema, layout) = match offered.as_ref() {
             Some((schema, layout)) => (*schema, layout.clone()),
             None => match self.layout.held().clone() {
@@ -1138,7 +1152,11 @@ impl Host {
             },
         };
 
-        let merged = schema == LAYOUT_SCHEMA;
+        // Live readings go by pane number, and the layout this host found on disk
+        // when it started has its predecessor's: pane 2 there is another tab's
+        // terminal here, and its conversation would be written on the wrong leaf
+        // (issue 1697). So they go only into a layout that is this run's.
+        let merged = schema == LAYOUT_SCHEMA && takes_readings(&layout, self.run.as_deref());
         let body = if merged {
             let mut body = merge_capture_into_layout(&layout, &self.runtimes());
             let quit = self.agents_quit(QUIT_FOR, |pane| self.asleep(pane));
@@ -1254,9 +1272,9 @@ impl Host {
     /// Whether a window put this pane's agent to sleep. The window writes that
     /// down; to this host the agent is only gone.
     fn asleep(&self, pane: PaneId) -> bool {
-        crate::agentrest_io::load_store(&self.key)
-            .asleep
-            .contains_key(&pane.0.to_string())
+        let store = crate::agentrest_io::load_store(&self.key);
+        crate::hostctl::same_run(store.host.as_deref(), self.run.as_deref()) != Some(false)
+            && store.asleep.contains_key(&pane.0.to_string())
     }
 
     /// For each pane this host has seen an agent in, whether a person quit it at
@@ -1589,6 +1607,11 @@ fn record_reading(pane: &HostPane) {
     }
 }
 
+/// Whether `layout`'s pane numbers are those of the host whose run this is.
+fn takes_readings(layout: &toml::Value, run: Option<&str>) -> bool {
+    layout.get(RUN_KEY).and_then(toml::Value::as_str) == run
+}
+
 /// Fill a saved layout's leaves in with what the panes are actually doing.
 ///
 /// Over `toml::Value`, never through the layout's own Rust types, and that is
@@ -1664,6 +1687,10 @@ fn fill_leaves(
         }
     }
 }
+
+/// Where a saved layout says which run of the host its pane numbers are from.
+/// `StateFile::host` in `main.rs` is the same key.
+const RUN_KEY: &str = "host";
 
 /// Say on each leaf whether its agent was quit, where this host has seen one in
 /// its pane. Any other leaf keeps the word it has: a host that has just started
@@ -2036,6 +2063,7 @@ fn handle_control_line(host: &Arc<Host>, line: &str, conn: Option<&Arc<Conn>>) -
                     // field is that a caller compares it against its own
                     // parent chain.
                     host: std::process::id(),
+                    marks: host.run.is_some(),
                 }
             }
             // Refused by name, and nothing else changes. This is the
@@ -2403,6 +2431,35 @@ pub(crate) fn cat_host(socket: &Path, panes: usize) -> Arc<Host> {
         }
     });
     host
+}
+
+/// A session's host as `serve` starts one, for a test that runs it as a process
+/// of its own and kills it. It runs `shell` in every pane and looks at them many
+/// times a second, so a test need not wait for the clocks.
+#[cfg(test)]
+pub(crate) fn serve_for_a_test(key: &str, shell: &str) {
+    let path = host_socket_path(key);
+    let config = crate::instance::config_dir();
+    let (listener, _claim) =
+        take_session(&config, &path, key, SOCKET_APPEARS_WITHIN).expect("the session");
+    let host = Host::with_shell(key, Some(shell.into()));
+    host.persist_to(state_file_for(&config, key));
+    let often = Duration::from_millis(60);
+    host.start_upkeep(Cadence {
+        watch_attached: often,
+        watch_detached: often,
+        checkpoint_attached: often,
+        checkpoint_detached: often,
+        ..Cadence::default()
+    });
+    for stream in listener.incoming().flatten() {
+        if host.shutdown.load(Ordering::SeqCst) {
+            break;
+        }
+        let serving = host.clone();
+        std::thread::spawn(move || serve_connection(&serving, stream));
+    }
+    let _ = std::fs::remove_file(&path);
 }
 
 #[cfg(test)]
@@ -4947,6 +5004,22 @@ resume = "claude"
             Some("/stale"),
             "and is not described as the terminal it does not have"
         );
+    }
+
+    /// Issue 1697: the host looks at the file on a clock, and finds its
+    /// predecessor's there until a window saves.
+    #[test]
+    fn a_checkpoint_writes_no_reading_into_another_hosts_layout() {
+        let layout: toml::Value = A_REAL_ENOUGH_LAYOUT.parse().expect("a layout");
+        let ours = |run: Option<&str>| {
+            let mut layout = layout.clone();
+            let table = layout.as_table_mut().expect("a table");
+            run.map(|run| table.insert(RUN_KEY.into(), toml::Value::String(run.into())));
+            takes_readings(&layout, Some("this-run"))
+        };
+        assert!(ours(Some("this-run")));
+        assert!(!ours(Some("the-run-before")));
+        assert!(!ours(None), "an older build's file says nothing either");
     }
 
     #[test]
