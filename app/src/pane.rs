@@ -21156,12 +21156,6 @@ mod default_legibility {
         (a.max(b) + 0.05) / (a.min(b) + 0.05)
     }
 
-    /// Default text on the house dials clears 4.5:1 in every design, on every
-    /// skin, in the design's own colours and under every palette, measured
-    /// with the painter's own grade and field. The dials are shared by all of
-    /// them, so a dial that suits one palette can bury another: a brightness of
-    /// 0.135 left Tokyo Night at 1.5:1. Parker, 2026-11-04: *"Default for all
-    /// designs and skins settings should be sane"*.
     /// Issue #1616: once its title is taken away a pane is unnamed again, so its
     /// header says what a window attaching now would say, and never nothing. A
     /// name a person gave it stays.
@@ -21192,6 +21186,12 @@ mod default_legibility {
         });
     }
 
+    /// Default text on the house dials clears 4.5:1 in every design, on every
+    /// skin, in the design's own colours and under every palette, measured
+    /// with the painter's own grade and field. The dials are shared by all of
+    /// them, so a dial that suits one palette can bury another: a brightness of
+    /// 0.135 left Tokyo Night at 1.5:1. Parker, 2026-11-04: *"Default for all
+    /// designs and skins settings should be sane"*.
     #[gpui::test]
     fn the_house_dials_read_in_every_design_skin_and_palette(cx: &mut gpui::TestAppContext) {
         let _warp = crate::warp::WARP_SERIAL
