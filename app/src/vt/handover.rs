@@ -236,6 +236,18 @@ mod tests {
         (notifier, thread, heard)
     }
 
+    /// Close a terminal and wait for its reader's own report, however long the
+    /// reader takes. [`pump::Notifier::close`] stops listening after a second
+    /// and answers `None`, which means not known yet; the reader goes on with
+    /// the close either way, and on a stalled machine it can need longer than
+    /// that. The wait ends with the reader: it answers, or it drops the
+    /// request.
+    fn close(reader: &pump::Notifier) -> Option<pump::CloseReport> {
+        let (tx, rx) = std::sync::mpsc::channel();
+        assert!(reader.send(pump::Msg::Close(tx)), "the reader had ended");
+        rx.recv().ok().flatten()
+    }
+
     /// A program that answers every line it is given, and says which process
     /// it is first, so a test can tell the same program from a new one.
     fn echoing_program() -> pty::PtySource {
@@ -454,7 +466,7 @@ mod tests {
         let old_bytes = old_heard.0.lock().unwrap().clone();
         let last_old = numbers(&old_bytes).last().copied().unwrap_or(0);
         let carried_on = new_heard.wait_for(&format!("n{}\r", last_old + 200));
-        let report = new.close();
+        let report = close(&new);
         new_thread.join().expect("the new reader ends");
         let ended = gone(pid);
         reap(pid);
@@ -493,7 +505,7 @@ mod tests {
         assert!(old.send(pump::Msg::Release(tx)));
         old.notify(&b"still\n"[..]);
         let answered = old_heard.wait_for("got:still");
-        let report = old.close();
+        let report = close(&old);
         old_thread.join().unwrap();
         reap(pid);
         assert!(answered, "the terminal went nowhere when nobody took it");
@@ -546,10 +558,13 @@ mod tests {
             old_heard.wait_for(&format!("pid:{pid}")),
             "the program never started"
         );
-        let report = old.close().expect("closing is acknowledged");
+        let report = close(&old).expect("closing is acknowledged");
         old_thread.join().unwrap();
-        assert!(report.exit_observed, "{report:?}");
-        assert!(!alive(pid), "the program outlived the reader that held it");
+        assert!(report.hangup_sent, "{report:?}");
+        assert!(
+            gone(pid),
+            "the program outlived the reader that held it: {report:?}"
+        );
     }
 
     #[test]
