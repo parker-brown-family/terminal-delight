@@ -292,6 +292,8 @@ reaches 1.0. Until then, `0.x` minor bumps may include breaking changes.
   where the system provides none and the fallback in `/tmp` is used.
 - **Links, folders and notices leave nothing behind.** Each one opened used to leave a
   dead process entry until the window closed.
+- **Saving no longer stops the window while the session host is busy.** A key or a press
+  that saved the layout could hold it for up to five seconds (#1623).
 - **A session host told to stop does so even if the asker has gone.**
 - **An AppImage replaced by something else is not recorded as this build**, so the
   next update cannot be misjudged.

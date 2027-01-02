@@ -496,6 +496,22 @@ pub struct HostLink {
     /// a new host numbers its panes from 1 again, and a pane number carried
     /// across that would name a stranger.
     host_pid: std::sync::atomic::AtomicU32,
+    /// The road saves take, so that a save a busy host is slow to answer holds
+    /// up no other call (issue 1623).
+    saves: Mutex<SaveRoad>,
+}
+
+/// Which connection the next save goes over.
+#[derive(Default)]
+struct SaveRoad {
+    /// A connection of their own. Opened with the first save, and again after
+    /// one that found it gone.
+    own: Option<Conn>,
+    /// A save went over the shared connection and has no answer yet. Until one
+    /// that follows it there is answered, saves stay on it: the host answers
+    /// one connection in order and two in any, so a later layout sent by the
+    /// other road could be written before this one and then over by it.
+    shared_owes: bool,
 }
 
 /// What opening a link again found on the other end.
@@ -569,6 +585,7 @@ impl HostLink {
             socket: path.to_path_buf(),
             lost: AtomicBool::new(false),
             host_pid: std::sync::atomic::AtomicU32::new(host_pid),
+            saves: Mutex::default(),
         }))
     }
 
@@ -612,6 +629,7 @@ impl HostLink {
             return Ok(Reopened::AnotherHost);
         }
         *self.conn.lock().unwrap_or_else(|p| p.into_inner()) = conn;
+        *self.saves.lock().unwrap_or_else(|p| p.into_inner()) = SaveRoad::default();
         self.lost.store(false, Ordering::SeqCst);
         Ok(Reopened::SameHost)
     }
@@ -766,24 +784,69 @@ impl HostLink {
     ///
     /// A refusal comes back as an outcome rather than an error: the verb
     /// worked, and its answer was no.
+    ///
+    /// Waits for the host, for up to [`EXCHANGE_TIMEOUT`], so never called on
+    /// the thread that draws: `savelane` calls it from one of its own. It goes
+    /// over a connection of its own where there is one, so that wait holds up
+    /// nothing else this window asks the host; where that connection cannot be
+    /// had, over the shared one, which is also what finds the host gone.
     pub fn save(
         &self,
         schema: u32,
         body: String,
         allow_shrink: bool,
     ) -> std::io::Result<Persisted> {
-        self.exchange(
-            Request::Save {
-                schema,
-                body,
-                allow_shrink,
-            },
-            |reply| match reply {
-                Reply::Saved { outcome } => Ok(outcome),
-                other => Err(other),
-            },
-        )
-        .and_then(unwrap_outcome)
+        let request = Request::Save {
+            schema,
+            body,
+            allow_shrink,
+        };
+        let want = |reply: Reply| match reply {
+            Reply::Saved { outcome } => Ok(outcome),
+            other => Err(other),
+        };
+        let mut road = self.saves.lock().unwrap_or_else(|p| p.into_inner());
+        if road.own.is_none() && !road.shared_owes {
+            road.own = self.open_save_road().ok();
+        }
+        if let Some(own) = &mut road.own {
+            let sent = own.send(&request);
+            let cut = sent.is_err();
+            let answer = sent.and_then(|()| own.expect(want));
+            let gone = answer.as_ref().is_err_and(host_is_gone);
+            // A request cut short would run into the next one on the same
+            // connection, so that one is given up with it.
+            if cut || gone {
+                road.own = None;
+            }
+            if !gone {
+                return answer.and_then(unwrap_outcome);
+            }
+        }
+        use std::io::ErrorKind::{TimedOut, WouldBlock};
+        let answer = self.exchange(request, want);
+        road.shared_owes = answer
+            .as_ref()
+            .is_err_and(|e| matches!(e.kind(), WouldBlock | TimedOut));
+        answer.and_then(unwrap_outcome)
+    }
+
+    /// A second connection to the same host, for saves. Announced as a tool,
+    /// because it takes no panes, and refused if it reaches any host but the
+    /// one this window's panes are in: a layout is only true of its own.
+    fn open_save_road(&self) -> std::io::Result<Conn> {
+        let stream = UnixStream::connect(&self.socket)?;
+        let mut conn = Conn::over(stream, PROBE_BUDGET)?;
+        let ours = self.host_pid.load(Ordering::SeqCst);
+        match conn.hello(ClientKind::Tool)? {
+            Reply::Hello { host, .. } if same_host(ours, host) => {}
+            other => return Err(std::io::Error::other(format!("not our host: {other:?}"))),
+        }
+        for half in [conn.reader.get_ref(), &conn.writer] {
+            half.set_read_timeout(Some(EXCHANGE_TIMEOUT))?;
+            half.set_write_timeout(Some(EXCHANGE_TIMEOUT))?;
+        }
+        Ok(conn)
     }
 
     /// Ask the host what its own copy of a pane looks like right now.
@@ -1555,6 +1618,132 @@ mod talking {
             .get_ref()
             .set_read_timeout(Some(Duration::from_millis(100)));
         (dir, path, link)
+    }
+
+    /// A host that serves every connection, and says which connection each save
+    /// came on, counted from the window's own. `answer` is how long it takes
+    /// over each save in turn, and what it does with a tool that greets it.
+    fn saving_host(
+        path: &Path,
+        slow: Vec<Duration>,
+        greets_tools: impl Fn(usize) -> Option<u32> + Send + Sync + 'static,
+    ) -> Arc<Mutex<Vec<(usize, String)>>> {
+        let listener = std::os::unix::net::UnixListener::bind(path).expect("bind");
+        let saves = Arc::new(Mutex::new(vec![]));
+        let (log, slow, greets) = (
+            saves.clone(),
+            Arc::new(Mutex::new(slow)),
+            Arc::new(greets_tools),
+        );
+        std::thread::spawn(move || {
+            for (nth, stream) in listener.incoming().flatten().enumerate() {
+                let (log, slow, greets) = (log.clone(), slow.clone(), greets.clone());
+                std::thread::spawn(move || {
+                    let mut writer = stream.try_clone().expect("clone");
+                    for line in BufReader::new(stream).lines().map_while(Result::ok) {
+                        let said = match serde_json::from_str(&line).expect("a request") {
+                            Request::Hello { kind, .. } => {
+                                let tool = matches!(kind, ClientKind::Tool);
+                                let Some(pid) = (if tool { greets(nth) } else { Some(7) }) else {
+                                    continue;
+                                };
+                                format!(
+                                    r#"{{"reply":"hello","proto":{PROTO_VERSION},"session":"s","panes":1,"attended":false,"host":{pid}}}"#
+                                )
+                            }
+                            Request::Save { body, .. } => {
+                                log.lock().unwrap().push((nth, body));
+                                let wait = {
+                                    let mut slow = slow.lock().unwrap();
+                                    (!slow.is_empty()).then(|| slow.remove(0))
+                                };
+                                std::thread::sleep(wait.unwrap_or_default());
+                                serde_json::to_string(&Reply::Saved {
+                                    outcome: Outcome::Ok(Persisted::Written {
+                                        leaves: 1,
+                                        tabs: 1,
+                                        merged: true,
+                                    }),
+                                })
+                                .unwrap()
+                            }
+                            _ => r#"{"reply":"panes","panes":[]}"#.to_string(),
+                        };
+                        if writer.write_all(format!("{said}\n").as_bytes()).is_err() {
+                            break;
+                        }
+                    }
+                });
+            }
+        });
+        saves
+    }
+
+    /// A save the host is slow over holds up nothing else the window asks.
+    #[test]
+    fn a_slow_save_does_not_hold_up_the_windows_other_calls() {
+        let dir = crate::testsync::Scratch::new("hostctl-saveroad");
+        let path = dir.join("session-s.sock");
+        let saves = saving_host(&path, vec![Duration::from_secs(2)], |_| Some(7));
+        let link = HostLink::attach_at(&path).expect("attach");
+        let saving = {
+            let link = link.clone();
+            std::thread::spawn(move || link.save(1, "one".into(), false))
+        };
+        assert!(crate::testsync::soon(|| !saves.lock().unwrap().is_empty()));
+        let began = Instant::now();
+        assert!(link.list_panes().is_ok());
+        let waited = began.elapsed();
+        assert!(waited < Duration::from_secs(1), "waited {waited:?}");
+        assert!(saving.join().unwrap().is_ok());
+        assert_eq!(*saves.lock().unwrap(), [(1, "one".to_string())]);
+    }
+
+    /// The save road only ever reaches the host the window's panes are in, and
+    /// where it cannot be had the save still goes, over the shared connection.
+    /// While one is unanswered there, the next follows it rather than
+    /// overtaking it by the other road.
+    #[test]
+    fn saves_keep_to_one_host_and_one_order() {
+        let dir = crate::testsync::Scratch::new("hostctl-saveorder");
+        let went = |name: &str, tool: fn(usize) -> Option<u32>, slow: Vec<Duration>| {
+            let path = dir.join(format!("session-{name}.sock"));
+            let saves = saving_host(&path, slow, tool);
+            let link = HostLink::attach_at(&path).expect("attach");
+            {
+                let conn = link.conn.lock().unwrap();
+                let shared = conn.reader.get_ref();
+                let _ = shared.set_read_timeout(Some(Duration::from_millis(100)));
+            }
+            let answers: Vec<bool> = ["one", "two", "three"]
+                .map(|body| {
+                    let ok = link.save(1, body.into(), false).is_ok();
+                    std::thread::sleep(Duration::from_millis(300));
+                    ok
+                })
+                .into();
+            assert!(!link.lost());
+            let roads: Vec<usize> = saves.lock().unwrap().iter().map(|(nth, _)| *nth).collect();
+            (answers, roads)
+        };
+        let all = vec![true; 3];
+        assert_eq!(went("ours", |_| Some(7), vec![]), (all.clone(), vec![1; 3]));
+        // Another host answers there, or one that will not say which it is.
+        assert_eq!(
+            went("other", |_| Some(8), vec![]),
+            (all.clone(), vec![0; 3])
+        );
+        assert_eq!(went("mute", |_| Some(0), vec![]), (all, vec![0; 3]));
+        // Deaf to the first tool: the first save goes by the shared connection
+        // and is slow there. The second follows it, and the third is free.
+        assert_eq!(
+            went(
+                "deaf",
+                |nth| (nth > 1).then_some(7),
+                vec![Duration::from_millis(250)]
+            ),
+            (vec![false, true, true], vec![0, 0, 2])
+        );
     }
 
     const ONE_PANE: &[u8] = b"{\"reply\":\"panes\",\"panes\":[{\"pane\":1,\"shell_pid\":1,\"attached\":false,\"ended\":false,\"geom\":{\"cols\":80,\"rows\":80,\"cell_width\":80,\"cell_height\":80}}]}\n";
