@@ -558,7 +558,8 @@ mod tests {
     use crate::prompt::PromptStage;
     use crate::threshing_floor::{AgentAccess, SeatId};
     use crate::threshing_floor_view::{
-        floor_test_fixture, prompt_scratch, prompt_ticks_until, prompt_worker,
+        floor_test_fixture, prompt_scratch, prompt_ticks_until, prompt_worked_through,
+        prompt_worker,
     };
     use gpui::Focusable;
     use std::time::Duration;
@@ -686,7 +687,9 @@ mod tests {
         std::fs::remove_file(&hold).unwrap();
         let second = ws.read_with(cx, |ws, _| ws.prompts.open().last().unwrap().id);
         assert_ne!(second, id);
-        let stage = prompt_ticks_until(&ws, cx, second, 45, |s| !s.is_open());
+        let stage = prompt_ticks_until(&ws, cx, id, 45, |s| !s.is_open());
+        assert!(matches!(stage, PromptStage::Finished { .. }), "{stage:?}");
+        let stage = prompt_worked_through(&ws, cx, &log, second);
         assert!(matches!(stage, PromptStage::Finished { .. }), "{stage:?}");
         let text = std::fs::read_to_string(&log).unwrap();
         assert_eq!(text.matches("\x1b[200~").count(), 2, "{text:?}");
@@ -810,7 +813,7 @@ mod tests {
         ws.update(cx, |ws, _| {
             ws.reader_desk.look.held.insert(pid, held(CONV));
         });
-        let stage = prompt_ticks_until(&ws, cx, id, 45, |s| !s.is_open());
+        let stage = prompt_worked_through(&ws, cx, &log, id);
         assert!(matches!(stage, PromptStage::Finished { .. }), "{stage:?}");
     }
 
@@ -1105,7 +1108,7 @@ mod tests {
             // The notes arrive, once, and nothing the person sees has moved.
             assert_eq!(send(&ws, cx, &delivery(state), &[(pid, CONV)]).0, "waiting");
             let id = only(&ws, cx);
-            let stage = prompt_ticks_until(&ws, cx, id, 45, |s| !s.is_open());
+            let stage = prompt_worked_through(&ws, cx, &log, id);
             assert!(matches!(stage, PromptStage::Finished { .. }), "{stage:?}");
             let got = std::fs::read_to_string(&log).unwrap();
             assert_eq!(got.matches("\x1b[200~").count(), n + 1, "{state}: {got:?}");
