@@ -516,11 +516,18 @@ pub fn claim_in(config: &Path, key: &str) -> Claim {
     else {
         return unarbitrated("lock file is not openable");
     };
-    if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
-        return Claim {
-            owned: false,
-            lock: None,
-        };
+    // A look (`lock_held_in`) shares the lock for an instant, and that is enough
+    // to refuse a claim. If a look of our own gets in, nobody owns the session
+    // and the claim tries again. The second is only so that it always ends.
+    let give_up = Instant::now() + Duration::from_secs(1);
+    while unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+        if lock_held_in(config, key) || Instant::now() > give_up {
+            return Claim {
+                owned: false,
+                lock: None,
+            };
+        }
+        std::thread::sleep(Duration::from_micros(200));
     }
     // Purely so `cat sessions/2.lock` names the window holding the workspace.
     let _ = file.set_len(0);
@@ -1024,7 +1031,10 @@ fn lock_held_in(config: &Path, id: &str) -> bool {
     else {
         return false;
     };
-    unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) != 0 }
+    // Shared, so that two looks at one moment do not see each other and both
+    // answer "held". An owner has it exclusively, which a shared look still
+    // fails against.
+    unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_SH | libc::LOCK_NB) != 0 }
 }
 
 /// The command that opens `id` in a window of its own: this build, told the
@@ -2116,6 +2126,45 @@ mod tests {
             Fallback::HostIsUp
         ));
         assert!(!lock_held_in(&config, "2"));
+    }
+
+    /// Every launch without a host looks at every saved session's lock. A look
+    /// is never mistaken for an owner: not by another look, and not by a window
+    /// claiming the session. An owner is always seen.
+    #[test]
+    fn looking_at_a_lock_is_not_owning_it() {
+        let _guard = crate::testsync::forks_and_locks();
+        let config = tmp("lock-look");
+        saved(&config, "2", 1, Duration::from_secs(60));
+        drop(claim_in(&config, "2"));
+        let done = AtomicBool::new(false);
+        let (seen, refused, missed) = std::thread::scope(|s| {
+            for _ in 0..2 {
+                s.spawn(|| {
+                    while !done.load(Ordering::SeqCst) {
+                        lock_held_in(&config, "2");
+                    }
+                });
+            }
+            let seen = (0..20_000).filter(|_| lock_held_in(&config, "2")).count();
+            let (mut refused, mut missed) = (0, 0);
+            for _ in 0..200 {
+                match claim_fallback_in(&config, "2", || false) {
+                    Fallback::Ours(claim) => {
+                        missed += usize::from(!lock_held_in(&config, "2"));
+                        drop(claim);
+                    }
+                    _ => refused += 1,
+                }
+            }
+            done.store(true, Ordering::SeqCst);
+            (seen, refused, missed)
+        });
+        assert_eq!(
+            (seen, refused, missed),
+            (0, 0, 0),
+            "looks seen, claims refused, owners missed"
+        );
     }
 
     /// Four windows open one session at the same moment, and hosts for it fail
