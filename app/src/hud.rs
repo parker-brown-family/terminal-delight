@@ -7,6 +7,22 @@
 //! This module turns that already-on-screen line into a compact [`AgentStatus`]
 //! the HUD renders.
 //!
+//! ## What must always hold
+//!
+//! An agent's own words share the screen with its program's status lines, and
+//! often quote them: "the client now backs off at a rate limit", "do you want
+//! to keep the old limits?", "the footer said esc to interrupt". So:
+//!
+//! 1. Words the agent wrote never decide its state. With its input box on
+//!    screen, a question counts only below the box, an error only where the
+//!    program prints one, and a running turn only where the program draws one.
+//! 2. Where the screen cannot settle it, the answer is [`AgentState::Unknown`],
+//!    never the likelier guess.
+//! 3. A dialog waiting on the person is never read as rest or as a running
+//!    turn, whatever is above it.
+//!
+//! `statusfuzz.rs` checks these on thousands of made-up screens.
+//!
 //! Pure logic on purpose — no gpui — so the parser is unit-tested. `pane.rs`
 //! feeds it the live bottom rows (`agent_status`); `main.rs` paints it.
 
@@ -27,7 +43,7 @@ pub enum AgentState {
     /// worth keeping.** From rows alone a resting agent and a screen this code
     /// cannot read were the same picture — there were positive tests for
     /// working, errored and blocked and none at all for at-rest, so rest was
-    /// only ever the absence of evidence. [`is_at_rest`] gives it evidence of
+    /// only ever the absence of evidence. [`is_resting`] gives it evidence of
     /// its own: the idle furniture an agent CLI prints at its prompt. Recognised
     /// rest is a finding; unrecognised anything is still [`AgentState::Unknown`],
     /// and the two must never merge again.
@@ -202,15 +218,19 @@ const SPINNER_FRAMES: [char; 7] = ['\u{b7}', '✢', '✳', '✶', '✷', '✻', 
 /// #239, #240). All of these must hold:
 ///
 /// * the first non-blank character is a spinner frame — anchored, not `contains`;
-/// * one word follows it, letters only;
-/// * that word is a gerund (`…ing`) **or** it is trailed by `…`, which is what
-///   separates `· Puzzling… (5m 58s)` from a prose bullet `· Update (2m ago)`;
-/// * the first field inside the parentheses is an ELAPSED TIME.
+/// * what follows is trailed by `…`, or is one bare gerund (`…ing`), which is
+///   what separates `· Puzzling… (5m 58s)` from a prose bullet `· Update (2m
+///   ago)`;
+/// * the parentheses after it hold an ELAPSED TIME.
 ///
 /// Codex is untouched here: it does not print this line, and its panes keep the
 /// `esc to interrupt` needle they already matched.
 pub fn is_live_spinner(row: &str) -> bool {
     let t = row.trim_start();
+    if is_running_spinner(t) {
+        return true;
+    }
+    // The older build's line, one bare gerund and no ellipsis.
     let mut chars = t.chars();
     if !chars.next().is_some_and(|c| SPINNER_FRAMES.contains(&c)) {
         return false;
@@ -220,20 +240,10 @@ pub fn is_live_spinner(row: &str) -> bool {
         .chars()
         .take_while(|c| c.is_ascii_alphabetic())
         .collect();
-    if !(3..=24).contains(&word.len()) {
+    if !(3..=24).contains(&word.len()) || !word.ends_with("ing") {
         return false;
     }
-    let after = &rest[word.len()..];
-    let ellipsis = after.starts_with('\u{2026}');
-    if !ellipsis && !word.ends_with("ing") {
-        return false;
-    }
-    let after = if ellipsis {
-        &after['\u{2026}'.len_utf8()..]
-    } else {
-        after
-    };
-    let Some(inner) = after.trim_start().strip_prefix('(') else {
+    let Some(inner) = rest[word.len()..].trim_start().strip_prefix('(') else {
         return false;
     };
     // The first `·`-separated field of the group. Claude puts the clock first
@@ -249,20 +259,141 @@ pub fn is_live_spinner(row: &str) -> bool {
     is_time(&first.to_ascii_lowercase())
 }
 
-/// Does this screen say a turn is RUNNING?
+/// What a screen says about the agent's turn.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Turn {
+    /// The program is drawing a turn in flight.
+    Running,
+    /// No turn is in flight: nothing says so, or the turn's own ending, or a
+    /// dialog, is below whatever did.
+    Stopped,
+    /// A row that reads like a turn in flight is there with something newer
+    /// under it. It may be an old row, a quotation, or a live turn with a
+    /// queued message below it, and the screen does not say which.
+    Unsure,
+}
+
+/// Is a turn running on this screen?
 ///
-/// One ranking, consulted by both readers of it — [`parse_status_line`] for the
-/// rail and `TerminalView::agent_is_thinking` for the badge, the reels and the
-/// finish bell. They used to hold separate copies of the needle list, which is
-/// the defect this file already names elsewhere: two rankings of one pane, free
-/// to disagree about whether the person is the bottleneck.
-pub fn rows_say_working(rows: &[String]) -> bool {
-    // ONE rule, shared with `TerminalView::agent_is_thinking`: the needles live
-    // in `screenread::row_is_working`, and the spinner line joined them there.
-    // These were two copies of one heuristic, and when the CLI stopped printing
-    // `esc to interrupt` on a narrow pane only one of them would have been
-    // noticed.
-    rows.iter().any(|r| crate::screenread::row_is_working(r))
+/// One ranking, consulted by both readers of it: [`parse_status_line`] for the
+/// rail, and `TerminalView::agent_is_thinking` for the badge, the reels and the
+/// finish bell. They used to hold separate copies of the needle list, and two
+/// rankings of one pane can disagree about whether the person is the
+/// bottleneck.
+///
+/// A row counts for where it is drawn and how it begins, not for the words in
+/// it. Claude Code says a turn is running in the footer under its box, or on
+/// the spinner line just above it. Codex says it on the status row just above
+/// its composer. The same words further up are the agent's prose or a tool's
+/// output, and used to read as working for as long as they stayed on screen.
+pub fn turn_on_screen(rows: &[String]) -> Turn {
+    let Some((top, below)) = input_box_at(rows) else {
+        return turn_without_a_box(rows);
+    };
+    if rows[below..].iter().any(|r| asks_outright(r)) {
+        return Turn::Stopped;
+    }
+    let claude = rows[top].trim_start().starts_with('\u{2500}');
+    if claude && rows[below..].iter().any(|r| says_interrupt(r)) {
+        return Turn::Running;
+    }
+    let above = &rows[..top];
+    match last_at_the_edge(above) {
+        Some(r) if is_program_turn_row(r) => Turn::Running,
+        Some(r) if is_done_line(r) => Turn::Stopped,
+        // A spinner line a narrow pane cut short, before its clock or before
+        // its `…`. Only the program draws a frame at the left edge.
+        Some(r) if r.starts_with(is_spinner_frame) => {
+            if r.contains('\u{2026}') {
+                Turn::Running
+            } else {
+                Turn::Unsure
+            }
+        }
+        // Only a row at the left edge, where the program draws its own, leaves
+        // a doubt. An indented one is inside a reply or a tool's output.
+        _ if above.iter().any(|r| is_program_turn_row(r)) => Turn::Unsure,
+        _ => Turn::Stopped,
+    }
+}
+
+/// [`turn_on_screen`] where no input box is up: a pane too short to show it, a
+/// dialog in its place, or a screen caught half drawn.
+fn turn_without_a_box(rows: &[String]) -> Turn {
+    let Some(at) = rows
+        .iter()
+        .rposition(|r| is_program_turn_row(r) || (says_interrupt(r) && begins_like_a_footer(r)))
+    else {
+        // The words are somewhere, in a row that no program draws.
+        return if rows.iter().any(|r| crate::screenread::row_is_working(r)) {
+            Turn::Unsure
+        } else {
+            Turn::Stopped
+        };
+    };
+    let newer = &rows[at + 1..];
+    if newer.iter().any(|r| asks_outright(r)) {
+        return Turn::Stopped;
+    }
+    match last_at_the_edge(newer) {
+        Some(r) if is_done_line(r) => Turn::Stopped,
+        Some(r) if opens_an_agents_row(r) => Turn::Unsure,
+        _ => Turn::Running,
+    }
+}
+
+/// The last thing the program drew at the left edge. Its tips, to-do rows and
+/// tool results are indented; a new message, a finished turn's line and a
+/// person's words are not. Claude Code's `∷ Compacted while idle` notice is
+/// looked past, because it prints under the line that ends a turn.
+fn last_at_the_edge(rows: &[String]) -> Option<&str> {
+    rows.iter()
+        .rev()
+        .map(String::as_str)
+        .find(|r| r.starts_with(|c: char| !c.is_whitespace() && c != '\u{2237}'))
+}
+
+/// Does this row open something the agent said or did? `●` and `⏺` in Claude
+/// Code, `•` in Codex.
+fn opens_an_agents_row(row: &str) -> bool {
+    row.starts_with(['\u{25cf}', '\u{23fa}', '\u{2022}'])
+}
+
+/// A row the program draws at the left edge while a turn runs, in either agent.
+fn is_program_turn_row(row: &str) -> bool {
+    !row.starts_with(char::is_whitespace)
+        && (is_live_spinner(row) || crate::screenread::codex_working_row(row))
+}
+
+fn says_interrupt(row: &str) -> bool {
+    row.to_ascii_lowercase().contains("esc to interrupt")
+}
+
+/// `  ⏵⏵ auto mode on …`, `  ⏸ plan mode on …`, or the bare hint at the left
+/// edge. Indented, the bare hint is a reply that wrapped there.
+fn begins_like_a_footer(row: &str) -> bool {
+    row.trim_start().starts_with(['\u{23f5}', '\u{23f8}'])
+        || row
+            .trim_start_matches('(')
+            .to_ascii_lowercase()
+            .starts_with("esc to interrupt")
+}
+
+/// The line Claude Code prints when a turn has ended, at the left edge:
+/// `✻ Brewed for 2h 38m 30s · done 4:29 PM`, and before that build without the
+/// clock. Nothing in it is bracketed, which is what a live spinner is.
+fn is_done_line(row: &str) -> bool {
+    let mut chars = row.chars();
+    if !chars.next().is_some_and(is_spinner_frame) {
+        return false;
+    }
+    let Some((word, spent)) = chars.as_str().trim_start().split_once(" for ") else {
+        return false;
+    };
+    !word.is_empty()
+        && word.chars().all(|c| c.is_alphabetic() || c == '-')
+        && spent.starts_with(|c: char| c.is_ascii_digit())
+        && is_time(spent.split('\u{b7}').next().unwrap_or(""))
 }
 
 /// Parse the visible bottom rows of an agent pane into an [`AgentStatus`].
@@ -273,33 +404,71 @@ pub fn rows_say_working(rows: &[String]) -> bool {
 /// metrics). `Finished` is *not* decided here — the caller layers it on from
 /// the pane's unacknowledged bell.
 pub fn parse_status_line(rows: &[String]) -> AgentStatus {
-    let lower: Vec<String> = rows.iter().map(|r| r.to_ascii_lowercase()).collect();
+    use crate::screenread::{wall, Wall};
+    let turn = turn_on_screen(rows);
+    let state = if turn == Turn::Running {
+        AgentState::Working
+    } else {
+        let wall = wall(rows);
+        let live = &rows[asking_from(rows)..];
+        if wall == Wall::Hit {
+            AgentState::Error
+        } else if live.iter().any(|r| asks_outright(r)) {
+            AgentState::Blocked
+        } else if turn == Turn::Unsure
+            || wall == Wall::Unsure
+            || live
+                .iter()
+                .any(|r| is_blocked_prompt(&r.to_ascii_lowercase()))
+        {
+            // Something on the screen says otherwise and does not prove it. Not
+            // rest: a prompt would be typed on that word.
+            AgentState::Unknown
+        } else if is_resting(rows) {
+            // The agent's own idle furniture is on screen. It is not working, it
+            // has not errored and it is not asking — it is sitting at its
+            // prompt, which is a thing we can recognise rather than a thing we
+            // failed to.
+            AgentState::Idle
+        } else {
+            // Nothing matched. That is not the same as an agent at rest, and
+            // saying so was the bug: a queue built on this reported "nothing
+            // needs you" for a pane whose screen it could not read. The caller
+            // knows whether this pane is even an agent; this function only
+            // knows what it failed to recognise.
+            AgentState::Unknown
+        }
+    };
+    let mut st = AgentStatus {
+        state,
+        ..Default::default()
+    };
+    // The numbers belong to a turn that is running. Read off any other screen
+    // they are an old turn's, or words in a reply.
+    if turn == Turn::Running {
+        read_the_turn(rows, &mut st);
+    }
+    st
+}
 
-    let working = rows_say_working(rows);
-
-    // The richest status row: prefer one carrying a "(… tokens …)" group, then
-    // the live spinner line itself, and only then the footer. The spinner
-    // carries no token count for the first seconds of a turn
-    // (`✢ Effecting… (30s · thinking more with max effort)`), and falling
-    // straight to the footer put its mode indicator on the bench as the
-    // agent's word: a first turn headlined **auto mode on**.
-    let status_row = rows
-        .iter()
-        .zip(&lower)
-        .find(|(_, l)| {
-            l.contains("tokens")
-                && (l.contains('\u{00b7}') || l.contains("thinking") || l.contains("interrupt"))
-        })
-        .or_else(|| rows.iter().zip(&lower).find(|(r, _)| is_live_spinner(r)))
-        .map(|(r, _)| (r.as_str(), true))
+/// The running turn's word, clock, tokens and current tool call.
+fn read_the_turn(rows: &[String], st: &mut AgentStatus) {
+    // The richest status row: the live spinner line, then one carrying a
+    // "(… tokens …)" group, and only then the footer. The lowest of each,
+    // because a quotation of one is above the real one. The spinner carries no
+    // token count for the first seconds of a turn (`✢ Effecting… (30s ·
+    // thinking more with max effort)`), and falling straight to the footer put
+    // its mode indicator on the bench as the agent's word: a first turn
+    // headlined **auto mode on**.
+    let lowest = |f: &dyn Fn(&str) -> bool| rows.iter().rev().find(|r| f(r));
+    let status_row = lowest(&is_program_turn_row)
         .or_else(|| {
-            rows.iter()
-                .zip(&lower)
-                .find(|(_, l)| l.contains("esc to interrupt"))
-                .map(|(r, _)| (r.as_str(), false))
-        });
-
-    let mut st = AgentStatus::default();
+            lowest(&|r| {
+                crate::screenread::row_is_working(r) && r.to_ascii_lowercase().contains("tokens")
+            })
+        })
+        .map(|r| (r.as_str(), true))
+        .or_else(|| lowest(&says_interrupt).map(|r| (r.as_str(), false)));
 
     // `spoken`: the row is the agent's own status line, so the words before
     // its `(` are its gerund. The footer's are a mode name and never are.
@@ -315,7 +484,7 @@ pub fn parse_status_line(rows: &[String]) -> AgentStatus {
                 st.gerund = Some(g.to_string());
             }
             let inner = rowtext[open + 1..].split(')').next().unwrap_or("");
-            for field in inner.split('\u{00b7}') {
+            for field in inner.split(['\u{00b7}', '\u{2022}']) {
                 let f = field.trim();
                 let fl = f.to_ascii_lowercase();
                 if fl.contains("tokens") {
@@ -333,35 +502,32 @@ pub fn parse_status_line(rows: &[String]) -> AgentStatus {
     // the one nearest the spinner is the current call and the ones above it
     // are history that has not scrolled off yet.
     st.doing = rows.iter().rev().find_map(|r| doing_line(r));
-
-    st.state = if working {
-        AgentState::Working
-    } else if crate::screenread::looks_blocked(rows) {
-        AgentState::Error
-    } else if lower[asking_from(rows)..]
-        .iter()
-        .any(|l| is_blocked_prompt(l))
-    {
-        AgentState::Blocked
-    } else if lower.iter().any(|l| is_at_rest(l))
-        || ends_on_a_finished_turn(rows)
-        || has_empty_claude_composer(rows)
-        || has_codex_composer(rows)
-    {
-        // The agent's own idle furniture is on screen. It is not working, it has
-        // not errored and it is not asking — it is sitting at its prompt, which
-        // is a thing we can recognise rather than a thing we failed to.
-        AgentState::Idle
-    } else {
-        // Nothing matched. That is not the same as an agent at rest, and saying
-        // so was the bug: a queue built on this reported "nothing needs you" for
-        // a pane whose screen it could not read. The caller knows whether this
-        // pane is even an agent; this function only knows what it failed to
-        // recognise.
-        AgentState::Unknown
-    };
-    st
 }
+
+/// Is the agent at its prompt with nothing going on? Asked last, after a turn,
+/// an error and a question have each been ruled out.
+fn is_resting(rows: &[String]) -> bool {
+    if codex_composer_at(rows).is_some() {
+        return true;
+    }
+    let Some((top, below)) = input_box_at(rows) else {
+        // No box to look under. A footer is the last thing on a screen, so
+        // only the last rows can be one.
+        let last: Vec<&String> = rows
+            .iter()
+            .rev()
+            .filter(|r| !r.trim().is_empty())
+            .take(FOOTER_ROWS)
+            .collect();
+        return last.iter().any(|r| is_rest_furniture(r)) || ends_on_a_finished_turn(rows);
+    };
+    has_empty_claude_composer(rows)
+        || rows[below..].iter().any(|r| is_rest_furniture(r))
+        || last_at_the_edge(&rows[..top]).is_some_and(is_done_line)
+}
+
+/// How many rows a footer can take: Codex wraps its own onto three.
+const FOOTER_ROWS: usize = 3;
 
 /// The text of an in-flight tool line — `● Calling lean-ctx 2 times…` — with
 /// its bullet and ellipsis removed, or `None` for any other row.
@@ -385,7 +551,6 @@ pub fn doing_line(row: &str) -> Option<String> {
     Some(body.to_string())
 }
 
-/// Does a (lowercased) row look like the agent is waiting on a human decision?
 /// Is this the furniture an agent CLI shows while it sits at its prompt doing
 /// nothing?
 ///
@@ -406,7 +571,10 @@ pub fn doing_line(row: &str) -> Option<String> {
 /// Anything unrecognised still falls through to Unknown. Adding a needle can
 /// only shrink that set, and the collapsed "N panes could not be read" line is
 /// what keeps the remainder visible instead of silently absorbed.
-fn is_at_rest(l: &str) -> bool {
+///
+/// It is read from how the row begins. Claude Code's reply about its own
+/// footer ("the hint says ? for shortcuts") is not the footer.
+fn is_rest_furniture(row: &str) -> bool {
     const NEEDLES: [&str; 8] = [
         "? for shortcuts",
         // Codex's empty composer. A narrow Codex pane drops `? for shortcuts`
@@ -425,7 +593,12 @@ fn is_at_rest(l: &str) -> bool {
         "bypassing permissions",
         "send with enter",
     ];
-    NEEDLES.iter().any(|n| l.contains(n))
+    let t = row.trim_start();
+    // `⏵⏵ auto mode on`, `⏸ plan mode on`, `› Ask Codex to do anything`.
+    let marked = t.trim_start_matches(['\u{23f5}', '\u{23f8}', '\u{203a}']);
+    let l = marked.trim_start().to_ascii_lowercase();
+    NEEDLES.iter().any(|n| l.starts_with(n))
+        || (marked.len() < t.len() && l.contains("(shift+tab to"))
 }
 
 /// A Claude Code pane too short to show its footer still says how its last
@@ -444,8 +617,7 @@ fn ends_on_a_finished_turn(rows: &[String]) -> bool {
     }) else {
         return false;
     };
-    let l = last.to_ascii_lowercase();
-    last.starts_with('\u{273b}') && l.contains(" for ") && l.contains("\u{00b7} done ")
+    is_done_line(last) && last.contains("\u{00b7} done ")
 }
 
 /// A row that is only part of Claude Code's input box: a rule of `─`, or the
@@ -455,24 +627,6 @@ fn ends_on_a_finished_turn(rows: &[String]) -> bool {
 fn is_input_box_furniture(row: &str) -> bool {
     let t = row.trim();
     t == "\u{276f}" || (!t.is_empty() && t.chars().all(|c| c == '\u{2500}'))
-}
-
-/// Codex's composer at rest: a `› ` input row with Codex's own footer within
-/// the next few rows (its model and folder, `← for agents`, or `context
-/// left`). Read by structure rather than by the placeholder's words, because
-/// Codex rotates its placeholder and a narrow pane cuts it short (`› Ask Codex
-/// to do any`, 2026-11-17 22:58). Working, error and question are decided
-/// first, and Codex's own working row is a working sign however it is cut.
-fn has_codex_composer(rows: &[String]) -> bool {
-    rows.iter().enumerate().any(|(i, r)| {
-        r.trim_start().starts_with("\u{203a} ")
-            && rows.iter().skip(i + 1).take(4).any(|f| {
-                let l = f.to_ascii_lowercase();
-                l.contains("gpt-")
-                    || l.contains("\u{2190} for agents")
-                    || l.contains("context left")
-            })
-    })
 }
 
 /// Claude Code's input box with nothing typed in it: a row that is only `❯`,
@@ -507,11 +661,27 @@ fn empty_claude_composer_at(rows: &[String]) -> Option<usize> {
 /// agents whose last message said the wait "for your notes" had been stopped
 /// read as blocked over such a guess (2026-12-30), and notes sent to them
 /// would have waited up to twelve hours.
+///
+/// Codex is the same: an approval is drawn in place of its composer, never
+/// beside it (`BottomPane::renderable_for_views` in Codex 0.177, and its own
+/// `status_widget_and_approval_modal` picture), so words above the composer
+/// are history there too (#1601).
 fn asking_from(rows: &[String]) -> usize {
-    claude_box_at(rows)
-        .map(|(_, end)| end + 1)
-        .max(empty_claude_composer_at(rows).map(|i| i + 1))
-        .unwrap_or(0)
+    input_box_at(rows).map_or(0, |(_, below)| below)
+}
+
+/// The agent's own input box, whichever agent it is: its first row and the
+/// first row under it. The lowest on screen, since an older one can still be
+/// showing above a dialog.
+fn input_box_at(rows: &[String]) -> Option<(usize, usize)> {
+    [
+        claude_box_at(rows).map(|(top, end)| (top, end + 1)),
+        empty_claude_composer_at(rows).map(|i| (i - 1, i + 1)),
+        codex_composer_at(rows).map(|i| (i, i + 1)),
+    ]
+    .into_iter()
+    .flatten()
+    .max_by_key(|&(_, below)| below)
 }
 
 /// Claude Code's input box, words in it or not: a rule of `─`, a `❯` row that
@@ -532,9 +702,11 @@ fn claude_box_at(rows: &[String]) -> Option<(usize, usize)> {
 }
 
 /// The row of Codex's composer: the lowest `› ` row that is not a menu's
-/// numbered option and has Codex's footer somewhere under it. Words pasted
-/// into it can push that footer down, so unlike [`has_codex_composer`] this
-/// does not count the rows between.
+/// numbered option and has Codex's own footer under it (its model and folder,
+/// `← for agents`, or `context left`). Read by structure rather than by the
+/// placeholder's words, because Codex rotates its placeholder and a narrow pane
+/// cuts it short (`› Ask Codex to do any`, 2026-11-17 22:58). Words pasted into
+/// it can push the footer down, so the rows between are not counted.
 fn codex_composer_at(rows: &[String]) -> Option<usize> {
     let at = rows
         .iter()
@@ -575,26 +747,28 @@ fn cursor_on_an_option(row: &str) -> bool {
 /// what is drawn under it counts; the same words above it are the agent's
 /// prose, or another screen quoted. With no box, any sign anywhere counts.
 pub fn asks_the_person(rows: &[String]) -> bool {
-    let from = [
-        claude_box_at(rows).map(|(_, end)| end + 1),
-        empty_claude_composer_at(rows).map(|i| i + 1),
-        codex_composer_at(rows).map(|i| i + 1),
-    ]
-    .into_iter()
-    .flatten()
-    .max()
-    .unwrap_or(0);
-    rows[from..].iter().any(|r| {
-        is_blocked_prompt(&r.to_ascii_lowercase())
-            || crate::screenread::row_wants_human(r)
-            || cursor_on_an_option(r)
-    })
+    rows[asking_from(rows)..]
+        .iter()
+        .any(|r| is_blocked_prompt(&r.to_ascii_lowercase()) || asks_outright(r))
+}
+
+/// A row that is a question to the person, rather than one with a question's
+/// words somewhere in it: a picker's own furniture, a cursor on a numbered
+/// option, or a question's words where the row begins. [`asks_the_person`],
+/// which guards typing, counts the looser ones as well.
+fn asks_outright(row: &str) -> bool {
+    let l = row
+        .trim_matches(|c: char| c.is_whitespace() || ('\u{2500}'..='\u{257f}').contains(&c))
+        .to_ascii_lowercase();
+    crate::screenread::row_wants_human(row)
+        || cursor_on_an_option(row)
+        || QUESTIONS.iter().any(|q| l.starts_with(q))
+        || l.ends_with("(y/n)")
 }
 
 /// Does this screen show, beyond doubt, a turn that is running NOW? For the one
-/// caller that types into a running turn, a steer. [`rows_say_working`] is
-/// looser on purpose: it takes any row anywhere that reads like a status line,
-/// which an old row, or one quoted in the agent's prose, also does.
+/// caller that types into a running turn, a steer. [`turn_on_screen`] also
+/// says yes where no input box is up, which is no place to type.
 ///
 /// Three things must hold together, and a screen that shows less is not proof:
 /// nothing is asking; the agent's own input box is up; and the running turn is
@@ -603,50 +777,42 @@ pub fn asks_the_person(rows: &[String]) -> bool {
 /// between (layout read off a live pane, 2026-12-21). For Codex it is the
 /// `• Working (` row, the last thing above its composer.
 pub fn turn_is_running(rows: &[String]) -> bool {
-    if asks_the_person(rows) {
-        return false;
-    }
-    // What the program last drew at the left edge above its box. Its tips,
-    // to-do rows and tool results are indented; a new message, a finished
-    // turn's line and a person's words are not.
-    let last_above = |top: usize| {
-        rows[..top]
-            .iter()
-            .rev()
-            .find(|r| r.starts_with(|c: char| !c.is_whitespace()))
-    };
-    if let Some((top, end)) = claude_box_at(rows) {
-        return rows[end + 1..]
-            .iter()
-            .any(|r| r.to_ascii_lowercase().contains("esc to interrupt"))
-            || last_above(top).is_some_and(|r| is_running_spinner(r));
-    }
-    codex_composer_at(rows)
-        .and_then(last_above)
-        .is_some_and(|r| crate::screenread::codex_working_row(r))
+    input_box_at(rows).is_some() && !asks_the_person(rows) && turn_on_screen(rows) == Turn::Running
 }
 
-/// The spinner line of a turn in flight, at the left edge: a frame, one word
-/// ending in `…`, then a bracket with an elapsed time in any of its fields. The
+/// The spinner line of a turn in flight: a frame, what the agent is doing
+/// ending in `…`, then a bracket with an elapsed time in any of its fields, or
+/// with `esc to interrupt` before there is a time to show. The
 /// clock is not always first: `✢ Skedaddling… (running PostToolUse hooks… 2/3 ·
-/// 1m 40s · ↓ 8.6k tokens)`, off a live pane on 2026-12-21.
+/// 1m 40s · ↓ 8.6k tokens)`, off a live pane on 2026-12-21. Nor is it always one
+/// plain word: `✢ Dilly-dallying… (8m 29s · …)` and a `*` frame were both on
+/// live panes on 2027-01-02, and neither was known.
 fn is_running_spinner(row: &str) -> bool {
     let mut chars = row.chars();
-    if !chars.next().is_some_and(|c| SPINNER_FRAMES.contains(&c)) {
+    if !chars.next().is_some_and(is_spinner_frame) {
         return false;
     }
-    let rest = chars.as_str().trim_start();
-    let word: String = rest.chars().take_while(|c| c.is_alphabetic()).collect();
-    let Some(inner) = rest[word.len()..]
-        .strip_prefix('\u{2026}')
-        .and_then(|r| r.trim_start().strip_prefix('('))
-    else {
+    let Some((doing, inner)) = chars.as_str().trim_start().split_once("\u{2026} (") else {
         return false;
     };
-    word.chars().count() >= 3
+    doing.chars().count() >= 3
+        && doing.chars().count() <= 80
+        && doing.starts_with(char::is_alphabetic)
+        && !doing.contains(['(', '\u{2026}'])
         && inner
+            .split(')')
+            .next()
+            .unwrap_or("")
             .split('\u{b7}')
-            .any(|f| is_time(&f.to_ascii_lowercase()))
+            .map(str::to_ascii_lowercase)
+            .any(|f| is_time(&f) || f.trim() == "esc to interrupt")
+}
+
+/// [`SPINNER_FRAMES`] and the plain `*` Claude Code also cycles through. That
+/// one is a Markdown bullet as well, so it counts only on a row whose `…` or
+/// ` for 2m` says the rest.
+fn is_spinner_frame(c: char) -> bool {
+    c == '*' || SPINNER_FRAMES.contains(&c)
 }
 
 /// The rows below the last thing the person sent, or every row when nothing
@@ -668,18 +834,24 @@ pub fn newest_turn(rows: &[String]) -> &[String] {
     &rows[from..]
 }
 
+/// How a question to the person begins, or the line under one that says which
+/// key answers it. A narrow pane cuts that line before its `Esc to cancel`.
+const QUESTIONS: [&str; 7] = [
+    "do you want to",
+    "would you like to",
+    "press enter to continue",
+    "press enter to confirm",
+    "enter to confirm",
+    "waiting for your",
+    "approve this",
+];
+
+/// Does a (lowercased) row hold a question's words anywhere? Loose: see
+/// [`asks_outright`] for a row that is one.
 fn is_blocked_prompt(l: &str) -> bool {
-    const NEEDLES: [&str; 8] = [
-        "do you want to proceed",
-        "do you want to",
-        "\u{276f} 1.", // ❯ 1.  (a selected menu option)
-        "(y/n)",
-        "would you like to",
-        "press enter to continue",
-        "waiting for your",
-        "approve this",
-    ];
-    NEEDLES.iter().any(|n| l.contains(n))
+    QUESTIONS.iter().any(|n| l.contains(n))
+        || l.contains("\u{276f} 1.") // a selected menu option
+        || l.contains("(y/n)")
 }
 
 /// A field reads as a time if a digit is immediately followed by h/m/s.
@@ -868,7 +1040,7 @@ mod tests {
             "  \u{23f5}\u{23f5} auto mode on (shift+tab to  \u{00b7}",
         ]);
         assert_eq!(parse_status_line(&r).state, AgentState::Working);
-        assert!(rows_say_working(&r));
+        assert_eq!(turn_on_screen(&r), Turn::Running);
         assert_eq!(
             parse_status_line(&r).doing.as_deref(),
             Some("Calling lean-ctx 2 times"),
@@ -906,7 +1078,7 @@ mod tests {
     /// Codex composer cut to `› Ask Codex to do any`, and a five-row Claude pane
     /// showing its done line, then only its input box's rule. Both are at rest.
     ///
-    /// Mutation-tested: dropping `has_codex_composer` fails the Codex
+    /// Mutation-tested: dropping `codex_composer_at` fails the Codex
     /// assertion; not skipping furniture fails the Claude one.
     #[test]
     fn narrower_panes_at_rest_still_read_idle() {
@@ -1102,7 +1274,7 @@ mod tests {
             // The footer as a ~25-column column leaves it: `cycle)` is gone too.
             "  \u{23f5}\u{23f5} auto mode on (shift+tab to",
         ]);
-        assert!(!rows_say_working(&r));
+        assert_ne!(turn_on_screen(&r), Turn::Running);
         // Idle, not Unknown. The at-rest needle used to read `shift+tab to
         // cycle`, which the same truncation removes, so a resting narrow pane
         // was filed as a screen we could not read.
@@ -1308,6 +1480,141 @@ mod tests {
         for screen in [below, instead] {
             assert_eq!(read(&screen), (AgentState::Blocked, Seen::Blocked));
         }
+    }
+
+    /// Issue #1601: the same words in a Codex agent's last message. Codex draws
+    /// an approval in place of its composer (its own
+    /// `status_widget_and_approval_modal` picture is the second screen), so a
+    /// question above a composer is history.
+    #[test]
+    fn a_question_in_a_codex_reply_above_its_composer_is_not_blocked() {
+        for asked in [
+            "\u{2022} Both limits are in place. Do you want to keep the old ones?",
+            "\u{2022} The page is ready and I'm waiting for your review.",
+            "  Would you like to see it first? (y/n)",
+        ] {
+            let st = parse_status_line(&rows(&[
+                asked,
+                "",
+                "  Worked for 4m 12s \u{2022} 4:14 PM",
+                "",
+                "\u{203a} Ask Codex to do anything",
+                "",
+                "  gpt-6.2-astra high \u{b7} ~/Work/terminal-delight",
+            ]));
+            assert_eq!(st.state, AgentState::Idle, "{asked}");
+        }
+        let approval = parse_status_line(&rows(&[
+            "\u{2022} I'll print it now.",
+            "",
+            "  Would you like to run the following command?",
+            "",
+            "  $ echo 'hello world'",
+            "",
+            "\u{203a} 1. Yes, proceed (y)",
+            "  2. No, and tell Codex what to do differently (esc)",
+            "",
+            "  Press enter to confirm or esc to cancel",
+        ]));
+        assert_eq!(approval.state, AgentState::Blocked);
+    }
+
+    /// The panel Codex asks a question in, from its own
+    /// `question_wrapped_selected_option` picture, over its model line. Its
+    /// cursor passed for the composer and the agent read as at rest.
+    #[test]
+    fn a_codex_question_panel_is_asking_and_not_at_rest() {
+        let st = parse_status_line(&rows(&[
+            "  Which one first?",
+            "",
+            "  \u{203a} 2. A suggested answer that is",
+            "       long enough to wrap",
+            "",
+            "  enter submit   \u{2303}] skip",
+            "  gpt-6.2-astra high \u{b7} ~/Work",
+        ]));
+        assert_eq!(st.state, AgentState::Blocked);
+    }
+
+    /// Spinner lines off live panes on 2027-01-02, as they are before the first
+    /// token count, when nothing else on a narrow pane says a turn is running:
+    /// the plain `*` frame, and a word with a hyphen in it.
+    #[test]
+    fn every_spinner_line_on_a_live_pane_reads_as_working() {
+        for line in [
+            "* Caramelizing\u{2026} (3s \u{b7} thinking)",
+            "\u{2722} Dilly-dallying\u{2026} (4s \u{b7} thinking with high effort)",
+            "\u{273b} Saut\u{e9}ing\u{2026} (12s)",
+        ] {
+            let st = parse_status_line(&rows(&[
+                line,
+                "",
+                "\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}",
+                "\u{276f}",
+                "\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}",
+                "  \u{23f5}\u{23f5} auto mode on (shift+tab to",
+            ]));
+            assert_eq!(st.state, AgentState::Working, "{line}");
+            assert!(st.elapsed.is_some(), "{line}");
+        }
+    }
+
+    /// A reply that quotes a status line leaves its agent at rest, with no
+    /// clock, tokens or tool of its own. A status line with something newer
+    /// under it settles nothing, and the answer is that it is not known.
+    #[test]
+    fn a_quoted_status_line_is_not_a_turn_and_an_old_one_is_unknown() {
+        let rule = "\u{2500}".repeat(20);
+        let under = |above: &[&str]| {
+            let mut screen = above.to_vec();
+            screen.extend([rule.as_str(), "\u{276f}", rule.as_str()]);
+            screen.push("  \u{23f5}\u{23f5} auto mode on (shift+tab to cycle)");
+            parse_status_line(&rows(&screen))
+        };
+        let quoted = under(&[
+            "\u{25cf} The row was (12s \u{b7} 3k tokens \u{b7} esc to interrupt).",
+            "\u{25cf} Reading it again\u{2026}",
+        ]);
+        let at_rest = AgentStatus {
+            state: AgentState::Idle,
+            ..Default::default()
+        };
+        assert_eq!(quoted, at_rest);
+        let spinner = "\u{2722} Forming\u{2026} (6m 34s \u{b7} \u{2193} 50.0k tokens)";
+        assert_eq!(under(&[spinner]).state, AgentState::Working);
+        let old = ["\u{25cf} That is finished."];
+        assert_eq!(under(&[spinner, old[0]]).state, AgentState::Unknown);
+        // So is a reply that opens like an error and goes on.
+        let perhaps = ["\u{25cf} Rate limit reached: the client", "  now waits."];
+        assert_eq!(under(&perhaps).state, AgentState::Unknown);
+        let over = "\u{273b} Worked for 6m 40s \u{b7} done 2:00 PM";
+        assert_eq!(under(&[spinner, old[0], over]).state, AgentState::Idle);
+    }
+
+    /// Where no box is drawn a footer can still say an agent is at rest, but only
+    /// at the end of the screen. Further up it is something the agent printed.
+    #[test]
+    fn a_footer_counts_only_at_the_end_of_a_screen_with_no_box() {
+        let state = |rows: &[&str]| {
+            let rows: Vec<String> = rows.iter().map(|r| r.to_string()).collect();
+            parse_status_line(&rows).state
+        };
+        let quoted = "  ? for shortcuts";
+        let more = ["  one", "  two", "  three"];
+        assert_eq!(
+            state(&["\u{25cf} Read the footer", quoted]),
+            AgentState::Idle
+        );
+        assert_eq!(
+            state(&[
+                "\u{25cf} Read the footer",
+                quoted,
+                more[0],
+                more[1],
+                more[2]
+            ]),
+            AgentState::Unknown
+        );
     }
 
     #[test]

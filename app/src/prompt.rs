@@ -2610,8 +2610,10 @@ mod tests {
         }
     }
 
-    /// Screens with no dialog that read as working off an old or quoted row. A
-    /// steer waits for proof; an ordinary prompt waits for rest, as before.
+    /// Screens with no dialog where an old row or a quoted one reads like a turn.
+    /// A steer is never typed on that. What happens instead is the screen's own
+    /// answer: it waits where the turn is unproven or the screen can't be read,
+    /// and an agent that is plainly at rest takes it like any prompt.
     #[test]
     fn a_steer_waits_while_the_screen_does_not_prove_a_running_turn() {
         let resting_box = [RULE, "\u{276f} ", RULE, REST_FOOTER];
@@ -2622,9 +2624,44 @@ mod tests {
             let composer = ["\u{203a} Ask Codex to do anything", CODEX_FOOTER];
             above.iter().copied().chain(composer).collect()
         };
-        let cases = [
-            ("no input box", vec![SPINNER]),
-            ("only a footer's words", vec!["esc to interrupt"]),
+        let waits = [
+            ("no input box", vec![SPINNER], Seen::Working),
+            (
+                "only a footer's words",
+                vec!["esc to interrupt"],
+                Seen::Working,
+            ),
+            (
+                "a newer message under the spinner",
+                with_box(&[SPINNER, "", "\u{23fa} That is finished."]),
+                Seen::Unreadable,
+            ),
+            (
+                "Codex, a newer row under the working one",
+                codex(&[CODEX_WORKING, "\u{2022} Ran cargo test --locked"]),
+                Seen::Unreadable,
+            ),
+        ];
+        for (name, screen, seen) in waits {
+            let w = on_screen(&screen);
+            assert_eq!((w.seen, w.running), (seen, false), "{name}");
+            let mut b = PromptBook::default();
+            b.send(steer(1, 1, 500)).unwrap();
+            for t in [10, 10 + SETTLE_MS] {
+                let acts = b.tick(T0 + t, |_| w.clone());
+                assert!(!acts.contains(&Act::Paste(AskId(1))), "{name}: {acts:?}");
+            }
+            let PromptStage::Waiting { worker } = stage(&b, 1) else {
+                panic!("{name}: {:?}", stage(&b, 1));
+            };
+            if seen == Seen::Working {
+                assert!(worker.contains("does not show"), "{name}: {worker}");
+            }
+        }
+        // A status line in a reply or a tool's output, and a finished
+        // subagent's row, are not a turn: these agents are at their prompt, so
+        // nothing waits for the row to scroll away.
+        for (name, screen) in [
             (
                 "quoted in prose",
                 with_box(&["\u{23fa} It printed (12s \u{b7} 3k tokens \u{b7} esc to interrupt)."]),
@@ -2636,35 +2673,14 @@ mod tests {
                 ]),
             ),
             (
-                "a newer message under the spinner",
-                with_box(&[SPINNER, "", "\u{23fa} That is finished."]),
-            ),
-            (
                 "Codex, quoted in prose",
                 codex(&["\u{2022} The row ends in esc to interrupt)."]),
             ),
-            (
-                "Codex, a newer row under the working one",
-                codex(&[CODEX_WORKING, "\u{2022} Ran cargo test --locked"]),
-            ),
-        ];
-        for (name, screen) in cases {
+            ("a finished subagent", with_box(&[DONE_ROW])),
+        ] {
             let w = on_screen(&screen);
-            assert_eq!(w.seen, Seen::Working, "{name}: the loose reading");
-            let mut b = PromptBook::default();
-            b.send(steer(1, 1, 500)).unwrap();
-            for t in [10, 10 + SETTLE_MS] {
-                let acts = b.tick(T0 + t, |_| w.clone());
-                assert!(!acts.contains(&Act::Paste(AskId(1))), "{name}: {acts:?}");
-            }
-            let PromptStage::Waiting { worker } = stage(&b, 1) else {
-                panic!("{name}: {:?}", stage(&b, 1));
-            };
-            assert!(worker.contains("does not show"), "{name}: {worker}");
+            assert_eq!((w.seen, w.running), (Seen::Ready, false), "{name}");
         }
-        // A finished subagent's row over an empty box is an agent at rest, so
-        // an ordinary prompt no longer waits for the row to scroll away.
-        assert_eq!(on_screen(&with_box(&[DONE_ROW])).seen, Seen::Ready);
     }
 
     /// The screens a steer IS for: pasted at once, and entered once the words
