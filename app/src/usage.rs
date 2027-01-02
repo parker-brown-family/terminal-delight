@@ -1632,6 +1632,53 @@ for line in sys.stdin:
         assert_eq!(v["totalPrompts"], 2);
     }
 
+    /// Issue #1657: three figures that upstream reads differently. The accounts
+    /// are random and made up, since nobody here has a reply from one on
+    /// unified billing; the script says what must hold of each.
+    #[test]
+    fn groks_and_claudes_figures_are_ones_the_vendor_gave() {
+        let dir = crate::testsync::Scratch::new("usage-figures");
+        let write = |id: &str| {
+            let src = COLLECTORS.iter().find(|(c, _)| *c == id).unwrap().1;
+            let path = dir.join(format!("{id}.py"));
+            std::fs::write(&path, src).unwrap();
+            path
+        };
+        let out = std::process::Command::new("python3")
+            .arg("-c")
+            .arg(include_str!(
+                "../tests/fixtures/usage-collectors/grok_and_claude.py"
+            ))
+            .args([&write("claude"), &write("grok"), &dir.join("home")])
+            .arg("4000")
+            .output()
+            .expect("python3 runs the collectors");
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        // Every kind of account came up, so none of them passed by being absent.
+        let seen: Value = serde_json::from_slice(&out.stdout).expect("a tally");
+        for kind in [
+            "both windows",
+            "unified, no quota yet",
+            "unified, monthly only",
+            "unified, unknown",
+            "ended and unsaid",
+            "nothing used yet",
+            "week unknown",
+            "side bucket present",
+            "fork session",
+            "subagent session",
+        ] {
+            assert!(
+                seen[kind].as_u64().is_some_and(|n| n > 20),
+                "{kind}: {seen}"
+            );
+        }
+    }
+
     fn labels(r: &Record) -> Vec<&str> {
         r.limits.iter().map(|l| l.label.as_str()).collect()
     }

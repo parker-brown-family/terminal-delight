@@ -1,10 +1,14 @@
 # Omarchy's usage collectors as somebody here last read them: the git blob of
-# each file at v4.6.1, read on 2026-12-22. .github/workflows/collector-drift-watch.yml
+# each file on `quattro`, read on 2027-01-02. .github/workflows/collector-drift-watch.yml
 # compares upstream with these and raises an issue when one has changed.
 # After reading a change, and porting what applies, put the new blob here:
 #   gh api repos/basecamp/omarchy/contents/<path> --jq .sha
-4bedb9752ec7eceec77914323ba3e960dc9a7c43 bin/omarchy-agent-usage-claude
-7e8c1ccaa6848795023b9348e3f15f260dcf1d17 bin/omarchy-agent-usage-codex
-96202fcbca9af9fb1979f228991973e09c8b467d bin/omarchy-agent-usage-fireworks
-4bf3cd424325ae2f4ec0652c2edf7e611a036653 bin/omarchy-agent-usage-grok
-57cebf5bb2d0c2939a4a87b05180b77a84d32850 shell/plugins/agents/collectors.py
+# These are the Go files that replaced the Python collectors on 2026-12-29. The
+# bin/omarchy-agent-usage-* files are wrappers now, and say nothing.
+b1f78e2595eabdbe28b1a7299e3d3185cc0daabe cmd/omarchy-agents/usage/agent_claude.go
+f1ec317821c655e504b3782fff4b261e2ba1d982 cmd/omarchy-agents/usage/agent_codex.go
+c2c7b525abbd9a17ecfbb98dce7ac3ffd62065ba cmd/omarchy-agents/usage/agent_fireworks.go
+e6aec1804aa9a7a8bbcd05d87b7b7e1d25038257 cmd/omarchy-agents/usage/agent_grok.go
+9c07d471cc311573674a190641afdff88facf71c cmd/omarchy-agents/usage/core.go
+c9a4ff6490a5faf8cf02618c690c7cdd806f6c32 cmd/omarchy-agents/usage/claude_store.go
+07a388b903a193fbea156e109ec871aacc894b03 cmd/omarchy-agents/usage/codex_store.go

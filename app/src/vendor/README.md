@@ -10,7 +10,7 @@ collectors, compiled into the terminal-delight binary by
 | `omarchy-agent-usage-claude` | `omarchy/bin/omarchy-agent-usage-claude` | package `4.0.1-1`, 2026-09-02 | yes, see below |
 | `omarchy-agent-usage-codex` | `omarchy/bin/omarchy-agent-usage-codex` | `quattro` at `4cd8a08` (`v4.0.2`), 2026-09-15 | yes, see below |
 | `omarchy-agent-usage-fireworks` | `omarchy/bin/omarchy-agent-usage-fireworks` | package `4.0.1-1`, 2026-09-02 | no |
-| `omarchy-agent-usage-grok` | `omarchy/bin/omarchy-agent-usage-grok` | upstream, unedited (#934) | no |
+| `omarchy-agent-usage-grok` | `omarchy/bin/omarchy-agent-usage-grok` | upstream (#934) | yes, see below |
 
 - **Source:** <https://github.com/basecamp/omarchy>, MIT.
 
@@ -52,7 +52,19 @@ marked edit, rather than by copying the file:
   lines says (2026-12-29). Claude writes a message once for each of its blocks,
   and the first line can hold less than the last. Over 400 local sessions the
   sums now equal each message's highest figures; before, 38,384 output tokens of
-  18.2 million were missing.
+  18.2 million were missing. Its weekly limit is the reply's `seven_day` bucket
+  alone (2027-01-02, issue #1657, "Claude's weekly limit and Grok's prompts and
+  monthly limit are read differently from upstream's collectors"). It took
+  `seven_day_oauth_apps` first, a side bucket. In the one reply read here that
+  bucket was null, so no figure on that account changes.
+- **`omarchy-agent-usage-grok`** (2027-01-02, issue #1657) counts a prompt as a
+  finished turn, leaving out a subagent's turns and a fork's copy of its
+  source's. It added up `num_messages`, which Grok's own session guide calls an
+  update count. An account on unified billing gets its monthly quota as a
+  "Monthly" limit, from the same endpoint without `format=credits`; the
+  percentage its credits reply leaves out is no longer read as 0% used. Nobody
+  here has a reply from such an account: the field names are upstream's, and the
+  test's accounts are made up.
 
 The visible consequence of the copies keeping upstream's paths is that a
 collector run uses them even on a machine with no Omarchy on it:
@@ -69,6 +81,13 @@ agent's own files and ask the vendor for the authoritative limits. See
 ## Checking for drift
 
 Our files differ from upstream's for good, so comparing the two says nothing.
+
+On 2026-12-29 upstream rewrote them in Go (`cmd/omarchy-agents/usage/`), and its
+`bin/omarchy-agent-usage-*` became one-line wrappers, so the Go files are the
+ones to read now. They ask each vendor what the Python did, with one addition:
+Codex's app-server is started with `-c features.plugins=false`. That was read and
+not ported; the limits arrive without it.
+
 [`UPSTREAM`](UPSTREAM) records instead which version of each upstream file
 somebody here last read, as a git blob, and the weekly
 `collector-drift-watch` workflow raises an issue when upstream has moved past it.
